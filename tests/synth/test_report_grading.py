@@ -379,3 +379,152 @@ class TestSeverityCapUnits(unittest.TestCase):
             with self.subTest(summary=summary):
                 self.assertEqual(terminal, render_mod._grade_text(summary))
                 self.assertEqual(badge, html_report._grade_badge(summary))
+
+
+def _report_with(findings, says=None, lines=50000, **run):
+    """A built report over one 'a.py' group; `says` maps a finding id to its verdict word."""
+    groups = [{"name": "g1", "files": ["a.py"]}]
+    by_id = {f["id"]: f for f in findings}
+    verdicts = {evidence_mod.finding_fingerprint(by_id[fid]): {
+        "finding_id": fid, "verdict": word, "reasoning": "v"}
+        for fid, word in (says or {}).items()}
+    delta = run.pop("delta", None)
+    with _target_with_files(groups, lines=lines) as tgt:
+        return report_mod.build_report(report_mod.ReportInputs(
+            run=report_mod.RunConfig(target=tgt, fail_on="high",
+                                     timestamp="2026-01-01T00:00:00Z", **run),
+            findings=findings_mod.FindingSet(findings=[dict(f) for f in findings],
+                                             verdicts=verdicts),
+            plan=plan_mod.PlanInputs(groups_meta=groups),
+            **({"delta": delta} if delta is not None else {})))
+
+
+def _scanner(fid, sev, line=1, file="a.py", **evidence):
+    from tests.synth.helpers import _make_finding
+    return _make_finding(id=fid, severity=sev, source="tool:semgrep", panel="security",
+                         category="injection", confidence="LIKELY",
+                         location={"file": file, "line_start": line},
+                         tool_evidence=dict({"rule_id": "py.sqli"}, **evidence))
+
+
+class TestWhatOneConfirmationWouldDo(unittest.TestCase):
+    """#3750 (owner and coordinator, 2026-11-23): health and the letter read only the
+    findings an advisor confirmed, so one CRITICAL answered CONFIRMED in five runs and
+    NEEDS_MORE_INFO in one moved the letter two bands. The report now says, beside
+    them, what the unconfirmed findings would do if confirmed: `summary.if_confirmed`.
+    Disclosure only. The gate, certification, health, the letter and provisional are
+    what they were."""
+
+    def test_an_unsure_critical_says_what_confirming_it_would_do(self):
+        critical = _at_line("AG-001", "CRITICAL")
+        unsure = _report_with([critical], {"AG-001": "NEEDS_MORE_INFO"})
+        sure = _report_with([critical], {"AG-001": "CONFIRMED"})
+        said = unsure["summary"]["if_confirmed"]
+        self.assertEqual({"health": sure["summary"]["health"]["score"], "grade": "D",
+                          "severity": "CRITICAL", "count": 1, "total": 1,
+                          "ids": [unsure["findings"][0]["id"]],
+                          "note": "1 unconfirmed CRITICAL: health %.1f (grade D) if confirmed"
+                                  % sure["summary"]["health"]["score"]}, said)
+        self.assertEqual("S", unsure["summary"]["overall_grade"])
+        self.assertNotIn("if_confirmed", sure["summary"])
+
+    def test_nothing_else_moves(self):
+        critical = _at_line("AG-001", "CRITICAL")
+        with_it = _report_with([critical], {"AG-001": "NEEDS_MORE_INFO"})["summary"]
+        without = _report_with([])["summary"]
+        for key in ("overall_grade", "provisional_grade", "grade_cap", "coverage_certified",
+                    "gate", "health", "grade_shortfalls"):
+            self.assertEqual(without[key], with_it[key], key)
+
+    def test_every_unconfirmed_status_counts_and_no_other(self):
+        critical = _at_line("AG-001", "CRITICAL")
+        for label, findings, says, present in (
+                ("needs more info", [critical], {"AG-001": "NEEDS_MORE_INFO"}, True),
+                ("no verdict (unverified)", [critical], None, True),
+                ("a scanner finding no advisor answered (tool_reported)",
+                 [_scanner("SC-001", "HIGH")], None, True),
+                ("confirmed", [critical], {"AG-001": "CONFIRMED"}, False),
+                ("rejected", [critical], {"AG-001": "REJECTED"}, False),
+                ("INFO weighs nothing", [_at_line("AG-001", "INFO")], None, False),
+                ("no findings", [], None, False)):
+            with self.subTest(label):
+                summary = _report_with(findings, says)["summary"]
+                self.assertEqual(present, "if_confirmed" in summary)
+
+    def test_under_gate_unverified_there_is_nothing_left_to_confirm(self):
+        summary = _report_with([_at_line("AG-001", "CRITICAL")],
+                               gate_unverified=True)["summary"]
+        self.assertNotIn("if_confirmed", summary)
+
+    def test_a_capped_scanner_hit_counts_at_the_severity_it_would_have(self):
+        # #3231: an unconfirmed scanner pattern hit is published at MEDIUM. Confirmed,
+        # it keeps the scanner's CRITICAL, so that is what it would weigh and cap.
+        report = _report_with([_scanner("SC-001", "CRITICAL")])
+        finding, = report["findings"]
+        self.assertEqual(("MEDIUM", "CRITICAL"),
+                         (finding["severity"], finding["severity_cap"]["from"]))
+        said = report["summary"]["if_confirmed"]
+        self.assertEqual(("CRITICAL", "D"), (said["severity"], said["grade"]))
+        sure = _report_with([_scanner("SC-001", "CRITICAL")], {"SC-001": "CONFIRMED"})
+        self.assertEqual(sure["summary"]["health"]["score"], said["health"])
+
+    def test_a_finding_the_path_rule_keeps_out_is_left_out(self):
+        # #3755: where it is keeps it out of the gate whatever the verdict.
+        summary = _report_with([_scanner("SC-001", "CRITICAL", file="tests/a.py",
+                                         path_context="test")])["summary"]
+        self.assertNotIn("if_confirmed", summary)
+
+    def test_outside_the_on_diff_scope_is_left_out(self):
+        import scripts.synth.delta as delta_mod
+        critical = _at_line("AG-001", "CRITICAL", 1)
+        for hunk, present in (([400, 410], False), ([1, 2], True)):
+            with self.subTest(hunk=hunk):
+                summary = _report_with(
+                    [critical], {"AG-001": "NEEDS_MORE_INFO"}, gate_scope="on-diff",
+                    delta=delta_mod.DeltaContext(
+                        diff_hunks={"base": "main", "hunks": {"a.py": [hunk]}}))["summary"]
+                self.assertEqual(present, "if_confirmed" in summary)
+
+    def test_the_worst_is_named_and_every_one_is_counted(self):
+        report = _report_with([_at_line("AG-001", "HIGH", 1), _at_line("AG-002", "CRITICAL", 2),
+                               _at_line("AG-003", "CRITICAL", 3), _at_line("AG-004", "MEDIUM", 4)],
+                              {"AG-001": "CONFIRMED"})
+        said = report["summary"]["if_confirmed"]
+        self.assertEqual(("CRITICAL", 2, 3, "D"),
+                         (said["severity"], said["count"], said["total"], said["grade"]))
+        self.assertEqual(3, len(said["ids"]))
+        self.assertTrue(said["note"].startswith("3 unconfirmed (worst: 2 CRITICAL): health "))
+
+    def test_health_alone_can_move(self):
+        # Unconfirmed MEDIUMs lower the score with no cap involved; the letter can stay.
+        report = _report_with([_at_line("AG-%03d" % n, "MEDIUM", n) for n in range(1, 4)],
+                              lines=2000)
+        said = report["summary"]["if_confirmed"]
+        self.assertLess(said["health"], report["summary"]["health"]["score"])
+        self.assertEqual("MEDIUM", said["severity"])
+
+    def test_the_ids_are_bounded(self):
+        report = _report_with([_at_line("AG-%03d" % n, "LOW", n) for n in range(1, 61)])
+        said = report["summary"]["if_confirmed"]
+        self.assertEqual(60, said["total"])
+        self.assertEqual(grading_mod.IF_CONFIRMED_IDS, len(said["ids"]))
+        self.assertEqual(50, grading_mod.IF_CONFIRMED_IDS)
+
+    def test_no_score_no_field(self):
+        # #3220: no review cell answered, so there is no score to restate.
+        self.assertIsNone(grading_mod.if_confirmed(None, 100, [], [_at_line("A", "CRITICAL")]))
+
+    def test_the_report_schema_describes_it(self):
+        import json
+        import os
+        import jsonschema
+        schema_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "skill", "reference", "report-schema.json")
+        with open(schema_path, encoding="utf-8") as fh:
+            validator = jsonschema.Draft7Validator(json.load(fh))
+        report = _report_with([_at_line("AG-001", "CRITICAL")], {"AG-001": "NEEDS_MORE_INFO"})
+        self.assertIn("if_confirmed", report["summary"])
+        self.assertEqual([], [e.message for e in validator.iter_errors(report)])
+        bad = json.loads(json.dumps(report))
+        bad["summary"]["if_confirmed"]["extra"] = 1
+        self.assertNotEqual([], list(validator.iter_errors(bad)))
