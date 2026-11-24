@@ -549,3 +549,47 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         bad = json.loads(json.dumps(report))
         bad["summary"]["if_confirmed"]["extra"] = 1
         self.assertNotEqual([], list(validator.iter_errors(bad)))
+
+
+class TestTheUnconfirmedLine(unittest.TestCase):
+    """#3750, printed after #3672 (the score leads; no letter): one line under the
+    headline, in the terminal and on the page."""
+
+    def test_the_terminal_says_it_under_the_headline(self):
+        report = _report_with([_at_line("AG-001", "CRITICAL")], {"AG-001": "NEEDS_MORE_INFO"})
+        health = report["summary"]["if_confirmed"]["health"]
+        text = render_mod.render_summary(report)
+        line = "**Unconfirmed:** 1 CRITICAL: health %s / 100 if confirmed" % health
+        self.assertIn(line, text)
+        lines = text.splitlines()
+        headline = next(i for i, row in enumerate(lines) if row.startswith("**Health:**"))
+        self.assertEqual(line, next(row for row in lines[headline + 1:] if row))
+        self.assertNotIn("grade", line.lower())
+
+    def test_several_name_the_worst_and_the_total(self):
+        report = _report_with([_at_line("AG-001", "HIGH", 1), _at_line("AG-002", "CRITICAL", 2)])
+        self.assertEqual(
+            "2 unconfirmed, the worst 1 CRITICAL: health %s / 100 if confirmed"
+            % report["summary"]["if_confirmed"]["health"],
+            render_mod.unconfirmed_text(report["summary"]))
+
+    def test_the_page_says_it_after_the_badges(self):
+        import scripts.html_report as html_report
+        report = _report_with([_at_line("AG-001", "CRITICAL")], {"AG-001": "NEEDS_MORE_INFO"})
+        page = html_report.render(report)
+        badges = page.index("<div class='badges'>")
+        note = page.index("<div class='unconfirmed-note'>Unconfirmed: 1 CRITICAL: health ")
+        self.assertLess(badges, note)
+
+    def test_nothing_is_printed_without_the_field(self):
+        import scripts.html_report as html_report
+        report = _report_with([_at_line("AG-001", "CRITICAL")], {"AG-001": "CONFIRMED"})
+        self.assertIsNone(render_mod.unconfirmed_text(report["summary"]))
+        self.assertNotIn("**Unconfirmed:**", render_mod.render_summary(report))
+        self.assertNotIn("unconfirmed-note", html_report.render(report))
+
+    def test_a_malformed_field_prints_nothing(self):
+        for value in (None, "x", {}, {"health": 1}, {"health": "1", "severity": "CRITICAL",
+                                                      "count": 1, "total": 1}):
+            with self.subTest(value=value):
+                self.assertIsNone(render_mod.unconfirmed_text({"if_confirmed": value}))
