@@ -594,7 +594,11 @@ class TestTheUnconfirmedLine(unittest.TestCase):
         self.assertNotIn("unconfirmed-note", html_report.render(report))
 
     def test_a_malformed_field_prints_nothing(self):
-        for value in (None, "x", {}, {"health": 1}, {"health": "1", "severity": "CRITICAL",
-                                                      "count": 1, "total": 1}):
+        good = {"health": 41.0, "severity": "CRITICAL", "count": 1, "total": 1}
+        self.assertIsNotNone(render_mod.unconfirmed_text({"if_confirmed": good}))
+        for value in (None, "x", {}, {"health": 1}, dict(good, health="1"),
+                      dict(good, health=True), dict(good, severity="<b>CRITICAL</b>"),
+                      dict(good, severity="critical"), dict(good, count="1"),
+                      dict(good, total=None)):
             with self.subTest(value=value):
                 self.assertIsNone(render_mod.unconfirmed_text({"if_confirmed": value}))
