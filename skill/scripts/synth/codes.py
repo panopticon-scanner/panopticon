@@ -187,10 +187,10 @@ def outside_range(finding, bundle):
     filed by a cell of a ceilinged domain, at a severity above that ceiling; else
     None. Nothing is changed: the claim keeps its severity and the report says it
     is outside the range."""
-    if evidence_mod.is_tool_sourced(finding) or _ceiling(finding, bundle) is not None:
+    if evidence_mod.is_tool_sourced(finding):
         return None
     if ocrdb.default_severity(bundle, finding.get("code")) is not None:
-        return None                        # a known code outside the four domains
+        return None                        # a known code: its own domain decides
     domain = finding.get(evidence_mod.CELL_DOMAIN_FIELD)
     ceiling = ocrdb.DOMAIN_CEILINGS.get(domain) if isinstance(domain, str) else None
     if ceiling and _SEV_ORDINAL.get(finding.get("severity"), -1) > _SEV_ORDINAL[ceiling]:
