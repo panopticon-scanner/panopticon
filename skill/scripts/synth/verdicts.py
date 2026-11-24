@@ -829,11 +829,10 @@ def _partition_gate(findings, delta, run):
         gate_source = on_diff_active
     gate_eligible = [f for f in gate_source
                      if counts_on_its_own(f["evidence"]["status"], run, f)]
-    # #3750: what would count if an advisor confirmed it -- in the gate's scope, not
-    # rejected, not kept out by where it is (#3755), and not counting already.
+    # #3750: what would count if an advisor confirmed it -- in the gate's scope (so
+    # never rejected), not kept out by where it is (#3755), and not counting already.
     counted = {id(f) for f in gate_eligible}
     unconfirmed = [f for f in gate_source if id(f) not in counted
-                   and f["evidence"]["status"] != "rejected"
                    and counts_on_its_own(_AS_CONFIRMED, run, f)]
     return _Partitions(active, rejected, gate_eligible, on_diff_active, pre_existing_active,
                        unconfirmed)

@@ -496,12 +496,25 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         self.assertTrue(said["note"].startswith("3 unconfirmed (worst: 2 CRITICAL): health "))
 
     def test_health_alone_can_move(self):
-        # Unconfirmed MEDIUMs lower the score with no cap involved; the letter can stay.
-        report = _report_with([_at_line("AG-%03d" % n, "MEDIUM", n) for n in range(1, 4)],
-                              lines=2000)
-        said = report["summary"]["if_confirmed"]
-        self.assertLess(said["health"], report["summary"]["health"]["score"])
-        self.assertEqual("MEDIUM", said["severity"])
+        # An unconfirmed LOW beside a confirmed MEDIUM lowers the score, and the
+        # letter stays where it is: the score moving is enough to say so.
+        report = _report_with([_at_line("AG-001", "MEDIUM", 1), _at_line("AG-002", "LOW", 2)],
+                              {"AG-001": "CONFIRMED"}, lines=500)
+        summary = report["summary"]
+        said = summary["if_confirmed"]
+        self.assertLess(said["health"], summary["health"]["score"])
+        self.assertEqual(summary["overall_grade"], said["grade"])
+        self.assertEqual(("LOW", 1, 1), (said["severity"], said["count"], said["total"]))
+
+    def test_only_the_cap_a_confirmation_lifts_is_undone(self):
+        # #3231's cap is for want of a confirmation; a TST-A1 claim's coverage-absence
+        # cap is about tests that name the module, and a confirmation does not lift it.
+        for reason, expected in (("unverified_tool", "CRITICAL"),
+                                 ("unconfirmed_coverage_absence", "MEDIUM")):
+            with self.subTest(reason=reason):
+                capped = dict(_at_line("AG-001", "MEDIUM"),
+                              severity_cap={"from": "CRITICAL", "reason": reason})
+                self.assertEqual(expected, grading_mod._as_confirmed(capped)["severity"])
 
     def test_the_ids_are_bounded(self):
         report = _report_with([_at_line("AG-%03d" % n, "LOW", n) for n in range(1, 61)])
