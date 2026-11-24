@@ -24,6 +24,102 @@
   - A reviewer cannot write `severity_ceiling`, `severity_outside_range` or `severity_assessed`
     itself: all three are stripped from an agent finding on load.
   - Not changed: scanner findings; codes in SEC, COD, AGT, DAT, ARC and LNG.
+- **A scout request that cannot be read no longer drops its scanners silently (#3780).** With no
+  tools manifest the scouts' requests are the only required scanner set. A `scout-*.json` that
+  failed to parse was warned about and ignored, so the scanners it asked for were required by
+  no one: the run passed, certified, where the intact file gives INCONCLUSIVE. Reachable on a
+  driver run with no tools manifest whose scout file is damaged after the coverage phase, and
+  on any direct `synthesize` call.
+  - Such a file is now an integrity failure: `meta.integrity.scout_files_unreadable` lists it,
+    the run is NOT CERTIFIED, a PASS gate is INCONCLUSIVE, and the terminal and the HTML name
+    the files ("SCOUT FILES UNREADABLE — …"). With a manifest too.
+  - "Cannot be read" is: the read or parse fails, the content is not an object, or `tools` is
+    present and is not a list of names. `tools: []` and a missing `tools` are still a decline.
+  - What the other scout files asked for still counts.
+  - **The coverage phase's scout retry counter is renamed** `scout_attempts.json` (it was
+    `scout-attempts.json`). The old name matched the scouts' file pattern and is the scout
+    output of a group named `attempts`, a valid name: the two shared one file and overwrote
+    each other, and the counter was counted as a scout profile. So
+    `meta.coverage.scout_profiles_seen` is lower by one on a run that retried a scout.
+    - A run resumed across the upgrade keeps what it spent: the coverage phase moves a
+      counter it finds under the old name to the new one.
+    - Synthesis tells a counter left under the old name by its shape (an object of counts
+      with no `tools` or `domains` key) and passes it over; anything else there is read as a
+      scout's reply.
+    - The one case that reads worse: a run in flight at the upgrade, with a group named
+      `tools` or `domains` whose scout had been retried. Its old counter (`{"tools": 1}`)
+      cannot be told from a scout's reply and is named as unreadable. Delete
+      `scout-attempts.json` from the run folder, or re-run with `--reset`.
+  - In the Integrity line and on the page, each name in a named list (these files, the
+    groups with no SEC cell, the findings with an unknown severity) is now spelled inert and
+    cut at 80 characters.
+- **More than one capture for one scanner is that scanner's failure (#3780).** Ingest keyed
+  its record by the capture's name without the extension, so with `bandit.json` and
+  `bandit.sarif` both present the file read last decided: a clean capture overwrote the record
+  of a failed one.
+  - The runner writes one output per scanner, so a second capture is not this run's and which
+    one is the scan cannot be told. The scanner's record is `failed`, reason "more than one
+    capture for one adapter: bandit.json, bandit.sarif", in whatever order the files are read.
+  - **This changes results on direct ingestion:** two captures that both parse cleanly now read
+    `failed`. The findings of every capture that parsed are still reported.
+
+- **The letter grade leaves everything a person reads; the health score leads (#3672).** Owner's
+  ruling, 2026-11-23. Measured runs scoring from the mid-30s to 70 all landed on C, D or F, so
+  the letter hid progress and headed nearly every first report with a low mark. Nothing is
+  recomputed: the health score, the gate and certification are what they were.
+  - **Terminal summary:** the headline is `**Health:** 63.2 / 100  **Risk:** HIGH  **Gate:** FAIL`
+    (was `**Grade:** D …  **Risk:** …  **Gate:** …  **Health:** 63.2 / 100`). `**Grade basis:**`
+    is `**Health basis:**` and `**Grade provisional:**` is `**Health provisional:**`.
+  - **HTML report:** no Grade badge; the Health badge is first, in the header and in each
+    `--compare` panel. A report with no score shows `Health: n/a`.
+  - **A held-back result still says so, beside the score,** on the condition the letter used and
+    with the same reasons: `63.2 / 100 (provisional; 145 tool findings unanswered by their
+    advisors)`. With no score it reads `n/a (provisional)`.
+  - **The cap sentence is gone** ("capped from A by 2 confirmed CRITICAL"). It described the
+    letter; Risk names the worst confirmed severity.
+  - **Groups section:** each panel shows the worst gate-eligible severity
+    (`security CRITICAL / code none`) where it showed an A to F rollup letter.
+  - **New:** a certified run that carries a `coverage_note` prints it as `**Coverage note:**`
+    (terminal) and `Coverage note:` (HTML). Before, only the JSON showed it.
+  - **The JSON keeps the letter for one release.** `summary.overall_grade`, `provisional_grade`,
+    `grade_cap`, `grade_shortfalls` and each group's `panel_grades` are unchanged in name and
+    value. **The letter fields are removed in 5.6**; anything scripted against them should read
+    `summary.health.score`, `summary.gate` and `summary.coverage_certified`.
+  - **Stored sentences reworded.** No key changed, but these string values did, in
+    `summary.coverage_note` and wherever it is printed. Anything matching on the old text:
+    - `grade provisional: <reason>` is now `health provisional: <reason>`;
+    - `gate certified; grade provisional — low-value panel(s) incomplete: …` is now
+      `gate certified; health provisional — low-value panel(s) incomplete: …`;
+    - `no review cell answered: health and grade are unknown, and …` is now
+      `no review cell answered: health is unknown, and …`;
+    - `… A letter is certified only at the default scan settings, …` and
+      `… A letter is certified only when every applicable review area ran, …` now begin
+      `A health score is certified only …`.
+  - **Printed lines reworded:** "not counted toward the gate, grade or health" is "… the gate or
+    health"; "not counted by the gate or the grade" (rejected scanner findings) is "… the gate
+    or health"; "risk level and health grade anyway" is "risk level and health anyway"; the
+    terminal's provisional line no longer repeats the note's own "health provisional: "; the HTML
+    class `provisional-grade` is `provisional-health` and `badge grade` is gone; `synthesize
+    --help` no longer says "grades".
+  - Not in this change: the health bar, the trend since the last run and the next-step list.
+    They follow in their own change once their spec is approved. `devtools/compare_runs.py` and
+    `devtools/matrix_stability.py` still print the letter from the JSON until 5.6. The sample
+    run under `docs/samples/` is from before this change and still shows a letter; its page
+    says so.
+
+- **A tree with an ecosystem no auditor ran on is no longer certified (#3700).** A tree whose
+  JavaScript lockfile osv-scanner audited, and whose `pyproject.toml` only pip-audit reads and
+  only under `--online`, certified offline with PASS: the unaudited ecosystem was named in
+  `coverage_note`, which the terminal and the HTML show only beside NOT CERTIFIED.
+  - An applicable ecosystem recorded as `needs_online` or `not_run` is now a gate-relevant gap
+    (owner's ruling, 2026-11-20): coverage is NOT CERTIFIED, a PASS gate is INCONCLUSIVE (exit
+    2). The letter stands, as for a missing scanner or the whole-tree gap. A FAIL stays FAIL.
+  - `no_auditable_file` (a `package.json` with no lockfile) is still disclosure only.
+  - **This changes results:** an offline run of such a tree is INCONCLUSIVE until it runs with
+    `--online`.
+  - `security_gate.py` (the CI gate) does not read the dependency-audit receipt and is not
+    changed (#3791).
+
 - **An advisor's rejection no longer discards scanner hits it did not judge (#3756).** A scanner
   rule that fires several times in one file is one finding with several lines. The advisor was
   given all of them with nothing saying they were one claim, and one REJECTED discarded them all.
