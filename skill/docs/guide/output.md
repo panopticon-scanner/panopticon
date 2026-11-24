@@ -35,6 +35,14 @@ cap only lowers; `summary.grade_cap` carries the band letter and the cap that lo
 terminal and HTML grade say "D (capped from A by 2 confirmed CRITICAL)". Confirmed means the
 default gate's population (`tool_confirmed`, `advisor_confirmed` or `backup_scope_limited`) under
 every gate policy, so an unconfirmed finding never caps, even under `--gate-unverified`.
+Because health and the letter read only what counts, one CRITICAL answered NEEDS_MORE_INFO in one
+run and CONFIRMED in another moves them both. `summary.if_confirmed` (#3750) says what they would
+be if every unconfirmed finding were confirmed: `health`, `grade`, the worst `severity` and its
+`count`, the `total`, up to 50 `ids` and a `note`. Unconfirmed means active, in the gate's scope,
+not rejected, not kept out by the path-context rule (#3755), and not counted now; a scanner hit
+capped at MEDIUM for want of a confirmation (#3231) is taken at the scanner's severity. It is
+present only when the score or the letter would differ, and nothing reads it to decide anything.
+It is in the JSON only for now; the terminal and HTML line follows #3672.
 Per-group panel grades are already the max-severity rollup of the group's own gate-eligible
 findings, so they need no cap.
 When `meta.coverage.resume` shows pending work in either phase, the terminal summary also

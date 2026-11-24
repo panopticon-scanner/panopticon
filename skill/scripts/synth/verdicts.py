@@ -103,6 +103,10 @@ class Resolved:
     # holds them -- so they are carried separately rather than partitioned out
     # of one of those lists. `[]` outside redteam; #3269's two reasons never enter.
     gated_suppressed: list = field(default_factory=list)
+    # #3750: active findings in the gate's scope that would count if an advisor
+    # confirmed them (not rejected, not kept out by #3755's path rule), and do not
+    # count now. `grading.if_confirmed` restates health and the letter with them.
+    unconfirmed: list = field(default_factory=list)
     # #1578 (owner ruling 2026-09-22, policy C): the other half of the same
     # partition -- the drops that cleared this run's `--severity` floor and its
     # delta / `gate_scope` filter and were still NOT counted: policy C declined
@@ -770,6 +774,7 @@ class _Partitions:
     gate_eligible: list
     on_diff_active: list
     pre_existing_active: list
+    unconfirmed: list
 
 
 def context_rule(finding, run):
@@ -805,6 +810,10 @@ def counts_on_its_own(status, run, finding=None):
         run.gate_unverified or status in evidence_mod.GATE_ELIGIBLE_DEFAULT)
 
 
+# #3750: the status a finding is taken at when asking what it would do confirmed.
+_AS_CONFIRMED = "advisor_confirmed"
+
+
 def _partition_gate(findings, delta, run):
     """Apply the run's delta scope and evidence policy to active findings."""
     rejected = [f for f in findings if f["evidence"]["status"] == "rejected"]
@@ -820,7 +829,14 @@ def _partition_gate(findings, delta, run):
         gate_source = on_diff_active
     gate_eligible = [f for f in gate_source
                      if counts_on_its_own(f["evidence"]["status"], run, f)]
-    return _Partitions(active, rejected, gate_eligible, on_diff_active, pre_existing_active)
+    # #3750: what would count if an advisor confirmed it -- in the gate's scope, not
+    # rejected, not kept out by where it is (#3755), and not counting already.
+    counted = {id(f) for f in gate_eligible}
+    unconfirmed = [f for f in gate_source if id(f) not in counted
+                   and f["evidence"]["status"] != "rejected"
+                   and counts_on_its_own(_AS_CONFIRMED, run, f)]
+    return _Partitions(active, rejected, gate_eligible, on_diff_active, pre_existing_active,
+                       unconfirmed)
 
 
 def _mark_context_rule(active, run):
@@ -1018,6 +1034,7 @@ def resolve_findings(fs, delta, run, gated_suppressed=(), groups_meta=None):
                   if evidence_mod.is_tool_sourced(f)}
     return Resolved(findings=findings, active=partitions.active, rejected=partitions.rejected,
                     gate_eligible=partitions.gate_eligible,
+                    unconfirmed=partitions.unconfirmed,
                     on_diff_active=partitions.on_diff_active,
                     pre_existing_active=partitions.pre_existing_active,
                     integration_findings=integration_findings,

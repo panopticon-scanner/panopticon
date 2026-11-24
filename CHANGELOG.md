@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The report says what the unconfirmed findings would do (#3750).** Health and the letter read
+  only the findings an advisor confirmed, so in the 5.4.0 sweep one CRITICAL answered CONFIRMED in
+  five runs and NEEDS_MORE_INFO in one moved the letter between D and B. `summary.if_confirmed`
+  now gives the score and the letter with every unconfirmed finding taken as confirmed, with the
+  worst severity, the counts and the ids. It is present only when something would differ.
+  - Unconfirmed: active, in the gate's scope, not rejected, not kept out by the path-context
+    rule (#3755), and not counted now (`needs_more_info`, `unverified`, `tool_reported`,
+    `corroborated` under the default policy; nothing under `--gate-unverified`). A scanner hit
+    capped at MEDIUM for want of a confirmation (#3231) counts at the scanner's severity.
+  - Not changed: the gate, certification, health, the letter, `provisional_grade`. JSON only:
+    the printed line follows #3672.
+
 - **A requirement with no pinned version is no longer scanned as version 0.0.0 (#3749).**
   osv-scanner reports a requirements-file entry that has no `==` pin as version `0.0.0`, and
   every advisory whose range starts at zero then matches. In the 5.4 batch that was 135 rows:
