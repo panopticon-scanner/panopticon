@@ -561,9 +561,14 @@ class TestTheUnconfirmedLine(unittest.TestCase):
         text = render_mod.render_summary(report)
         line = "**Unconfirmed:** 1 CRITICAL: health %s / 100 if confirmed" % health
         self.assertIn(line, text)
+        # In the headline's block: after the headline and the disclosures stacked under
+        # it (coverage, provenance, tools: they say whether the score holds at all), and
+        # before the health basis.
         lines = text.splitlines()
         headline = next(i for i, row in enumerate(lines) if row.startswith("**Health:**"))
-        self.assertEqual(line, next(row for row in lines[headline + 1:] if row))
+        basis = next(i for i, row in enumerate(lines) if row.startswith("**Health basis:**"))
+        self.assertLess(headline, lines.index(line))
+        self.assertEqual(line, next(row for row in reversed(lines[:basis]) if row))
         self.assertNotIn("grade", line.lower())
 
     def test_several_name_the_worst_and_the_total(self):

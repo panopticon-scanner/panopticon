@@ -601,6 +601,10 @@ def _render_header(report):
         f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",
         f"<span class='badge {_gate_class(summary.get('gate', 'OFF'))}'>Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>",
         "</div>"])
+    # #3750: what the unconfirmed findings would do to the score, under the badges.
+    unconfirmed = render_mod.unconfirmed_text(summary)
+    if unconfirmed:
+        parts.append("<div class='unconfirmed-note'>Unconfirmed: %s</div>" % _escape(unconfirmed))
     # #3528: this stays in the header, beside every displayed score.
     # Older report envelopes remain renderable and say why no basis exists.
     parts.append("<div class='health-basis'>%s</div>" % _escape(

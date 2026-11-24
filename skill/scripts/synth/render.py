@@ -42,6 +42,28 @@ def health_score_text(summary, provisional):
     return score + (" (provisional%s)" % _shortfall_suffix(summary) if provisional else "")
 
 
+_UNCONFIRMED_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def unconfirmed_text(summary):
+    """#3750: what `summary.if_confirmed` says, as the headline's next line states it:
+    "1 CRITICAL: health 41.0 / 100 if confirmed", or with several "3 unconfirmed, the
+    worst 2 CRITICAL: ...". None when there is no such field or it is malformed. The
+    letter it also carries is not printed: the score leads (#3672)."""
+    said = summary.get("if_confirmed") if isinstance(summary, dict) else None
+    if not isinstance(said, dict):
+        return None
+    health, severity = said.get("health"), said.get("severity")
+    count, total = said.get("count"), said.get("total")
+    if (not isinstance(health, (int, float)) or isinstance(health, bool)
+            or severity not in _UNCONFIRMED_SEVERITIES
+            or not isinstance(count, int) or not isinstance(total, int)):
+        return None
+    who = ("%d %s" % (count, severity) if count == total
+           else "%d unconfirmed, the worst %d %s" % (total, count, severity))
+    return "%s: health %s / 100 if confirmed" % (who, health)
+
+
 def _without_prefix(text, prefix):
     """`text` without a leading `prefix`: the line's own label already says it."""
     return text[len(prefix):] if text.startswith(prefix) else text
@@ -497,6 +519,8 @@ def render_summary(report):
             s["risk_level"] or "unknown", s["gate"],
             " (%s)" % gate_mode if gate_mode else ""),
         "",
+        *(["**Unconfirmed:** %s" % unconfirmed, ""] if (unconfirmed := unconfirmed_text(s))
+          else []),
         "**Health basis:** %s" % tool_base.inert_text(basis_note),
         "",
     ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities")) + [

@@ -11,8 +11,9 @@
     rule (#3755), and not counted now (`needs_more_info`, `unverified`, `tool_reported`,
     `corroborated` under the default policy; nothing under `--gate-unverified`). A scanner hit
     capped at MEDIUM for want of a confirmation (#3231) counts at the scanner's severity.
-  - Not changed: the gate, certification, health, the letter, `provisional_grade`. JSON only:
-    the printed line follows #3672.
+  - The terminal and the page print it in the headline's block:
+    `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter stays in the JSON.
+  - Not changed: the gate, certification, health, the letter, `provisional_grade`.
 - **A scout request that cannot be read no longer drops its scanners silently (#3780).** With no
   tools manifest the scouts' requests are the only required scanner set. A `scout-*.json` that
   failed to parse was warned about and ignored, so the scanners it asked for were required by

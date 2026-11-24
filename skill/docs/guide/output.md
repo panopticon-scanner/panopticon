@@ -55,7 +55,9 @@ be if every unconfirmed finding were confirmed: `health`, `grade`, the worst `se
 not rejected, not kept out by the path-context rule (#3755), and not counted now; a scanner hit
 capped at MEDIUM for want of a confirmation (#3231) is taken at the scanner's severity. It is
 present only when the score or the letter would differ, and nothing reads it to decide anything.
-It is in the JSON only for now; the terminal and HTML line follows #3672.
+The terminal and the page say it in the headline's block, after the lines that say whether the
+score holds at all: `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter it
+also carries stays in the JSON, as the letter does (#3672).
 Per-group panel grades are already the max-severity rollup of the group's own gate-eligible
 findings, so they need no cap.
 When `meta.coverage.resume` shows pending work in either phase, the terminal summary also
