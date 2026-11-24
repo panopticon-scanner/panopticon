@@ -3,6 +3,8 @@ import sys
 
 import scripts.evidence as evidence_mod
 import scripts.ocrdb as ocrdb
+import scripts.redact as redact
+import scripts.tools.base as tool_base
 from . import findings as findings_mod
 
 
@@ -293,9 +295,38 @@ def ceiling_ids(findings):
     return {k: sorted(v) for k, v in sorted(lowered.items())}, sorted(outside)
 
 
+# #3754: the domain advisor's view of a CRITICAL or HIGH claim's severity, recorded
+# beside the finding and applied to nothing in 5.5. The reason is model text about
+# the target: one line, inert, bounded, the cut marked.
+SEVERITY_ASSESSED_REASON_MAX = 400
+_ASSESSED_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def severity_assessed(verdict):
+    """`{severity, reason}` from a verdict's `severity_assessed`, or None when it has
+    none or it is malformed: a severity outside the five words as written, or a
+    reason that is not a non-empty string. Never repaired: a shape the advisor did
+    not write is not an assessment it made. The receipts take any object here, so
+    one malformed aside never refuses a bundle (seat review of 38d42e88).
+
+    The reason is redacted BEFORE it is cut (redact.py's D10 F2: a cut that drops a
+    key's END leaves its body unmasked), then made inert: control and bidi
+    characters escaped, one line."""
+    value = verdict.get("severity_assessed") if isinstance(verdict, dict) else None
+    if not isinstance(value, dict):
+        return None
+    severity, reason = value.get("severity"), value.get("reason")
+    if severity not in _ASSESSED_SEVERITIES or not isinstance(reason, str):
+        return None
+    reason = tool_base.inert_text(
+        redact.redact_diagnostic(reason, redact.REDACT_CAP),
+        limit=SEVERITY_ASSESSED_REASON_MAX - len(tool_base.INERT_CUT))
+    return {"severity": severity, "reason": reason} if reason else None
+
+
 def _record_assessment(finding, verdict):
     """#3754, record-only in 5.5: the domain advisor's view of an agent claim's
     severity, beside the finding. Nothing reads it to decide anything."""
-    assessed = evidence_mod.severity_assessed(verdict)
+    assessed = severity_assessed(verdict)
     if assessed and not evidence_mod.is_tool_sourced(finding):
         finding["severity_assessed"] = assessed

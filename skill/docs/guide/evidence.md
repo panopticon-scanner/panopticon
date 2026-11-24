@@ -105,7 +105,9 @@ and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
 CRITICAL or HIGH claim's severity fits what the code does, and when it does not, says which it
 would assign and why (`severity_assessed`). The finding carries it, the page shows it beside the
 severity, and in 5.5 it changes nothing: no severity, gate or grade moves on one advisor's view. A
-malformed assessment is not recorded.
+malformed assessment is not recorded, and does not refuse the rest of the bundle. The reason is
+redacted, made inert and cut at 400 characters. A reviewer cannot write any of the three fields
+itself: they are stripped from an agent finding on load.
 
 **Where a scanner finding is can keep it out of the gate (#3755).** Whether a path is a test path
 is a fact, and each advisor used to decide it again, so one finding was confirmed in some runs and

@@ -18,8 +18,11 @@
     `severity_outside_range` (and in `meta.severity_outside_range`).
   - The domain advisor now says, for a CRITICAL or HIGH claim, which severity it would assign
     when the claim's does not fit (`severity_assessed`). It is recorded beside the finding and
-    applied to nothing in 5.5. The advisor verdict schema, the verdict bundle and the Codex
-    verify projections gain the field (nullable there).
+    applied to nothing in 5.5. The advisor verdict schema and the verdict bundle accept any object
+    there (a malformed one is not recorded, and never refuses the bundle); the Codex verify
+    projections require it, nullable. The reason is redacted, made inert and cut at 400.
+  - A reviewer cannot write `severity_ceiling`, `severity_outside_range` or `severity_assessed`
+    itself: all three are stripped from an agent finding on load.
   - Not changed: scanner findings; codes in SEC, COD, AGT, DAT, ARC and LNG.
 
 - **A requirement with no pinned version is no longer scanned as version 0.0.0 (#3749).**

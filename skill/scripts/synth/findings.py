@@ -327,7 +327,9 @@ AGENT_FORBIDDEN_FIELDS = ("source", "reinforced", "corroborated", "corroborated_
                           # weight and of an aggregated finding's severity.
                           "weight_from", "weight_with", "severity_from",
                           # #3755: what the controller says of a row its gate left out.
-                          "gate")
+                          "gate",
+                          # #3754: what the controller and the advisor say of a severity.
+                          "severity_ceiling", "severity_outside_range", "severity_assessed")
 
 
 def cell_panel(domain):

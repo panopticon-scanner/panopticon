@@ -135,26 +135,7 @@
               "object",
               "null"
             ],
-            "required": [
-              "severity",
-              "reason"
-            ],
-            "properties": {
-              "severity": {
-                "type": "string",
-                "enum": [
-                  "CRITICAL",
-                  "HIGH",
-                  "MEDIUM",
-                  "LOW",
-                  "INFO"
-                ]
-              },
-              "reason": {
-                "type": "string"
-              }
-            },
-            "description": "Domain advisor (#3754): for a claim rated CRITICAL or HIGH, the severity this advisor would assign and why, when the claim's does not fit; null or absent when it fits. Recorded beside the finding as `severity_assessed` and applied to nothing in 5.5. A malformed value is not recorded."
+            "description": "Domain advisor (#3754): for a claim rated CRITICAL or HIGH, `{severity, reason}`: the severity this advisor would assign (CRITICAL, HIGH, MEDIUM, LOW or INFO) and why, when the claim's does not fit; null or absent when it fits. Recorded beside the finding as `severity_assessed` and applied to nothing in 5.5. Any object is accepted here, so one malformed aside never refuses the bundle; a malformed one is not recorded."
           },
           "missing_evidence": {
             "type": "array",
