@@ -438,6 +438,22 @@ class TestTheDomainCeiling(unittest.TestCase):
         self.assertEqual("HIGH", codes_mod.severity_after_discipline(
             _claim("TST-A1B", "CRITICAL"), _real_bundle()))
 
+    def test_dedupe_keeps_the_claim_that_is_published_higher(self):
+        # Seat review of 38d42e88: the merge ranks by the ceilinged severity, for a code
+        # that is not `TST-A1*` (that family has a cap of its own). Ranked as claimed, the
+        # CERTAIN test-quality CRITICAL would win and then be published at HIGH, with
+        # the security CRITICAL under it.
+        import scripts.synth.corroborate as corroborate_mod
+        hygiene = sorted(c for c in _real_bundle()["domains"]["TST"]["entries"]
+                         if not c.startswith("TST-A1"))[0]
+        loud = dict(_claim(hygiene, "CRITICAL"), id="T", confidence="CERTAIN")
+        real = dict(_claim("SEC-A2A", "CRITICAL", cell="SEC"), id="S", confidence="POSSIBLE")
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(loud, _real_bundle()))
+        for order in ([loud, real], [real, loud]):
+            (kept,) = corroborate_mod.dedupe([dict(f) for f in order], _real_bundle())
+            self.assertEqual("S", kept["id"])
+            self.assertEqual(["T"], [m["id"] for m in kept[corroborate_mod.ABSORBED_FIELD]])
+
     def test_an_uncoded_claim_keeps_its_severity_and_is_flagged(self):
         for code in (None, "TST-ZZZ", "NOPE", 7):
             with self.subTest(code=code):
@@ -542,6 +558,23 @@ class TestTheReportSaysSo(unittest.TestCase):
             self.assertNotIn(key, report["meta"])
         self.assertNotIn("domain's ceiling", self.stdout.getvalue())
 
+    def test_a_reviewer_cannot_write_the_three_records_itself(self):
+        # Seat review of 38d42e88, MEDIUM: none of the three was a forbidden field, so a
+        # forged record was published (meta, the terminal, the page), and a forged
+        # reason over the schema's bound ended the run rc 4.
+        forged = dict(self.claim("SEC-A2A", severity="MEDIUM"),
+                      severity_ceiling={"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
+                      severity_outside_range={"domain": "TST", "ceiling": "HIGH"},
+                      severity_assessed={"severity": "INFO", "reason": "x" * 900})
+        report = self.run_synth([forged], cell="SEC")
+        self.assertEqual(0, self.rc)
+        finding, = report["findings"]
+        for key in ("severity_ceiling", "severity_outside_range", "severity_assessed"):
+            self.assertNotIn(key, finding)
+            self.assertNotIn(key, report["meta"])
+        self.assertNotIn("domain's", self.stdout.getvalue())
+        self.assertNotIn("Advisor's severity", self.page)
+
     def test_the_schema_describes_all_three(self):
         import jsonschema
         import scripts.synth.validate_schema as validate_schema_mod
@@ -586,9 +619,36 @@ class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
                                               "reason": "line one\nline two " + "x" * 900}})
         reason = f["severity_assessed"]["reason"]
         self.assertNotIn("\n", reason)
-        self.assertEqual(evidence_mod.SEVERITY_ASSESSED_REASON_MAX, len(reason))
-        self.assertEqual(400, evidence_mod.SEVERITY_ASSESSED_REASON_MAX)
+        self.assertEqual(codes_mod.SEVERITY_ASSESSED_REASON_MAX, len(reason))
+        self.assertEqual(400, codes_mod.SEVERITY_ASSESSED_REASON_MAX)
         self.assertTrue(reason.startswith("line one"))
+
+    def test_the_reason_is_inert_and_redacted(self):
+        # Seat review of 38d42e88: control characters survived the reason; and a cut
+        # before redaction would leave a key whose END is past the bound (#3793's MEDIUM).
+        from tests._test_helpers import fake_pem, pem_begin
+        f = self.bound({"severity_assessed": {"severity": "LOW",
+                                              "reason": "admin\x1b[2J only\u202e here\x07"}})
+        reason = f["severity_assessed"]["reason"]
+        for raw in ("\x1b", "\u202e", "\x07"):
+            self.assertNotIn(raw, reason)
+        self.assertTrue(reason.startswith("admin"))
+        for text in ("y" * 350 + fake_pem(body="Qk3y" * 40), "see " + pem_begin() + " Qk3yQk3y"):
+            with self.subTest(text=text[:20]):
+                reason = self.bound({"severity_assessed": {"severity": "LOW", "reason": text}})[
+                    "severity_assessed"]["reason"]
+                self.assertNotIn("Qk3yQk3y", reason)
+                self.assertNotIn(pem_begin(), reason)
+
+    def test_the_page_escapes_the_three_records(self):
+        import scripts.html_report as html_report
+        hostile = "<img src=x onerror=alert(1)>"
+        notes = "".join(html_report._severity_notes({
+            "severity_ceiling": {"from": hostile, "domain": hostile, "ceiling": hostile},
+            "severity_outside_range": {"domain": hostile, "ceiling": hostile},
+            "severity_assessed": {"severity": hostile, "reason": hostile}}))
+        self.assertNotIn("<img", notes)
+        self.assertEqual(8, notes.count("&lt;img"))
 
     def test_a_scanner_finding_takes_no_assessment(self):
         f = self.bound({"severity_assessed": {"severity": "LOW", "reason": "r"}},
@@ -612,7 +672,8 @@ class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
         receipt = json.loads((root / "reference" / "advisor-verdict-schema.json")
                              .read_text(encoding="utf-8"))
         node = receipt["properties"]["severity_assessed"]
-        self.assertEqual(["reason", "severity"], sorted(node["required"]))
+        self.assertEqual(["null", "object"], sorted(node["type"]))
+        self.assertNotIn("required", node)
         for name in ("verify-primary-generation-schema.json",
                      "verify-backup-generation-schema.json"):
             with self.subTest(schema=name):
@@ -627,7 +688,19 @@ class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
         import jsonschema
         verdict = {"finding_id": "F", "verdict": "CONFIRMED", "confidence": "CERTAIN",
                    "reasoning": "r", "explored": [], "references": [], "citations": {}}
-        for value in (None, {"severity": "LOW", "reason": "r"}):
-            jsonschema.validate(dict(verdict, severity_assessed=value), receipt)
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(dict(verdict, severity_assessed={"severity": "LOW"}), receipt)
+        # Seat review of 38d42e88: a receipt refuses the whole bundle for one bad aside,
+        # so the receipts take any object or null and `severity_assessed` filters.
+        bundle = json.loads((root / "reference" / "verdict-bundle-schema.json")
+                            .read_text(encoding="utf-8"))
+        envelope = {"schema_version": 1, "verdicts": [], "_panopticon": {
+            "run_id": "R", "role": "domain_advisor", "domain": "COD", "group": "g",
+            "stage": "primary"}}
+        for value in (None, {"severity": "LOW", "reason": "r"}, {"severity": "LOW"},
+                      {"severity": "Medium", "reason": "r"}, {}):
+            with self.subTest(value=value):
+                jsonschema.validate(dict(verdict, severity_assessed=value), receipt)
+                jsonschema.validate(dict(envelope, verdicts=[
+                    dict(verdict, code="COD-X0X", severity_assessed=value)]), bundle)
+        for value in ("MEDIUM", ["MEDIUM", "r"], 3):
+            with self.subTest(value=value), self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(dict(verdict, severity_assessed=value), receipt)
