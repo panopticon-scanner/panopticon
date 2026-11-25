@@ -343,15 +343,13 @@ characters, and matching consumes the whole path.
   **What suppression costs, measured:** a clean filter is what makes the index
   blob equal the worktree, so emptying it leaves git comparing raw worktree
   bytes against a filtered blob — *paths under a suppressed driver compare as
-  modified: dirtiness for them is unknown and a delta may include them.* It does
+  modified: dirtiness for them is unknown.* It does
   NOT change what any reviewer read (agents read the worktree; the probe never
-  checks anything out). On a full-repo scan that costs `target_dirty` and
-  nothing the findings depend on, so the disclosure is the whole answer. On a
-  **delta-scoped** run (`--changes`, or any diff-hunks map with a base —
-  `--scope-changed` / `--pr`) the inflated comparison chose the reviewed file
-  set and the on-diff gate's scope, so `meta.integrity` carries a named caveat
-  (`delta_scope_suppressed_git_drivers`), the gate goes INCONCLUSIVE through
-  `integrity_ok` and the run is NOT certified.
+  checks anything out). That costs `target_dirty` and nothing the findings
+  depend on, so the disclosure is the whole answer. (Until 5.5 a delta-scoped
+  run was not certified under a suppressed driver, because that comparison chose
+  its reviewed files; delta review is removed, #3736, and the
+  `delta_scope_suppressed_git_drivers` key went with it.)
 - **Tolerant by design**: `load_findings` and `enrich_citations` skip/log malformed input,
   never abort the run (a bad finding must not lose a real CRITICAL or skip the CI gate).
 - **Fan-out resumes from artifacts, not an orchestrator's memory (P2 SP-A, #435,
@@ -408,11 +406,35 @@ characters, and matching consumes the whole path.
 ## Running
 Fresh session → `/panopticon` (`-f file`, `-d dir`, `-g <name>` one committed group, `--files`,
 or whole repo — see `docs/PANOPTICON.md` "Modes" for the authoritative flag list; delta review,
-`-c` and `--pr N`, is withdrawn in 5.4 and refused at the command line, #3735; its code is in the
-tree, unreachable, and its tests reach it below the refusal with `refuse_delta=False`). `--epss` enables EPSS lookups; `--fail-on high`
+`-c` and `--pr N`, was withdrawn in 5.4 (#3735) and its code removed in 5.5 (#3736): the flags are
+still parsed, only to be refused by name). `--epss` enables EPSS lookups; `--fail-on high`
 gates CI (keys off `summary.gate` in the JSON). Tool layer: build the image once (above);
 normal runs require Docker and the tools image at readiness, or `--no-tools` to
 skip the layer explicitly. `driver readiness` prints a read-only preflight.
+
+### How old the image's advisory data is
+
+Every advisory source a scan uses is frozen in the image at build time and read offline (#3798):
+dependency-check's NVD database, Trivy's database, osv-scanner's offline databases, the RustSec
+advisory database and ruby-advisory-db. The build records each one's date in
+`/opt/panopticon/advisory-data.json` (`tools-image/advisory-data/record.py`, after the last data
+layer): NVD's `nvd.api.last.modified`, Trivy's `UpdatedAt`, and a download time for the other
+three. `run_tools` reads the file with one short launch of the image and writes it to the tools
+manifest; the report shows it as `meta.coverage.advisory_data` and one line; and the readiness
+phase reads it the same way to warn, before any agent is dispatched, when a source is older than
+7 days (`advisory_data.STALE_AFTER_DAYS`) or has no readable date. A warning only: no gate and no
+certification reads it. The file is text from an image, so the reader (`scripts/advisory_data.py`)
+accepts only the recorder's exact timestamps and prints only dates it rebuilt.
+
+- The published image is rebuilt daily from the daily NVD sync, so it is at most a day old.
+- A local `docker build` is not: `ASSET_REFRESH` defaults to `local`, which keeps the Trivy, OSV,
+  RustSec and Ruby layers cached, and `NVD_DATA_REF` is a pinned digest. An `ARG` default cannot be
+  a date, so a local build refreshes only when it is told to:
+  `docker build --build-arg ASSET_REFRESH="$(date -u +%F)" --build-arg
+  NVD_DATA_REF=ghcr.io/panopticon-scanner/panopticon-tools-nvd:dc-<DEPENDENCY_CHECK_VERSION> -t
+  panopticon-tools .` The record step prints the dates in the build output, and a scan on a stale
+  image says so at its start.
+- An image built before #3798 has no file: every source reads `unknown` and the run warns.
 
 ### Stable tools-image pins
 
@@ -801,7 +823,8 @@ requirements are 1.183.0's plus `structlog~=26.1.0`, which 1.184.0 added)
 constrains `boltons`, `exceptiongroup`, `pyjwt` (to its major line: `<3,>=2.15.0`, where 1.178.0 held it to 2.13.x),
 `structlog` (`~=26.1.0`), `tomli` (`~=2.4.0`), and `wcmatch`; it also pins `mcp==1.29.0` and
 `opentelemetry-api~=1.37.0`, so a security update for either cannot be taken until Semgrep moves
-them (#3619). Pinned OpenTelemetry packages constrain `importlib-metadata`,
+them (#3619; what the open advisories mean for a scan is assessed under "Advisories Semgrep's
+pins hold open", below). Pinned OpenTelemetry packages constrain `importlib-metadata`,
 `protobuf`, and `wrapt`. These filters match dependency names across the root entry, including the
 same name in `pyproject.toml`; they are not specific to the tools file. Revisit them when upgrading
 the scanner roots and other pinned parents together. They use `update-types`, so security updates
@@ -854,6 +877,123 @@ it YAML-parses every workflow, requires each `uses:` reference to carry a 40-hex
 requires every job to inherit or declare `permissions:`, and confines `pull_request_target` to
 `security-fork.yml`. The project does not interpret workflow `run:` shell in its Python test suite;
 the actionlint/zizmor CI change is maintained separately from this test-only rule.
+
+### Advisories Semgrep's pins hold open (#3762)
+
+Semgrep pins three packages in the tools closure at versions with published advisories, and no
+Semgrep release moves them yet (checked through 1.186.0). Assessed on 2026-11-24, at Semgrep
+1.185.0, against the way the adapter runs it. **None is exploitable in a panopticon scan.** Seven
+of the eight advisories are not reached at all. The eighth is reached, and the image build holds
+the condition that keeps it harmless.
+
+| Package (pin) | Advisory | What it needs | In our scan |
+|---|---|---|---|
+| mcp 1.29.0 | GHSA-qx49-fqc8-xw99 (high) | the SDK's OAuth **client** | not reached |
+| mcp 1.29.0 | GHSA-5h93-6whr-6q8j | the SDK's HTTP **client** transports | not reached |
+| mcp 1.29.0 | GHSA-rwrf-2pqf-9j8j | a **client** calling a server's tool | not reached |
+| mcp 1.29.0 | GHSA-w4fh-qvv9-3v23 | an MCP **HTTP server** with bearer auth | not reached |
+| mcp 1.29.0 | GHSA-84m7-p3x7-pcfv | an MCP **HTTP server**, stateful | not reached |
+| opentelemetry-api 1.37.0 | GHSA-mf5v-w3w3-f6cg | parsing an untrusted `traceparent` | not reached |
+| opentelemetry-api 1.37.0 | GHSA-xcq7-p3pf-p88h | parsing an untrusted `tracestate` | not reached |
+| wcmatch 8.5.2 | GHSA-53pm-wgxf-c6qf | an untrusted name, a pattern with several `*` | reached; bounded by a build check |
+
+**How the adapter runs Semgrep** (`tools/legacy_sarif.TOOL_CMD`, `run_tools.py`):
+
+- `semgrep scan --config /opt/semgrep-rules --metrics=off --disable-version-check --jobs=3
+  --x-ignore-semgrepignore-files --no-git-ignore --exclude=… --timeout=5 --timeout-threshold=3
+  --max-target-bytes=1000000 --sarif /src`. Redteam adds `--disable-nosem`. A second pass over
+  Dockerfile-like names uses a subset of the same rules.
+- In a container with `--network none`, no `-e`, all capabilities dropped, the target mounted
+  read-only and the working directory outside it. The image sets no `SEMGREP_*` or `OTEL_*`
+  variable.
+- `semgrep scan` without `--experimental` is handed to Semgrep's Python CLI
+  (`Scan_subcommand.ml` raises `Pysemgrep.Fallback`), so these Python packages are loaded.
+
+**mcp.** Semgrep imports the package when its CLI starts, and calls into it only from
+`semgrep mcp`. Three advisories are in the SDK's client side, which no Semgrep code calls under
+any command. The other two are in an MCP HTTP server, which only
+`semgrep mcp --transport streamable-http` starts. The adapter runs `scan`, and the container has
+no network.
+
+**opentelemetry-api.** In a scan Semgrep calls the vulnerable parser in one place,
+`telemetry.Telemetry.extract`. It runs only under `--trace`, which has no environment variable,
+and it parses a `traceparent` built from `SEMGREP_TRACE_PARENT_TRACE_ID` and
+`SEMGREP_TRACE_PARENT_SPAN_ID`. The adapter passes neither the flag nor any environment, and a
+target cannot set either. The `tracestate` parser is never called there: the carrier holds no
+`tracestate`.
+
+**wcmatch.** This one is reached. For each rule, Semgrep matches every candidate file's path
+against the rule's `paths.include` and `paths.exclude` with `wcmatch.glob.globmatch`
+(`target_manager._globmatch`). The paths are the target's, so the input is the attacker's. The
+patterns are ours: they come from the vendored rules, and a target cannot add a rule (the config
+is explicit, and the working directory is not the target).
+
+- The vendored rules at the pinned commit carry 111 distinct path patterns. None has more than
+  two `*` in one path component. The advisory needs several: the cost is O(n^k) for k stars, and
+  a name is at most 255 bytes.
+- Measured with wcmatch 8.5.2, using Semgrep's own preprocessing and flags: 8,320 hostile paths
+  at filesystem limits (255-byte names, 4,096-byte paths), built from each pattern's own text.
+  The slowest match took 1.8 ms; none took 0.1 s.
+- The same harness on the advisory's patterns: four stars, 1.7 s for one 255-byte name; five
+  stars, 6.2 s at 150 bytes. So the pinned version is affected, and what bounds us is the shape
+  of the patterns we ship.
+- **The image build holds that shape.** `tools-image/semgrep/check_rule_paths.py` runs on the
+  vendored tree, after the corrections, and fails the build when a rule has a `paths` pattern
+  with more than two `*` in one path component (`**` counts as two). It fails closed: a rule file
+  that does not parse, or a `paths` value that is not the shape Semgrep reads, fails the build
+  too, and the message names the file. So a `SEMGREP_RULES_REF` bump cannot bring a slow pattern
+  in unseen. If the build fails this way, do not raise the limit: correct or drop the rule
+  through `tools-image/semgrep/corrections.json`, or wait for a Semgrep that admits wcmatch 11.2.
+- Without the check, a pattern with four or more `*` in one component would let a target with
+  crafted file names run the Semgrep pass into its 900 s timeout. The scanner is then recorded
+  as missing and the run is not certified. It could not produce a wrong PASS.
+
+**The `--exclude` patterns are a different matcher, and are not bounded here.** The run's exclude
+globs reach Semgrep as `--exclude=` arguments (`legacy_sarif.with_semgrep_excludes`), and a
+reviewed repository's own committed config can set them, so there the pattern and the file names
+can both be the target's.
+
+| Input to a matcher | Pattern from | Matched by | Bound |
+|---|---|---|---|
+| rule `paths.include` / `paths.exclude` | the vendored rules | wcmatch, in Semgrep's Python CLI | at most two `*` per path component, held by the image build |
+| `--exclude=` on the command line | the fixed scanner list, virtualenv paths, the run's exclude globs | semgrep-core's own glob matcher (`libs/glob/Match.ml`: the glob compiled to a PCRE2 regex) | Semgrep's own `match_limit` (1,000,000) and `depth_limit` (10,000) on every regex |
+
+- wcmatch is not involved: `target_manager.py` sends the `--exclude` patterns to semgrep-core
+  (`TargetingConf.exclude`, over `rpc_call.get_targets`) and only reads back the skip reasons. So
+  GHSA-53pm-wgxf-c6qf does not reach through them.
+- PCRE2 backtracks on a many-star pattern too, but Semgrep caps each match (`Pcre2_.ml` sets the
+  two limits on every regex it compiles). A match that hits the cap is logged and counts as no
+  match: the file is **not** excluded and is scanned. It fails toward scanning.
+- The cost of a capped match was not measured (Semgrep was not run). A target can already run
+  the Semgrep pass into its timeout more cheaply, with files that hit the rule timeout, and the
+  result is the same: the scanner is missing and the run is not certified.
+
+**What was not determined.**
+
+- Semgrep was not run. The dispatch to the Python CLI is read from Semgrep's source at tag
+  `v1.185.0`; the `semgrep-core` binary in the wheel is assumed to be built from it.
+- The match times were measured on macOS with CPython 3.14. The image is Linux with CPython
+  3.12. The package files are identical (same hashes as the pinned wheel).
+- The patterns were read from `semgrep/semgrep-rules` at `SEMGREP_RULES_REF`, not from a built
+  image. The tree was rebuilt in a scratch directory the way the Dockerfile builds it (2,113
+  rule files, 318 pattern uses), and the check passes on it. The five rule files
+  `tools-image/semgrep` replaces carry no path pattern.
+- Only the three packages named in #3762 were assessed, and only against the adapter's command.
+  Anything that runs `semgrep mcp`, or `semgrep scan --trace`, from this image is outside it.
+
+**Reassess when** the Semgrep pin moves, `SEMGREP_RULES_REF` moves, the adapter's Semgrep command
+or container flags change, or a new advisory lands on one of the three packages.
+
+**Retrying #3619.** The bumps become possible when a Semgrep release changes its requirements:
+`mcp` to 1.30.0 or later, `opentelemetry-api` to a range that admits 1.45.2, and `wcmatch` to a
+range that admits 11.2 (today `mcp==1.29.0`, `opentelemetry-api~=1.37.0`, `wcmatch~=8.3`). For
+wcmatch, also watch for Semgrep dropping the Python matcher: its own comment says the filter is
+duplicated in OCaml and is to be removed. To read a release's requirements:
+
+```bash
+curl -s https://pypi.org/pypi/semgrep/<version>/json \
+  | python3 -c "import json,sys; print('\n'.join(r for r in json.load(sys.stdin)['info']['requires_dist'] if r.startswith(('mcp', 'opentelemetry-api', 'wcmatch'))))"
+```
 
 ## Versioning
 Scheme: a **minor** bump (2.x.0) per release round; **major** (x.0.0) reserved for breaking

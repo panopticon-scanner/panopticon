@@ -39,7 +39,7 @@ class TestRunManifest(unittest.TestCase):
 
     def _params(self, **over):
         p = dict(target=self.root, review_root=self.root, host="claude",
-                 security_mode="standard", base=None,
+                 security_mode="standard",
                  flags={"fail_on": "high", "severity": "all", "tools": True})
         p.update(over)
         return p
@@ -73,10 +73,25 @@ class TestRunManifest(unittest.TestCase):
         self.assertEqual([dict(sub, entry="review-g-SEC"), dict(sub, entry="review-g-COD")],
                          rm.load_manifest(self.root)["model_substitutions"])
 
-    def test_worktree_defaults_none_and_is_stored(self):
-        self.assertIsNone(rm.build_manifest(**self._params())["worktree"])
-        m = rm.build_manifest(**self._params(), worktree="/tmp/pr-wt")
-        self.assertEqual(m["worktree"], "/tmp/pr-wt")
+    def test_a_new_manifest_carries_no_delta_keys(self):
+        """#3736: `base`, `pr`, `pr_base` and `worktree` were the delta review's. A
+        manifest written now has none of them, and the builder takes none."""
+        m = rm.build_manifest(**self._params())
+        for key in ("base", "pr", "pr_base", "worktree"):
+            self.assertNotIn(key, m)
+            with self.assertRaises(TypeError):
+                rm.build_manifest(**self._params(), **{key: "x"})
+        self.assertNotIn("gate_scope", m["flags"])
+        self.assertNotIn("diff_context", m["flags"])
+
+    def test_a_manifest_from_before_still_resumes_when_it_was_not_a_delta_run(self):
+        """A run folder made by 5.4 carries the old keys, all null, and the two old
+        flags. They are not anti-drift keys any more: a bare resume conflicts with nothing."""
+        m = rm.build_manifest(**self._params())
+        m.update(base=None, pr=None, pr_base=None, worktree=None)
+        m["flags"].update(gate_scope="on-diff", diff_context=None)
+        self.assertEqual([], rm.conflicting_flags(m, flags=dict(self._params()["flags"])))
+        self.assertEqual([], rm.conflicting_flags(m))
 
     def test_new_run_id_is_distinct(self):
         self.assertNotEqual(rm.new_run_id(), rm.new_run_id())
@@ -295,33 +310,6 @@ class TestRunManifest(unittest.TestCase):
         conflicts = rm.conflicting_flags(
             m, scope={"mode": "group", "target": "Checkout"})
         self.assertTrue(any("scope" in c for c in conflicts))
-
-    def test_pr_defaults_none_and_is_stored(self):
-        self.assertIsNone(rm.build_manifest(**self._params())["pr"])
-        m = rm.build_manifest(**self._params(), pr=7)
-        self.assertEqual(m["pr"], 7)
-
-    def test_scope_changed_and_pr_recorded_and_conflict(self):
-        m = rm.build_manifest(target=".", review_root=".", host="claude",
-                              security_mode="standard", base="main",
-                              scope={"mode": "changed", "target": None}, pr=7)
-        self.assertEqual(m["scope"]["mode"], "changed")
-        self.assertEqual(m["pr"], 7)
-        conflicts = rm.conflicting_flags(m, pr=9)
-        self.assertTrue(any("pr" in c for c in conflicts))
-
-    def test_pr_base_defaults_none_and_is_stored(self):
-        # Finding B: pr_base is a DERIVED field (like worktree) -- the gh-detected
-        # PR base, threaded to orchestrator's --pr-base for origin-preference.
-        self.assertIsNone(rm.build_manifest(**self._params())["pr_base"])
-        m = rm.build_manifest(**self._params(), pr_base="main")
-        self.assertEqual(m["pr_base"], "main")
-
-    def test_pr_base_is_not_an_anti_drift_key(self):
-        # A PR's base is fixed by the PR, not a user knob -- pr_base must NOT be a
-        # conflicting_flags key (only pr/scope/base gate drift).
-        m = rm.build_manifest(**self._params(), pr_base="main")
-        self.assertEqual(rm.conflicting_flags(m), [])
 
     def test_the_manifest_records_the_config_resolution_beside_the_flags(self):
         settings = cs.resolve_settings(
@@ -663,6 +651,9 @@ class TestArtifactStamps(unittest.TestCase):
     def _stamp(self, key):
         return rm.artifact_stamp(rm.load_manifest(self.root), key)
 
+    def _on_disk(self):
+        return rm.load_manifest(self.root)
+
     def test_the_stamp_persists_and_is_read_back(self):
         rm.record_artifact_stamp(self.root, None, rm.DRIVER_PLAN,
                                  at="2026-01-01T00:00:00Z", sha256="a" * 64)
@@ -743,6 +734,63 @@ class TestArtifactStamps(unittest.TestCase):
                 fh.write("[]")
             return path
         return write
+
+    def test_a_begun_record_is_written_once_and_only_beside_no_stamp(self):
+        """#3741: the driver's own "I have begun writing this" record, kept apart from
+        the stamp: begun and not stamped is a write that was interrupted."""
+        key, begun = rm.OUT_FILE_SNAPSHOT, rm.ARTIFACT_BEGUN[rm.OUT_FILE_SNAPSHOT]
+        self.assertFalse(rm.artifact_interrupted(self._on_disk(), key))
+        manifest = self._on_disk()
+        rm.record_artifact_begun(self.root, manifest, key, at="2026-11-25T00:00:00Z")
+        self.assertEqual({"at": "2026-11-25T00:00:00Z"}, self._on_disk()[begun])
+        self.assertTrue(rm.artifact_interrupted(self._on_disk(), key))
+        self.assertTrue(rm.artifact_interrupted(manifest, key))          # and in memory
+        rm.record_artifact_begun(self.root, manifest, key, at="2027-01-01T00:00:00Z")
+        self.assertEqual({"at": "2026-11-25T00:00:00Z"}, self._on_disk()[begun])   # the first stands
+        rm.record_artifact_stamp(self.root, manifest, key, sha256="a" * 64)
+        self.assertFalse(rm.artifact_interrupted(self._on_disk(), key))
+        self.assertEqual({"at": "2026-11-25T00:00:00Z"}, self._on_disk()[begun])
+        # No key of the plan's: only the snapshot has the window.
+        with self.assertRaises(ValueError):
+            rm.record_artifact_begun(self.root, manifest, rm.DRIVER_PLAN)
+        self.assertFalse(rm.artifact_interrupted(manifest, rm.DRIVER_PLAN))
+
+    def test_a_begun_record_is_type_checked_like_a_stamp(self):
+        key, begun = rm.OUT_FILE_SNAPSHOT, rm.ARTIFACT_BEGUN[rm.OUT_FILE_SNAPSHOT]
+        for planted in ("yes", ["yes"], 7, True, None, {}, {"at": ""}, {"at": 7}, {"when": "x"}):
+            with self.subTest(planted=planted):
+                self.assertFalse(rm.artifact_interrupted({begun: planted}, key))
+        self.assertTrue(rm.artifact_interrupted({begun: {"at": "2026-11-25T00:00:00Z"}}, key))
+        self.assertFalse(rm.artifact_interrupted(
+            {begun: {"at": "2026-11-25T00:00:00Z"}, key: {"at": "x", "sha256": "a" * 64}}, key))
+        self.assertFalse(rm.artifact_interrupted(None, key))
+        self.assertFalse(rm.artifact_interrupted({}, key))
+
+    def test_with_no_manifest_on_disk_nothing_is_begun(self):
+        os.remove(rm.manifest_path(self.root))
+        self.assertIsNone(rm.record_artifact_begun(self.root, {"run_id": "r"}, rm.OUT_FILE_SNAPSHOT))
+        self.assertFalse(os.path.exists(rm.manifest_path(self.root)))
+
+    def test_a_claim_that_begins_says_so_before_it_writes(self):
+        path = os.path.join(self.root, "out-file-hashes.json")
+        seen = []
+
+        def write():
+            seen.append((os.path.exists(path),
+                         rm.artifact_interrupted(self._on_disk(), rm.OUT_FILE_SNAPSHOT)))
+            with open(path, "w") as fh:
+                fh.write("{}")
+            return path
+
+        self.assertEqual(path, rm.claim_artifact(self.root, None, rm.OUT_FILE_SNAPSHOT, path,
+                                                 write, begin=True, sha256="b" * 64))
+        self.assertEqual([(False, True)], seen)
+        self.assertEqual("b" * 64, self._stamp(rm.OUT_FILE_SNAPSHOT)["sha256"])
+        # A claim that does not ask for it writes no such record (the plan's).
+        plan = os.path.join(self.root, "dispatch-plan-driver.json")
+        rm.claim_artifact(self.root, None, rm.DRIVER_PLAN, plan, self._write(plan), sha256="c" * 64)
+        self.assertEqual([rm.ARTIFACT_BEGUN[rm.OUT_FILE_SNAPSHOT]],
+                         [k for k in self._on_disk() if k.endswith("_begun")])
 
     def test_a_claim_is_refused_only_for_a_stamped_and_absent_artifact(self):
         path = os.path.join(self.root, "dispatch-plan-driver.json")

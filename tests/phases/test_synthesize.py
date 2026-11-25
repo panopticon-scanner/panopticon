@@ -1,6 +1,7 @@
 """Tests for scripts.phases.synthesize: the synthesize child and host-usage collection.
 """
 import contextlib
+import hashlib
 import html
 import io
 import json
@@ -1023,30 +1024,6 @@ class TestSynthesizePhase(unittest.TestCase):
             with self.assertRaises(runio.DriverError):
                 synthesize.synthesize_execute(self.root, self.manifest)
 
-    def test_diff_context_forwarded_when_set(self):
-        manifest = dict(self.manifest, scope={"mode": "changed", "target": None},
-                        flags={"fail_on": "high", "diff_context": 5})
-        captured = {}
-        def fake_run(cmd, **kw):
-            captured["cmd"] = cmd
-            with open(cmd[cmd.index("--out") + 1], "w") as fh:
-                json.dump({"grade": "A", "findings": [], "summary": {"gate": "PASS"}}, fh)
-            return mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch("scripts.phases.child._run_child", side_effect=fake_run):
-            synthesize.synthesize_execute(self.root, manifest)
-        cmd = captured["cmd"]
-        self.assertIn("--diff-context", cmd)
-        self.assertEqual(cmd[cmd.index("--diff-context") + 1], "5")
-
-    def test_diff_context_absent_when_unset(self):
-        def fake_run(cmd, **kw):
-            with open(cmd[cmd.index("--out") + 1], "w") as fh:
-                json.dump({"grade": "A", "findings": [], "summary": {"gate": "PASS"}}, fh)
-            return mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch("scripts.phases.child._run_child", side_effect=fake_run) as run:
-            synthesize.synthesize_execute(self.root, self.manifest)
-        self.assertNotIn("--diff-context", run.call_args.args[0])
-
 
 class TestAMidRunToolsDowngradeReachesSynthesize(unittest.TestCase):
     """#1637 P08 F2: the driver holds the manifest, so it is the driver that
@@ -1577,6 +1554,149 @@ class TestTheOwedPlanOnTheLiveDriverPath(unittest.TestCase):
         self.assertIs(integrity["content_snapshot_mismatched"], True)
         self.assertEqual(summary["gate"], "INCONCLUSIVE")
 
+    # #3741 ------------------------------------------------------------------
+    # A driver killed after the snapshot was written and before its manifest stamp
+    # left "file present, no stamp", which is also what a pre-planted snapshot looks
+    # like (row 6). The re-run completed NOT CERTIFIED, "substituted or pre-planted
+    # evidence". What tells the two apart is whether THE DRIVER BEGAN the write: it
+    # records that in the manifest before it opens the file.
+
+    def _land_the_cells(self):
+        result = review_phase.review_execute(self.root, self.manifest)
+        self.assertEqual(result.checkpoint, "review")
+        for entry in requests.load_dispatch_request(self.root)["entries"]:
+            runio._write_json(entry["out_file"], {
+                "findings": [{"title": "nit", "severity": "LOW", "domain": "QAL",
+                              "code": "QAL-A1A", "category": "style",
+                              "location": {"file": "src/app.py", "line_start": 1}}],
+                "_panopticon": {"run_id": self.RUN_ID, "role": "domain_panel",
+                                "domain": "QAL", "group": "app"}})
+        self.assertTrue(review_phase.review_done(self.root, self.manifest))
+
+    def _killed_during(self, target, name):
+        """The first verify pass, killed at `target.name`; then the next process's
+        manifest, read off disk."""
+        with mock.patch.object(target, name, side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            verify_phase.verify_execute(self.root, self.manifest)
+        self.manifest = run_manifest.load_manifest(self.root)
+
+    def _stamp(self):
+        return run_manifest.artifact_stamp(run_manifest.load_manifest(self.root),
+                                           run_manifest.OUT_FILE_SNAPSHOT)
+
+    def test_row_7_a_driver_killed_between_the_snapshot_and_its_stamp_recovers(self):
+        self._land_the_cells()
+        real = run_manifest.record_artifact_stamp
+
+        def killed(review_root, manifest, key, *args, **kwargs):
+            if key == run_manifest.OUT_FILE_SNAPSHOT:
+                raise KeyboardInterrupt
+            return real(review_root, manifest, key, *args, **kwargs)
+
+        with mock.patch.object(run_manifest, "record_artifact_stamp", side_effect=killed), \
+                self.assertRaises(KeyboardInterrupt):
+            verify_phase.verify_execute(self.root, self.manifest)
+        self.assertTrue(os.path.isfile(self.snapshot))
+        self.assertIsNone(self._stamp())
+        self.manifest = run_manifest.load_manifest(self.root)
+        self.assertTrue(run_manifest.artifact_interrupted(self.manifest,
+                                                          run_manifest.OUT_FILE_SNAPSHOT))
+        verify_phase.verify_execute(self.root, self.manifest)          # the re-run
+        with open(self.snapshot, "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), self._stamp()["sha256"])
+        self.assertFalse(run_manifest.artifact_interrupted(
+            run_manifest.load_manifest(self.root), run_manifest.OUT_FILE_SNAPSHOT))
+        integrity, summary = self._synthesize()
+        # It was: content_snapshot_mismatched, INCONCLUSIVE, not certified.
+        self.assertIs(integrity["content_snapshot_mismatched"], False)
+        self.assertEqual(integrity["content_mismatched_files"], [])
+        self.assertNotEqual(summary["gate"], "INCONCLUSIVE")
+        self.assertIs(summary["coverage_certified"], True)
+
+    def test_row_8_killed_after_it_began_and_before_the_file_exists_recovers_too(self):
+        self._land_the_cells()
+        self._killed_during(group_runner, "snapshot_out_files")
+        self.assertFalse(os.path.exists(self.snapshot))
+        self.assertTrue(run_manifest.artifact_interrupted(self.manifest,
+                                                          run_manifest.OUT_FILE_SNAPSHOT))
+        verify_phase.verify_execute(self.root, self.manifest)
+        self.assertTrue(os.path.isfile(self.snapshot))
+        integrity, summary = self._synthesize()
+        self.assertIs(integrity["content_snapshot_mismatched"], False)
+        self.assertIs(summary["coverage_certified"], True)
+
+    def test_the_driver_says_it_has_begun_before_it_opens_the_snapshot(self):
+        self._land_the_cells()
+        seen = []
+        real = group_runner.snapshot_out_files
+
+        def snapshot(plan, out_path):
+            on_disk = run_manifest.load_manifest(self.root)
+            seen.append((os.path.exists(out_path),
+                         run_manifest.artifact_interrupted(on_disk, run_manifest.OUT_FILE_SNAPSHOT),
+                         run_manifest.artifact_stamp(on_disk, run_manifest.OUT_FILE_SNAPSHOT)))
+            return real(plan, out_path=out_path)
+
+        with mock.patch.object(group_runner, "snapshot_out_files", side_effect=snapshot):
+            verify_phase.verify_execute(self.root, self.manifest)
+        # Durable in the manifest ON DISK, with no file yet and no stamp yet.
+        self.assertEqual([(False, True, None)], seen)
+
+    def test_row_9_a_snapshot_planted_over_the_interrupted_one_is_replaced_by_the_drivers(self):
+        """The driver had begun, so whatever is at the path on the re-run is replaced
+        by its own snapshot of the cells as they are, before any advisor runs. A
+        forged one put there in between buys nothing: the substitution it was forged
+        for is caught against the driver's."""
+        self._land_the_cells()
+        real = run_manifest.record_artifact_stamp
+        with mock.patch.object(run_manifest, "record_artifact_stamp",
+                               side_effect=lambda rr, m, key, *a, **k: (_ for _ in ()).throw(
+                                   KeyboardInterrupt) if key == run_manifest.OUT_FILE_SNAPSHOT
+                               else real(rr, m, key, *a, **k)), \
+                self.assertRaises(KeyboardInterrupt):
+            verify_phase.verify_execute(self.root, self.manifest)
+        with open(self.cell, "rb") as fh:
+            honest = fh.read()
+        self._substitute()                                          # the forgery's content
+        group_runner.snapshot_out_files([{"out_file": self.cell}], out_path=self.snapshot)
+        with open(self.cell, "wb") as fh:
+            fh.write(honest)                                        # put back for the boundary
+        self.manifest = run_manifest.load_manifest(self.root)
+        verify_phase.verify_execute(self.root, self.manifest)          # the driver's own snapshot
+        self._substitute()                                          # the substitution it was for
+        integrity, summary = self._synthesize()
+        self.assertTrue(integrity["content_mismatched_files"])
+        self.assertEqual(summary["gate"], "INCONCLUSIVE")
+
+    def test_row_6_again_a_snapshot_the_driver_never_began_is_left_as_it_is(self):
+        # The pre-plant, seen from the driver: no "begun" record is written for a
+        # file that was there first, and the file is not replaced.
+        self._land_the_cells()
+        with open(self.snapshot, "w") as fh:
+            fh.write('{"planted": "0"}')
+        verify_phase.verify_execute(self.root, self.manifest)
+        on_disk = run_manifest.load_manifest(self.root)
+        self.assertFalse(run_manifest.artifact_interrupted(on_disk, run_manifest.OUT_FILE_SNAPSHOT))
+        self.assertNotIn(run_manifest.ARTIFACT_BEGUN[run_manifest.OUT_FILE_SNAPSHOT], on_disk)
+        self.assertIsNone(run_manifest.artifact_stamp(on_disk, run_manifest.OUT_FILE_SNAPSHOT))
+        with open(self.snapshot) as fh:
+            self.assertEqual('{"planted": "0"}', fh.read())
+        integrity, summary = self._synthesize()
+        self.assertIs(integrity["content_snapshot_mismatched"], True)
+        self.assertEqual(summary["gate"], "INCONCLUSIVE")
+
+    def test_a_stamped_snapshot_that_is_gone_is_still_never_re_taken(self):
+        # Row 3's rule is untouched by the "begun" record, which is still in the manifest.
+        self._drive_to_the_snapshot()
+        on_disk = run_manifest.load_manifest(self.root)
+        self.assertIn(run_manifest.ARTIFACT_BEGUN[run_manifest.OUT_FILE_SNAPSHOT], on_disk)
+        self.assertFalse(run_manifest.artifact_interrupted(on_disk, run_manifest.OUT_FILE_SNAPSHOT))
+        os.remove(self.snapshot)
+        with contextlib.redirect_stderr(io.StringIO()):
+            verify_phase.verify_execute(self.root, on_disk)
+        self.assertFalse(os.path.exists(self.snapshot))
+
     def test_replacing_the_plan_is_caught_as_well_as_deleting_it(self):
         # The stamp carries the plan's canonical content hash, so a plan that is
         # PRESENT but is not the one this run wrote reads as tamper -- otherwise
@@ -1657,6 +1777,58 @@ class TestSynthesizeDonePredicate(unittest.TestCase):
                 synthesize.synthesize_execute(self.root, self.manifest)
         self.assertIn("no usable report.json", str(cm.exception))
 
+    def test_the_message_quotes_the_end_of_what_the_child_said(self):
+        # #3741: it quoted the first 400 characters of stderr, which are warnings.
+        # The cause is the last thing the child printed.
+        warnings = "".join("synthesize: warning %03d: a line about nothing\n" % n for n in range(40))
+
+        def fake_run(cmd, **kw):
+            with open(cmd[cmd.index("--out") + 1], "w") as fh:
+                json.dump({"findings": []}, fh)
+            return mock.Mock(returncode=0, stdout="",
+                             stderr=warnings + "synthesize: THE CAUSE: the report has no summary\n")
+        with mock.patch("scripts.phases.child._run_child", side_effect=fake_run):
+            with self.assertRaises(runio.DriverError) as cm:
+                synthesize.synthesize_execute(self.root, self.manifest)
+        lead = "synthesize produced no usable report.json (rc=0): "
+        # The last line, whole, and nothing before it.
+        self.assertEqual(lead + "synthesize: THE CAUSE: the report has no summary",
+                         str(cm.exception))
+
+        def said(stdout="", stderr=""):
+            def run(cmd, **kw):
+                with open(cmd[cmd.index("--out") + 1], "w") as fh:
+                    json.dump({"findings": []}, fh)
+                return mock.Mock(returncode=0, stdout=stdout, stderr=stderr)
+            with mock.patch("scripts.phases.child._run_child", side_effect=run):
+                with self.assertRaises(runio.DriverError) as raised:
+                    synthesize.synthesize_execute(self.root, self.manifest)
+            message = str(raised.exception)
+            self.assertTrue(message.startswith(lead), message)
+            return message[len(lead):]
+
+        # A last line longer than the bound keeps its START and its end: the start says
+        # who is speaking and why. (#3808 review: the last 400 characters of the stream
+        # began mid-word, "ze: artifact path refused", when the path in the line was long,
+        # as a temp path on macOS is. A short /tmp hid it.)
+        path = "/private/var/folders/" + "/".join("d%03d" % n * 8 for n in range(40))
+        line = "synthesize: artifact path refused: cannot publish artifact %r: it is a directory" % path
+        self.assertGreater(len(line), 1200)
+        quoted = said(stderr=warnings + line + "\n\n")
+        self.assertLessEqual(len(quoted), 400)
+        self.assertTrue(quoted.startswith("synthesize: artifact path refused: cannot publish artifact"))
+        self.assertTrue(quoted.endswith(": it is a directory"))
+        self.assertEqual(1, quoted.count(" [...] "))
+        self.assertNotIn("warning", quoted)
+        # A line of exactly the bound is whole; one over it is cut.
+        self.assertEqual("y" * 400, said(stderr="y" * 400))
+        self.assertEqual("y" * 197 + " [...] " + "y" * 196, said(stderr="y" * 401))
+        # With nothing on stderr it is the last line of stdout.
+        self.assertEqual("the last words", said(stdout="x" * 500 + "\nthe last words\n"))
+        self.assertEqual("it said nothing", said())
+        # A secret in the line is masked before the line is cut.
+        self.assertNotIn("ghp_", said(stderr="synthesize: token ghp_" + "A" * 36 + " " + "z" * 500))
+
 
 class TestTheConfigResolutionSeam(unittest.TestCase):
     """#1681 Plan 2 (final review M5): the PHASE writes the config resolution
@@ -1704,178 +1876,3 @@ class TestTheConfigResolutionSeam(unittest.TestCase):
         self.assertEqual([r["key"] for r in loaded["refused"]], ["allow_unenforced"])
         self.assertTrue(loaded["disclosures"])
 
-
-class TestTheDiffHunksGenerationGate(unittest.TestCase):
-    """#2107: the gate's scope and the review's cells must come from ONE
-    discovery generation.
-
-    `groups.json` and `diff-hunks.json` are written by one child as two
-    independent atomic writes. The groups half has carried a run binding since
-    #1643 (`discovery.groups_artifact_errors`); the hunks half carried none, so
-    nothing on this path compared the two. The #2107 probe showed what that
-    costs where it is reachable -- a hand-run `discovery.py` then a hand-run
-    `synthesize.py`, since `--groups` is auto-discovered from the flat path and
-    `--diff-hunks` is not: the review covered generation A's files, the gate
-    scoped to generation B's hunk map, and 0 of 1 gate-eligible HIGH classified
-    on-diff. A green `--gate-scope on-diff` gate over a change nothing measured.
-
-    A foreign or absent stamp is refused by threading the expectation this run
-    DOES hold -- `--diff-hunks-run-id <manifest run_id>` beside the path -- so
-    the child's loader rejects the payload and the REPORT publishes
-    `delta_artifact.payload_malformed: generation-mismatch` (review round 1,
-    finding 3). The gate outcome is identical to withholding the path: no `base`
-    survives a rejection, the delta is inactive, and the gate degrades to
-    whole-repo scope -- the probe's Q3-a fail-closed direction, and the scope a
-    non-delta run already takes. What publishing buys is that the refusal is
-    visible in the artifact rather than only on a stderr the driver buffers.
-
-    The flag is withheld in exactly one case: a manifest whose `run_id` is not a
-    non-empty STRING. There is no expectation to thread, and the value would
-    reach `child._run_child` unconverted -- a hand-edited integer `run_id` is
-    truthy, matches the integer stamp the driver wrote, and raises a bare
-    TypeError that neither `child`'s OSError conversion nor `driver.run`'s
-    `(DriverError, ValueError)` catch, i.e. a traceback with no `status:` line
-    (review round 1, finding 2). Refusing is fail-closed; `str()`-ing the argv
-    value is NOT the fix, because the loader compares against the JSON-parsed
-    stamp and the two seams would then disagree about the same pair."""
-
-    REFUSED = ("synthesize: diff-hunks.json carries run_id %s, this run is %s: "
-               "refused; the gate degrades to whole-repo scope and the report "
-               "publishes delta_artifact.payload_malformed = "
-               "generation-mismatch (#2107)")
-    NOT_PASSED = ("synthesize: diff-hunks.json carries run_id %s, this run is "
-                  "%s: not passed; the gate degrades to whole-repo scope "
-                  "(#2107)")
-
-    def setUp(self):
-        self._t = tempfile.TemporaryDirectory()
-        self.root = os.path.realpath(self._t.name)
-        os.makedirs(runio._pano(self.root))
-        self.addCleanup(self._t.cleanup)
-        # A delta run's manifest (#3735: the hunk map is handed over for no other, and
-        # no command line can write or resume one in 5.4).
-        self.manifest = {"run_id": "R", "security_mode": "standard",
-                         "flags": {"fail_on": "high"},
-                         "scope": {"mode": "changed", "target": None}}
-
-    PAYLOAD = {"schema_version": 1, "base": "main", "hunks": {"a.py": [[1, 5]]}}
-
-    def _run(self, payload=None, raw=None, manifest=None):
-        """Returns (argv, stderr) for a synthesize phase over the artifact."""
-        if payload is not None or raw is not None:
-            with open(runio._pano(self.root, "diff-hunks.json"), "w") as fh:
-                fh.write(raw) if raw is not None else json.dump(payload, fh)
-        captured = {}
-
-        def fake_run(cmd, **kw):
-            captured["cmd"] = cmd
-            with open(cmd[cmd.index("--out") + 1], "w") as fh:
-                json.dump({"findings": [], "summary": {"gate": "PASS"}}, fh)
-            return mock.Mock(returncode=0, stdout="", stderr="")
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            with mock.patch("scripts.phases.child._run_child", side_effect=fake_run):
-                synthesize.synthesize_execute(self.root,
-                                              manifest or self.manifest)
-        return captured["cmd"], err.getvalue()
-
-    def _expect_published(self, cmd):
-        """The refusal shape: BOTH flags on the argv, so the loader rejects the
-        payload and the report carries the reason."""
-        self.assertEqual(cmd[cmd.index("--diff-hunks") + 1],
-                         runio._pano(self.root, "diff-hunks.json"))
-        self.assertEqual(cmd[cmd.index("--diff-hunks-run-id") + 1], "R")
-
-    def test_a_matching_stamp_is_passed_with_its_expectation(self):
-        cmd, err = self._run(dict(self.PAYLOAD, run_id="R"))
-        self._expect_published(cmd)
-        self.assertNotIn("#2107", err)
-
-    def test_a_foreign_stamp_is_published_as_a_rejection_and_disclosed(self):
-        # Probe state Q2-c: generation A's artifact left beside generation B's
-        # groups inventory. Accepted silently before this issue; now the path is
-        # handed over WITH the expectation, so the loader refuses it and
-        # `meta.coverage.delta_artifact` says why.
-        cmd, err = self._run(dict(self.PAYLOAD, run_id="RUN-1"))
-        self._expect_published(cmd)
-        self.assertIn(self.REFUSED % ("RUN-1", "R"), err)
-
-    def test_an_unstamped_artifact_is_refused_too(self):
-        # The probe's Q1 orphan, and every hand-written artifact: no stamp is
-        # no binding, so it cannot be this run's.
-        cmd, err = self._run(dict(self.PAYLOAD))
-        self._expect_published(cmd)
-        self.assertIn(self.REFUSED % ("None", "R"), err)
-
-    def test_a_non_object_artifact_is_refused(self):
-        cmd, err = self._run(["not", "an", "object"])
-        self._expect_published(cmd)
-        self.assertIn(self.REFUSED % ("None", "R"), err)
-
-    def test_an_unreadable_artifact_is_refused(self):
-        cmd, err = self._run(raw="{not json")
-        self._expect_published(cmd)
-        self.assertIn(self.REFUSED % ("None", "R"), err)
-
-    def test_a_manifest_with_no_run_id_passes_nothing(self):
-        # Fail-closed on BOTH sides: a stamp of None matching a run_id of None
-        # is not a binding, it is two absences -- and there is no expectation to
-        # hand the loader, so the path is withheld instead.
-        cmd, err = self._run(dict(self.PAYLOAD),
-                             manifest={"security_mode": "standard", "flags": {},
-                                       "scope": {"mode": "changed", "target": None}})
-        self.assertNotIn("--diff-hunks", cmd)
-        self.assertNotIn("--diff-hunks-run-id", cmd)
-        self.assertIn(self.NOT_PASSED % ("None", "None"), err)
-
-    def test_a_non_string_run_id_passes_nothing_rather_than_crashing(self):
-        """Review round 1, finding 2. `run_tag` slugs the id through `str()`,
-        so a hand-edited `"run_id": 7` reaches this phase intact. It is truthy,
-        and the driver stamped the SAME integer onto the artifact, so an `==`
-        check matches and the int reaches `child._run_child` unconverted -- a
-        bare TypeError, which `child`'s OSError conversion does not cover and
-        `driver.run`'s `(DriverError, ValueError)` does not catch. No `status:`
-        line, just a traceback.
-
-        #2525 closed the way such a manifest reaches a real run, one layer up:
-        `run_manifest.load_manifest` now DISCARDS a manifest whose `run_id` is
-        not a non-empty string, and `phases/engine` hands every phase the dict
-        that loader returned. This test keeps measuring the phase ITSELF, which
-        is handed its manifest directly and is unchanged -- the residual `[7]`
-        below is still the honest answer for this entry point. The loader's own
-        cover, including the fact that `manifest.get("run_id") or ""` is a
-        `str` for everything it hands back, is
-        tests/test_run_manifest.py::TestManifestRejectsANonStringRunId."""
-        cmd, err = self._run(dict(self.PAYLOAD, run_id=7),
-                             manifest={"run_id": 7, "security_mode": "standard",
-                                       "flags": {},
-                                       "scope": {"mode": "changed", "target": None}})
-        self.assertNotIn("--diff-hunks", cmd)
-        self.assertIn(self.NOT_PASSED % ("7", "7"), err)
-        # The defect this guards: a non-string argv token cannot be launched at
-        # all. Measured, not assumed -- `--run-id` has threaded the manifest
-        # value raw since long before this issue (`manifest.get("run_id") or
-        # ""`), so ONE int survives this argv and is out of #2107's scope. What
-        # this branch must not do is add a second one; #2525 is what stops the
-        # first one arriving from a manifest on disk.
-        self.assertEqual([a for a in cmd if not isinstance(a, str)], [7], cmd)
-
-    def test_no_artifact_at_all_says_nothing(self):
-        # A whole-repo run: the flag was never passed before this issue either,
-        # and a refusal line there would be noise about a file that is absent
-        # on purpose.
-        cmd, err = self._run()
-        self.assertNotIn("--diff-hunks", cmd)
-        self.assertNotIn("#2107", err)
-
-    def test_the_driver_argv_tokens_are_flags_synthesize_accepts(self):
-        # The #1602 parity rule: `tests/synth/helpers._cli_args` sets the
-        # attribute directly, so renaming or dropping the option in
-        # `synthesize.py` alone leaves every test above green while the real
-        # child exits 2. Parsed by the CHILD's own parser.
-        cmd, _ = self._run(dict(self.PAYLOAD, run_id="R"))
-        index = cmd.index("--diff-hunks")
-        parsed = syn.build_parser().parse_args(cmd[index:index + 4])
-        self.assertEqual(parsed.diff_hunks,
-                         runio._pano(self.root, "diff-hunks.json"))
-        self.assertEqual(parsed.diff_hunks_run_id, "R")

@@ -24,6 +24,239 @@
   - A reviewer cannot write `severity_ceiling`, `severity_outside_range` or `severity_assessed`
     itself: all three are stripped from an agent finding on load.
   - Not changed: scanner findings; codes in SEC, COD, AGT, DAT, ARC and LNG.
+- **Five smaller recovery faults from the 5.4 review (#3741).**
+  - "synthesize produced no usable report.json" quotes the last line the child printed, where
+    the cause is. It quoted the first 400 characters, which are warnings. A last line over
+    400 characters keeps its start and its end, with the middle cut and marked ` [...] `;
+    "synthesize wrote no report" quotes its last line the same way.
+  - A `.panopticon/report.json` (or `report.json.html`) link that could not be made when a run
+    ended is made by the next run. It was never retried: the next run said "already complete"
+    with the documented path missing or still on an older report. When it still cannot be
+    made, the message names the tag-named report itself.
+  - A missing OCRDb catalog is refused. The driver ran on without it and the report was
+    certified, with only `meta.ocrdb_version: null` to show that no finding's code had been
+    checked. The driver now stops with "OCRDb bundle missing at <path>", and `synthesize.py`
+    exits 3. A catalog that cannot be opened, or is nested past the stack, is "OCRDb bundle
+    unreadable" like a corrupt one; it was an unnamed `PermissionError` or a `RecursionError`.
+  - JSON nested past the stack is refused as malformed where it was a `RecursionError`
+    traceback: a report, a continuation part or a discarded-claims file read back by
+    `synthesize.py` (its own re-read, and `--compare`), by `compare_runs` and
+    `matrix_stability`, and a SARIF file read by `code_scanning_reports`. A returned reply that
+    is not UTF-8 reads as no reply; it raised `UnicodeDecodeError`.
+  - The gemini runner no longer raises when its run home cannot be written: the entry fails
+    with "could not launch gemini". Its launch-failure branch and its entry timeout (the whole
+    process tree ends) have tests now, as the other families' do.
+- **Three crash points recover on their own (#3741).** They were the "need a hand" items in the
+  5.4.0 notes. Each failed closed.
+  - **A write failure at the loop's teardown is a status, not a traceback.** With the disk full or
+    the run folder read-only, disarming the guards raised `OSError` out of `driver loop`: a
+    traceback and no status document. The status message now says `guards not disarmed: <error>`;
+    a `complete` keeps its `teardown` field, and a session host gets one on `error` and `paused`.
+    Nothing after the teardown can raise out of the loop either.
+  - **An empty batch record no longer needs `--reset`.** A loop killed between reserving
+    `batch-N.json` and writing it left a 0-byte record. Every later run said "cannot recover stale
+    batch", and `--discard-batch N` was refused too, though nothing had been launched. The record
+    is now created whole (written beside its name and linked into place, still exclusive), so the
+    crash leaves no record at all. An empty record already on disk is refused by name, and
+    `--discard-batch N` removes it; it is not removed automatically, because an empty record has
+    no owner stamp to judge.
+  - **A driver killed between the content snapshot and its stamp no longer reads as tampering.**
+    `out-file-hashes.json` on disk with no stamp in the run manifest is what a pre-planted
+    snapshot looks like, and it is also what that crash left: the re-run completed NOT CERTIFIED,
+    "CONTENT SNAPSHOT CHANGED ... substituted or pre-planted evidence". The driver now records
+    in the manifest that it has begun the snapshot (`out_file_snapshot_begun`) before it opens
+    the file. Begun and not stamped is its own interrupted write, and the next pass takes the
+    snapshot again and stamps it, before any advisor runs. A snapshot that is there with no
+    such record is still reported as tampering, and a stamped snapshot that is gone is still
+    never re-taken.
+  - **A run folder from 5.4 that crashed there** has no "begun" record, so it still reads as
+    tampering: it cannot be told from a planted snapshot. The remedy is the one in the 5.4
+    notes: before re-running, delete `.panopticon/runs/<run-tag>/out-file-hashes.json` when
+    `run-manifest.json` has no `out_file_snapshot` key; after a re-run that already reported
+    it, `--reset`.
+- **A dispatch is charged when it is handed out, not each time it is planned (#3740).** A review
+  cell, a verify cell or backup, and a tool advisor each have a three-dispatch retry budget. The
+  charge was made at planning, on every `driver run`, whether or not anything was then launched.
+  This was the known issue in the 5.4.0 notes.
+  - **Session mode:** re-running `driver loop --mode session` (or `driver run`) before the agents
+    had finished charged every pending entry again. Three re-entries and every cell read 3 with no
+    agent run; the fourth ended `complete`, `cells_exhausted`, exit 1. Only `--reset` recovered.
+  - **Headless:** a loop stopped before its launch (`--max-budget-usd` already reached,
+    `--max-iterations`, a refused request) did the same. Three stopped runs exhausted the cells,
+    and raising the cap then completed with "no review cell answered".
+  - **Now:** an entry emitted again with nothing changed on disk since it was handed out is the
+    same dispatch, and is charged once. The next one is charged when the last has ended: the
+    headless loop launched it, whatever came of it; or an output landed and the entry is still
+    pending; or `driver persist` refused its reply and kept it; or the charge was given back (a
+    pause, an outage, an interrupt); or the loop takes for done an entry the phase still emits
+    (so that disagreement is still ended by the budget, as before).
+  - **A budget is not spent while its last dispatch is still out.** A cell at 3 whose third
+    dispatch was planned and never launched, or is still running, is not exhausted.
+  - **The cap is still on:** a headless child that fails every time is exhausted after three
+    launches, and so is a session agent that writes a bad file, or whose reply is refused, each
+    round.
+  - **The limit:** in session mode an agent that returns and writes nothing is the same on disk
+    as one that has not finished. It is never charged, so the retry budget does not bound it; the
+    session host's own loop does. The `dispatch` status makes it visible: `dispatches` carries,
+    per pending entry, `left` and `reemitted`, and the message says "re-emitted N times,
+    unchanged since handed out".
+  - **On disk:** the counters (`cell-attempts.json`, `verify-attempts.json`) keep their shape. The
+    marks are a new file in the run folder, `dispatch-handouts.json`; present but unreadable it
+    refuses, naming `--reset`, like the counters. A run folder written by 5.4 has none: nothing is
+    outstanding, the next planning charges once, and an old count stands, including any a 5.4
+    re-entry over-charged.
+- **The tool-verify queue and the report are built from one list (#3739).** The driver asks an
+  advisor about each scanner finding the report will carry, so it builds the queue the way
+  synthesis does. Synthesis applied the docs-tree severity policy and the `--severity` floor before
+  merging findings; the driver's queue applied neither, so the two could pair, aggregate and number
+  findings differently, and a verdict written under one queue id was looked up under another. Both
+  forms failed closed. This was the known issue in the 5.4.0 notes.
+  - One rule firing LOW at line 10 and CRITICAL at line 300, CONFIRMED by its advisor: FAIL with no
+    flag, but under `--severity medium`, `high` or `critical` the run read INCONCLUSIVE, the
+    CRITICAL was shown as MEDIUM `tool_reported`, with "1 tool finding unanswered" and
+    `verdicts.misrouted` 1. It is FAIL now, `tool_confirmed`.
+  - A reviewer's CRITICAL claim on a scanner HIGH's line under `docs/`: the scanner finding read as
+    unanswered. It is asked about and bound now.
+  - A cell's claim with a scanner finding's fingerprint, plus a LOW filler at the line, moved a
+    confirmed scanner CRITICAL to another queue id under `--severity medium`. It no longer does.
+  - Both sides now call `synth.findings.prepared_list`. The driver no longer pays an advisor
+    dispatch for a finding below the floor. The report's own findings do not change.
+  - Still open, and still failing closed: a scanner finding whose path or rule id itself reads as
+    a credential (a file named `ghp_….py`) is published with that text redacted, while its advisor
+    is asked about it under the real path, so it reads as unanswered.
+  - A scanner finding under a docs tree is handed to its advisor at the severity the report
+    publishes (INFO), where the advisor's prompt used to state the scanner's.
+- **A finding cut by `--max-verify` is a shortfall: a run that cut anything is not certified (#3733,
+  owner's ruling 2026-11-20).** The verify queue is sorted by claimed severity and `--max-verify N`
+  cuts its tail. No advisor is asked about a cut finding, so it stays `unverified` and cannot gate,
+  and that was not counted as undone work.
+  - With `--max-verify 3`, three claims one cell filed at CRITICAL (which its own advisor rejected)
+    pushed another cell's HIGH out of the queue. That finding's CONFIRMED was never bound: the run
+    read PASS, certified, with no shortfall, where the uncapped run is FAIL.
+  - It needed no hostile cell: any cap smaller than the queue could do it, and `--max-verify 0`
+    certified a run that verified nothing.
+  - Under the default `--fail-on critical`, three confirmed HIGH findings cut from the queue took
+    the weighted defect from 75 to 0, certified.
+  - Now any cut finding is a `summary.grade_shortfalls` reason, like the other undone verify work
+    (#3667): the run is NOT CERTIFIED, its health is provisional, a PASS gate reads INCONCLUSIVE,
+    and the reason is named: `3 findings cut from verification by --max-verify (2 at or above the
+    --fail-on level)`. A FAIL stays a FAIL.
+  - `meta.coverage.verdicts.cut_at_gate_level` (new) counts the cut findings at or above the
+    `--fail-on` level, by the severity the queue was sorted on; 0 with the gate off.
+  - **This changes results.** A capped run that cut a finding and read PASS, certified, now reads
+    INCONCLUSIVE, not certified. A cap that cuts nothing changes nothing. The queue order and the
+    queue ids are unchanged.
+- **A rejected claim no longer shows a scanner's lines as its own (#3786).** When a reviewer's claim
+  outranks an aggregated scanner finding at the same line, the claim's row carries the scanner's
+  other lines and its count, because the scanner member leaves the report. If the claim is then
+  REJECTED, or is unsure, the scanner finding comes back as its own row with all its lines (#3716),
+  and the claim kept them too.
+  - A rejected claim about one line was published in `discarded_claims` with the scanner's
+    `occurrences` and `additional_loci`: it read as a rejection of every flagged line, while those
+    lines were also in `findings[]` under the scanner's own row.
+  - Under a NEEDS_MORE_INFO claim the hits were shown on two rows, once at the claim's severity.
+  - A member that comes back now takes its lines with it: the claim's row holds its own line only.
+    A claim whose scanner member stays merged (confirmed, or not answered) carries them as before.
+  - The gate and certification do not change. #3786 as filed said the rejection discarded the
+    carried lines; it does not, and tests now pin that the scanner finding returns whole, with
+    its own tool, rule and severity, not verified.
+- **The report says how old its advisory data is, and a run warns before it starts when the data is
+  stale (#3798).** The scanners run offline against advisory data frozen in the tools image when it
+  was built, so a run can only report an advisory that data already held. Nothing said how old it
+  was: a run on a month-old image read exactly like a run on today's.
+  - **The image records each source's date** at build time, in `/opt/panopticon/advisory-data.json`:
+    NVD (`nvd.api.last.modified`), Trivy (`UpdatedAt`), and the download time of each OSV ecosystem
+    database, of the RustSec advisory database and of ruby-advisory-db.
+  - **The report carries them.** `meta.coverage.advisory_data`: per source the date, its age in days
+    at scan time, and `current`, `stale` or `unknown`. The terminal summary and the HTML page show
+    one line, for example `Advisory data: NVD 2026-11-23, OSV 2026-11-23, Trivy 2026-11-22, RustSec
+    2026-11-23, ruby-advisory-db 2026-11-23`. The OSV date is its oldest ecosystem's, and OSV is
+    `unknown` when any ecosystem database the image is meant to carry has no readable date.
+  - **A run warns at its start**, before any agent is dispatched, when a source is older than 7 days
+    or its date cannot be read: `readiness: WARN [advisory-data] …` on stderr, a row in
+    `readiness.json`, and a new `warnings` list on every status the driver prints, which the host is
+    told to show before it dispatches. The same warning is in the report.
+  - **It is a warning only.** The gate, certification, the grade and health do not read it. A run
+    with no warning has no `warnings` key, and a report with no advisory block is unchanged.
+  - **A source with no readable date says `unknown`, never a date.** An image built before this
+    change has no file, so it reads `unknown` for every source and warns. So does a read that fails
+    or times out; it never fails the run.
+  - **One new container launch** at readiness and one in `run_tools`, each a few hundred
+    milliseconds: `docker run --rm --network none --read-only … <image> head …` with the scanners'
+    privilege drop and nothing mounted. `driver readiness`, the verb, still launches nothing.
+  - **Local images.** A local `docker build` keeps its cached data layers and the pinned NVD data.
+    The README and `DEVELOPMENT.md` give the command that refreshes one.
+- **The advisories Semgrep's pins hold open are assessed; none is exploitable in a scan (#3762).**
+  Semgrep 1.185.0 pins `mcp==1.29.0`, `opentelemetry-api~=1.37.0` and `wcmatch~=8.3`, so the
+  tools image carries eight published advisories that cannot be bumped away (#3619). Each was
+  checked against the adapter's exact Semgrep command and container, from Semgrep's own source.
+  - **mcp (five) and opentelemetry-api (two): not reached.** The mcp ones need the SDK's client
+    side, which Semgrep never calls, or an MCP HTTP server, which only `semgrep mcp` starts. The
+    OpenTelemetry parser is called only under `--trace`, on environment variables the adapter
+    does not pass.
+  - **wcmatch: reached, and now held by the image build.** Semgrep matches every target file
+    name against each rule's `paths` patterns with wcmatch, which is polynomial in the number of
+    `*` in a pattern. The vendored rules have at most two per path component (worst match
+    measured: 1.8 ms; the advisory's four-star shape: 1.7 s for one file name). The build now
+    runs `tools-image/semgrep/check_rule_paths.py` and fails if a rule carries a pattern with
+    more than two `*` in one path component, or a rule file it cannot read. No scan result
+    changes.
+  - `DEVELOPMENT.md` ("Advisories Semgrep's pins hold open") has the table, what was not
+    determined, and what to watch upstream before retrying #3619.
+- **Delta review's code is deleted (#3736).** Delta review was a review of a diff: `--pr`,
+  `--changes` (`-c`), `--base` and the on-diff gate scope. 5.4 withdrew it (#3735) and left its
+  code in the tree behind a refusal. The code is now gone: `diff_map.py`, `synth/delta.py`, the
+  PR worktree, the hunk map, the on-diff and off-diff classifier and the gate's diff scope.
+  **A whole-repository run is unchanged**: its report is the same byte for byte, minus the
+  removed fields below.
+  - **The flags are still refused, by name.** `--pr`, `--changes` (`-c`), `--base`,
+    `--gate-scope` and `--diff-context` on `driver run`, `loop`, `readiness` and `persist`, and
+    the delta flags of `discovery.py` and `synthesize.py`, stop with exit 2 before anything is
+    launched or written: "delta review was withdrawn in 5.4 (#3735) and removed in 5.5 (#3736):
+    --pr is refused. Run a whole-repository review, or scope one with -f, -d, -g or --files."
+    Never "unrecognized arguments".
+    - Three spellings that used to get argparse's own error now get this message: a value the
+      flag never took (`--gate-scope changed`, `--pr abc`), a flag typed with no value at all
+      (`driver run . --pr`, `synthesize.py --diff-hunks`), and a delta flag typed beside a
+      scope flag (`-c -d src`, `synthesize.py --repo --changes`).
+    - A run folder that was started as a delta review is still not resumed (`--reset` discards
+      it). The discovery phase now refuses such a manifest itself as well.
+  - **Report JSON: the delta fields are removed from the schema.** `findings[].delta`,
+    `summary.delta`, `meta.coverage.delta`, `meta.coverage.delta_artifact` and
+    `meta.integrity.delta_scope_suppressed_git_drivers`. No report written by 5.5 carries them.
+    - **An old report that carries them still renders.** The terminal summary and the HTML page
+      (its compare panels too) each show one fixed line: "Delta review: this report was made by
+      a delta review, which was withdrawn in 5.4 and removed in 5.5. It reviewed a diff, and by
+      default its gate judged only findings on changed lines. It is not a whole-repository
+      result." Nothing else is drawn from those fields: the "On-diff" and "Pre-existing"
+      sections are gone.
+    - `meta.review_type: "pr"` stays valid in the schema for such a report. 5.5 writes it in
+      none.
+  - **Config: `gate_scope` and `diff_context` are retired keys.** A committed `panopticon.yml`
+    that still has one is not broken by it. The key is valid, is ignored whatever its value, and
+    is disclosed: "ignored since 5.5: delta review was removed (#3736), and every audit is
+    whole-repository". (`gate_scope: all` used to be honoured as a tightening; `diff_context`
+    used to be refused as operator-only.)
+  - **A hand-made `mode: "files"` inventory with a suppressed Git driver certifies now.** A
+    `synthesize.py` run whose `groups.json` says `mode: "files"`, and that was passed
+    `--git-drivers-suppressed`, is typed `changes`, the type a delta run had. The delta rule
+    applied to it with no diff involved: NOT CERTIFIED, gate INCONCLUSIVE. With no diff an
+    emptied driver cannot inflate what was reviewed, so the suppression is disclosed
+    (`meta.coverage.git_drivers_suppressed`) and the run certifies. No driver run reaches this:
+    discovery writes `mode: "repo"` for every scope, `--files` included.
+  - **Run manifest.** `base`, `pr`, `pr_base`, `worktree`, `flags.gate_scope` and
+    `flags.diff_context` are no longer written. A manifest from before that holds them and was
+    not a delta run still resumes.
+  - **Panopticon makes no Git write to a target repository.** The write door of the Git probe
+    (`safe_git.mutate`, for `git worktree add` and `update-ref -d`) and the one fetch that kept
+    the operator's environment served only `--pr`, and are removed. A write shape is refused by
+    name.
+  - **Wording.** The suppressed-driver disclosure (HTML page, run-start stderr) ended "and a
+    delta may include them"; it now ends at "dirtiness for them is unknown". `groups.json`'s
+    `discovery.surface` is always `repo`.
+  - **Not changed.** `summary.health.basis.review_type` still reads `delta` for a report typed
+    `changes` (the hand-made inventory above), as it did. The CI security gate's own
+    "pre-existing" baseline (`security_gate.py`) is a different thing and is untouched.
 - **A scout request that cannot be read no longer drops its scanners silently (#3780).** With no
   tools manifest the scouts' requests are the only required scanner set. A `scout-*.json` that
   failed to parse was warned about and ignored, so the scanners it asked for were required by

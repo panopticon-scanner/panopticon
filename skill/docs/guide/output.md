@@ -17,24 +17,16 @@ panel ran partial, a scout-requested tool produced no output, or an integrity ch
 undeclared or content-substituted findings file, which on the driver path is caught by the driver's
 own `dispatch-plan-driver.json` (declares every review cell → `reconcile_findings_files`) and its
 `out-file-hashes.json` fan-out snapshot (per-cell sha256 → `verify_out_file_hashes`)) — treat it as
-NOT certified, distinct from a real `FAIL`. (The delta causes that follow are unreachable in 5.4:
-delta review is withdrawn, #3735.) Another cause (#2178, narrowed by #2222): under the
-default `--gate-scope on-diff`, an ACTIVE delta review whose hunk map has no ranges while
-gate-eligible findings exist (active, admitted by the evidence policy and by `--fail-on`, which
-is `critical` unless set) reads `INCONCLUSIVE`, and `coverage_note` names the map and the remedy; an empty change
-with no such finding passes, and the gate never falls back to the wider scope. A further cause
-(#2405, widened by #2517): under that same scope, an ACTIVE delta whose map is PROVABLY damaged — a
-non-zero `paths_emptied_by_drops`, `ranges_dropped` or `paths_dropped` — reads `INCONCLUSIVE` too,
-even when the map still carries ranges, and `coverage_note` names the counter that tripped and the
-same remedy. The two drop directions are opposite and both count: an emptied path still admits every
-finding in its file to the gate, while a DROPPED path (its value was not a list of ranges at all)
-leaves the map, so every finding in it classifies off-diff and leaves the gate's source set — the
-fail-open loss a PASS used to hide. A rangeless path that arrived `[]` deliberately does not fire
-it: a deletion-only, binary, mode-only or same-content rename change looks exactly like a truncated
-map from there.
+NOT certified, distinct from a real `FAIL`.
+The snapshot is bound to the run by a stamp in `run-manifest.json`, and a snapshot with no stamp
+reads as substituted or pre-planted evidence. A driver killed between writing the snapshot and
+stamping it used to leave exactly that (#3741). The driver now records that it has **begun** the
+snapshot (`out_file_snapshot_begun`) before it opens the file, so its own interrupted write is
+told from a file somebody else put there: begun and not stamped, the next pass takes the snapshot
+again, before any advisor runs; present with neither record, it is still reported as tampering.
 `summary.coverage_certified` and `meta.coverage.divergence` carry the detail; `main` exits `1` on
 FAIL, `2` on INCONCLUSIVE, `4` when an artifact cannot be published or fails its own published
-schema (next paragraph), `3` on an unreadable OCRDb bundle, `0` otherwise. Exit `2` is also argparse's
+schema (next paragraph), `3` on an unreadable or missing OCRDb bundle, `0` otherwise. Exit `2` is also argparse's
 usage-error code and `main`'s own precondition refusals, which never reach the gate: a `--compare`
 report it cannot read (either of the two), a `--compare` with neither `--html-out` nor `--out`, and
 an artifact-root refusal. A genuine INCONCLUSIVE run still writes a full report artifact and every
@@ -109,6 +101,11 @@ bundle, another run's, no part count, no run to bind to) or `unloadable`, and "5
 unanswered" holds the letter back the same way. An unreadable attempts record is a reason of its
 own; a run whose backups all answered is unchanged. A finding whose primary answered is not owed
 again, so its unanswered backup is a backup reason only, never also a verify-advisor one.
+A finding cut by `--max-verify` is a reason as well (#3733): no advisor is asked about it, so it
+cannot gate, and "3 findings cut from verification by --max-verify (2 at or above the --fail-on
+level)" makes the health provisional the same way. `meta.coverage.verdicts.cut` counts the cut
+findings and `cut_at_gate_level` those at or above the `--fail-on` level, by the severity the
+queue was sorted on (0 with the gate off). Any cut is a reason, whatever its severity.
 Backup coverage is also counted per claim (#3695). Verify records the ids of the claims it hands
 each backup, and a backup is `answered` only when every one of them has a verdict in its own
 bundles: one that answers 1 of its 20 claims is `unanswered`, and is asked again on the verify
@@ -375,6 +372,17 @@ file locus — are checked in memory as policy, separately from schema validatio
 `WARN:` or `REPORT policy:` lines. Policy errors (duplicate ids, missing exploit scenarios, and id
 grammar gaps) count in `meta.schema_errors`; warnings do not. Neither changes the exit status.
 
+**How old the advisory data was (#3798).** `meta.coverage.advisory_data` says, for each advisory
+source frozen in the tools image (`nvd`, `osv`, `trivy`, `rustsec`, `ruby`), its `date`, its
+`age_days` at scan time (`read_at`, when `run_tools` read the dates out of the image) and a `status`:
+`current`, `stale` (older than `stale_after_days`, 7) or `unknown` (no readable date, shown as
+`unknown`, never as a date). The `osv` row's date is its oldest ecosystem database, and the row is
+`unknown` when any of the six has no readable date; `ecosystems` holds each one's own. The terminal
+summary and the HTML page show one line
+(`Advisory data: NVD 2026-11-23, OSV 2026-11-23, Trivy 2026-11-22, …`) and, when a source is stale or
+unknown, a warning line above it. It is disclosure only: the gate, certification, the grade and
+health do not read it. The block is absent on a `--no-tools` run and when the manifest carries none.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets
@@ -446,7 +454,7 @@ recomputes another, the advisor's verdict stops binding, and `coverage_certified
 with no error. Masking the inputs also masks `verify-queue.json`, which is handed verbatim to the
 advisor. Then **over the whole report tree** before any shareable artifact:
 `render.redact_report_secrets` walks every string at any depth (`meta`, `summary`, `groups`,
-`cross_panel`, `delta` and anything a future producer adds), not a named list of keys, so a producer
+`cross_panel` and anything a future producer adds), not a named list of keys, so a producer
 that copies text after it cannot reintroduce a secret. One dict feeds report.json, the `_partN.json`
 splits, the `-discarded.json` sibling, `.json.html`, `-x0x.json`, `-x0x-failures.json` and the
 terminal summary, so all of them inherit it; the failure log also redacts its bounded diagnostic
