@@ -4,6 +4,7 @@ import os
 import sys
 import uuid
 
+import scripts.advisory_data as advisory_data
 import scripts.host_disclosure as host_disclosure
 import scripts.hosts as hosts
 import scripts.inert as inert
@@ -11,6 +12,7 @@ import scripts.redact as redact
 import scripts.safe_write as safe_write
 import scripts.build_disclosure as build_disclosure
 import scripts.config_schema as config_schema
+import scripts.tolerant_json as tolerant_json
 import scripts.tool_cleanup as tool_cleanup
 import scripts.tools.base as tool_base
 from . import coverage_io as coverage_io
@@ -67,6 +69,28 @@ def unconfirmed_text(summary):
 def _without_prefix(text, prefix):
     """`text` without a leading `prefix`: the line's own label already says it."""
     return text[len(prefix):] if text.startswith(prefix) else text
+
+
+# #3736: delta review (a review of a diff) was withdrawn in 5.4 and its code removed in
+# 5.5. A report one of those runs wrote can still be opened, compared or re-rendered,
+# and read with no sign of it a gate that judged a diff would pass for a
+# whole-repository result. This is the whole of what is said: fixed text, nothing
+# copied from the report.
+DELTA_REVIEW_NOTE = ("this report was made by a delta review, which was withdrawn in 5.4 and "
+                     "removed in 5.5. It reviewed a diff, and by default its gate judged only "
+                     "findings on changed lines. It is not a whole-repository result.")
+
+
+def was_delta_review(report):
+    """Was `report` written by a delta review? Its `meta.coverage.delta` block or its
+    `summary.delta` counts are there and hold something. Reports written since 5.5
+    carry neither key; a whole-repository report from before carries both as null."""
+    if not isinstance(report, dict):
+        return False
+    meta, summary = report.get("meta"), report.get("summary")
+    coverage = meta.get("coverage") if isinstance(meta, dict) else None
+    return bool((isinstance(coverage, dict) and coverage.get("delta"))
+                or (isinstance(summary, dict) and summary.get("delta")))
 
 
 def coverage_note_text(summary):
@@ -603,6 +627,14 @@ def render_summary(report):
         _cov.get("language_detection_skips"))
     if cleanup:
         lines.insert(3, cleanup)
+    # #3798: how old the scanners' advisory data was. The warning lands above the
+    # dates, and neither moves the gate or certification.
+    advisory = advisory_data.line(_cov.get("advisory_data"))
+    if advisory:
+        lines.insert(3, "**Advisory data:** %s" % advisory)
+    stale = advisory_data.warning(_cov.get("advisory_data"))
+    if stale:
+        lines.insert(3, "**Advisory data warning:** %s" % stale)
     for line in reversed(build_disclosure.not_run_lines(_cov)):   # #3265
         lines.insert(3, "**Tool not run:** %s" % line)
     lines[3:3] = ["**Provenance:** %s" % _code_span(line)        # #3270
@@ -668,27 +700,10 @@ def render_summary(report):
         if "%s" in body:
             body = body % integrity_mod.evidence_text(key, value)
         lines.insert(3, "**%s:** %s" % ("Integrity" if spec.sinks else "Note", body))
-    delta = s.get("delta")
-    if delta:
-        on = delta.get("on_diff") or {}
-        pre = delta.get("pre_existing") or {}
-        delta_lines = [
-            "**On-diff:** " + (", ".join(
-                "%s %d" % (k.upper(), v) for k, v in on.items() if v) or "none"),
-            "",
-            "**Pre-existing (files you touched, not gating):** " + (", ".join(
-                "%s %d" % (k.upper(), v) for k, v in pre.items() if v) or "none"),
-        ]
-        high_plus = (pre.get("critical", 0) or 0) + (pre.get("high", 0) or 0)
-        if high_plus:
-            delta_lines.append("")
-            delta_lines.append(
-                "⚠ %d pre-existing HIGH+ issue(s) in files you touched "
-                "— strongly recommend fixing before merge "
-                "(not gating this change)." % high_plus)
-        delta_lines.append("")
-        groups_idx = lines.index("## Groups")
-        lines[groups_idx:groups_idx] = delta_lines
+    # #3736: a report an earlier build made by a delta review still renders. Nothing of
+    # the delta is drawn; one fixed line says what kind of report this is.
+    if was_delta_review(report):
+        lines.insert(3, "**Delta review:** %s" % DELTA_REVIEW_NOTE)
     for g in report["groups"]:
         # #3672: the worst gate-eligible severity per panel, read back from the stored
         # rollup letter. The JSON keeps `panel_grades`.
@@ -752,7 +767,7 @@ def redact_report_secrets(report):
     already copied finding titles into `summary.top_issues` and
     `groups[].key_findings`, so a token in a title survived into the summary
     and the HTML. Walking the whole tree makes the backstop total: `meta`,
-    `summary`, `groups`, `cross_panel`, `delta` and anything a future producer
+    `summary`, `groups`, `cross_panel` and anything a future producer
     adds are covered without being named here. Structured fields are safe by
     construction -- the patterns are anchored to well-formed secret formats, so
     ids, codes, grades, hashes, file paths and the verbatim
@@ -909,6 +924,13 @@ def _derive_html_path(json_path):
         return json_path + ".html"
     return os.path.join(json_path, "report.html")
 
+def _loads(text):
+    """`json.loads`, refusing a document nested past the depth bound FIRST (#3741): the
+    decoder recurses per bracket, so a 100,000-deep report raised RecursionError, which
+    no reader of a report catches. The refusal is a `ValueError` like any bad JSON."""
+    return json.loads(tolerant_json.depth_checked(text))
+
+
 def _read_json_report(path):
     """Load a JSON report for --compare, MERGING meta.parts continuation files.
 
@@ -923,7 +945,7 @@ def _read_json_report(path):
     import scripts.reconcile as reconcile
     try:
         with open(path, encoding="utf-8") as fh:
-            report = json.load(fh)
+            report = _loads(fh.read())
     except OSError as e:
         print("ERROR: cannot read %s: %s" % (path, e), file=sys.stderr)
         return None
@@ -946,7 +968,7 @@ def _read_json_report(path):
             try:
                 ppath = reconcile._resolve_part_path(base_dir, part)
                 with open(ppath, encoding="utf-8") as fh:
-                    pdata = json.load(fh)
+                    pdata = _loads(fh.read())
             except (OSError, ValueError) as e:
                 print("ERROR: --compare report %s references part %r that could not "
                       "be read (%s); the comparison would be incomplete"
@@ -958,7 +980,7 @@ def _read_json_report(path):
             try:
                 dpath = reconcile._resolve_part_path(base_dir, disc_file)
                 with open(dpath, encoding="utf-8") as fh:
-                    ddata = json.load(fh)
+                    ddata = _loads(fh.read())
             except (OSError, ValueError) as e:
                 print("ERROR: --compare report %s references discarded_claims_file %r "
                       "that could not be read (%s); the comparison would be incomplete"

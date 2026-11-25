@@ -314,30 +314,6 @@ class TestSeverityCapReadsTheGatePopulation(unittest.TestCase):
                 bad["summary"]["grade_cap"].update(change)
                 self.assertNotEqual([], list(validator.iter_errors(bad)))
 
-    def test_an_off_diff_confirmed_critical_does_not_cap_an_on_diff_grade(self):
-        # Under `--gate-scope on-diff` the grade, the health and the gate are about the
-        # change; a confirmed CRITICAL in pre-existing code is active but outside that
-        # population, so it caps nothing -- the cap reads the gate's own population.
-        import scripts.synth.delta as delta_mod
-        groups = [{"name": "g1", "files": ["a.py"]}]
-        critical = _at_line("AG-001", "CRITICAL", 1)
-        verdicts = {evidence_mod.finding_fingerprint(critical): {
-            "finding_id": "AG-001", "verdict": "CONFIRMED", "reasoning": "v"}}
-        for hunk, letter, capped in (([400, 410], "S", False), ([1, 2], "D", True)):
-            with self.subTest(hunk=hunk), _target_with_files(groups, lines=50000) as tgt:
-                r = report_mod.build_report(report_mod.ReportInputs(
-                    run=report_mod.RunConfig(target=tgt, fail_on="high",
-                                             timestamp="2026-01-01T00:00:00Z",
-                                             gate_scope="on-diff"),
-                    findings=findings_mod.FindingSet(findings=[dict(critical)],
-                                                     verdicts=verdicts),
-                    delta=delta_mod.DeltaContext(
-                        diff_hunks={"base": "main", "hunks": {"a.py": [hunk]}}),
-                    plan=plan_mod.PlanInputs(groups_meta=groups)))
-                self.assertEqual(letter, r["summary"]["overall_grade"]
-                                 or r["summary"]["provisional_grade"])
-                self.assertEqual(capped, r["summary"]["grade_cap"] is not None)
-
 
 class TestSeverityCapUnits(unittest.TestCase):
     def test_the_cap_table_runs_worst_first_and_is_monotone(self):
@@ -396,15 +372,13 @@ def _report_with(findings, says=None, lines=50000, **run):
     verdicts = {evidence_mod.finding_fingerprint(by_id[fid]): {
         "finding_id": fid, "verdict": word, "reasoning": "v"}
         for fid, word in (says or {}).items()}
-    delta = run.pop("delta", None)
     with _target_with_files(groups, lines=lines) as tgt:
         return report_mod.build_report(report_mod.ReportInputs(
             run=report_mod.RunConfig(target=tgt, fail_on="high",
                                      timestamp="2026-01-01T00:00:00Z", **run),
             findings=findings_mod.FindingSet(findings=[dict(f) for f in findings],
                                              verdicts=verdicts),
-            plan=plan_mod.PlanInputs(groups_meta=groups),
-            **({"delta": delta} if delta is not None else {})))
+            plan=plan_mod.PlanInputs(groups_meta=groups)))
 
 
 def _scanner(fid, sev, line=1, file="a.py", **evidence):
@@ -481,17 +455,6 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         summary = _report_with([_scanner("SC-001", "CRITICAL", file="tests/a.py",
                                          path_context="test")])["summary"]
         self.assertNotIn("if_confirmed", summary)
-
-    def test_outside_the_on_diff_scope_is_left_out(self):
-        import scripts.synth.delta as delta_mod
-        critical = _at_line("AG-001", "CRITICAL", 1)
-        for hunk, present in (([400, 410], False), ([1, 2], True)):
-            with self.subTest(hunk=hunk):
-                summary = _report_with(
-                    [critical], {"AG-001": "NEEDS_MORE_INFO"}, gate_scope="on-diff",
-                    delta=delta_mod.DeltaContext(
-                        diff_hunks={"base": "main", "hunks": {"a.py": [hunk]}}))["summary"]
-                self.assertEqual(present, "if_confirmed" in summary)
 
     def test_the_worst_is_named_and_every_one_is_counted(self):
         report = _report_with([_at_line("AG-001", "HIGH", 1), _at_line("AG-002", "CRITICAL", 2),

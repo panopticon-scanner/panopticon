@@ -79,6 +79,14 @@ If you would rather build than pull, the build compiles several scanners from pi
 docker build -t panopticon-tools .
 ```
 
+The scanners run offline against advisory data frozen in the image when it was built (NVD, OSV, Trivy, RustSec, ruby-advisory-db), so a scan can only report an advisory that data already held. The report says how old each source was (`Advisory data: NVD 2026-11-23, OSV 2026-11-23, …`), and a run warns before it dispatches any agent when a source is older than 7 days or its date cannot be read. The published image is rebuilt daily, so pulling it again is the refresh. A local build reuses its cached data layers and the NVD data pinned in the `Dockerfile` unless told otherwise; to refresh one:
+
+```bash
+docker build --build-arg ASSET_REFRESH="$(date -u +%F)" \
+  --build-arg NVD_DATA_REF="ghcr.io/panopticon-scanner/panopticon-tools-nvd:dc-$(sed -n 's/^ARG DEPENDENCY_CHECK_VERSION=//p' Dockerfile)" \
+  -t panopticon-tools .
+```
+
 Without the image, `driver readiness` fails closed and says so; re-run with `--no-tools` to review agent-only. That choice is recorded in the report, so it is never silent.
 
 ### Kimi Code CLI
@@ -129,9 +137,9 @@ python3 skill/scripts/driver.py loop . -d src/payments       # one directory
 python3 skill/scripts/driver.py loop . --files a.py b.py     # the files you name
 ```
 
-**Panopticon 5.4 is a whole-repository audit. Delta review is withdrawn.** `--pr`, `--changes` (`-c`), `--base` and `--gate-scope` are refused at the command line, and a run folder that was started as a delta review is not resumed (`--reset` starts a whole-repository run). Reviewing a diff was never calibrated or stress-tested, and a wrong PASS on a pull request is the worst failure this tool can have. It returns when it has been rebuilt and measured (#3735, #3736).
+**Panopticon is a whole-repository audit. Delta review was withdrawn in 5.4 and removed in 5.5.** `--pr`, `--changes` (`-c`), `--base`, `--gate-scope` and `--diff-context` are refused at the command line, by name, and a run folder that was started as a delta review is not resumed (`--reset` starts a whole-repository run). Reviewing a diff was never calibrated or stress-tested, and a wrong PASS on a pull request is the worst failure this tool can have (#3735, #3736).
 
-Useful flags: `--security redteam` for the adversarial security posture, `--fail-on high` to tighten the gate (it fails on a confirmed CRITICAL by default; `--fail-on off` disables it, loudly), `--tools` or `--no-tools`, `--max-budget-usd` and `--max-iterations` to bound spend, `--max-verify N` to cap the verification queue. The full list is in [`docs/PANOPTICON.md`](docs/PANOPTICON.md), "Global flags".
+Useful flags: `--security redteam` for the adversarial security posture, `--fail-on high` to tighten the gate (it fails on a confirmed CRITICAL by default; `--fail-on off` disables it, loudly), `--tools` or `--no-tools`, `--max-budget-usd` and `--max-iterations` to bound spend, `--max-verify N` to cap the verification queue (a run that cuts any finding from it is not certified). The full list is in [`docs/PANOPTICON.md`](docs/PANOPTICON.md), "Global flags".
 
 ## What a review costs
 
@@ -148,7 +156,7 @@ This is a multi-agent fan-out, so the first question is the right one. One measu
 | Wall clock | 24.5 h, of which roughly 9 h was waiting on session quota |
 | Result | 1,124 findings kept (0 critical, 13 high), 1,079 of them confirmed; coverage certified |
 
-That is the most expensive shape the tool has: adversarial mode, every tool, the largest model tier for verification, on a repository that is itself a scanner. Levers, in order of effect: scope (`-d`, `-f`, `--files`), `--security standard`, `--max-verify`, a smaller advisor tier in the host's model profile, and `--max-budget-usd` on `driver loop` as the hard stop. Every report carries its own ledger under `meta.cost`, so your second run can be budgeted from your first.
+That is the most expensive shape the tool has: adversarial mode, every tool, the largest model tier for verification, on a repository that is itself a scanner. Levers, in order of effect: scope (`-d`, `-f`, `--files`), `--security standard`, `--max-verify` (the run is then not certified when the cap cuts a finding), a smaller advisor tier in the host's model profile, and `--max-budget-usd` on `driver loop` as the hard stop. Every report carries its own ledger under `meta.cost`, so your second run can be budgeted from your first.
 
 ## What you get
 

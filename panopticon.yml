@@ -304,6 +304,8 @@ groups:
       match:
       - requirements-tools.txt
       - tools-image/**
+      # #3798: the reader of the dates the image build records (`tools-image/advisory-data`).
+      - skill/scripts/advisory_data.py
       - devtools/bump_pins.py
       - devtools/dockerfile_args.py
       - devtools/pin_requirements.py
@@ -318,6 +320,7 @@ groups:
       - tests/test_dockerfile_closures.py
       - tests/test_dockerfile_args.py
       - tests/test_semgrep_rule_corrections.py
+      - tests/test_advisory_data.py
       - tests/test_bump_pins.py
       - tests/test_report_pin_bump.py
       - tests/test_issue_bot.py
@@ -414,7 +417,6 @@ groups:
       tests:
       - tests/test_driver.py
       - tests/test_driver_cli.py
-      - tests/test_driver_delta.py
       - tests/test_driver_entry.py
       - tests/test_driver_matrix.py
       - tests/test_driver_verify.py
@@ -624,7 +626,6 @@ groups:
       - skill/scripts/exclude_carve_out.py
       - skill/scripts/groups_schema.py
       - skill/scripts/tests_axis.py
-      - skill/scripts/diff_map.py
       - skill/scripts/delta_withdrawn.py
       - skill/scripts/plan_contract.py
       - skill/scripts/safe_glob.py
@@ -641,9 +642,6 @@ groups:
       - tests/test_discovery_surface.py
       - tests/test_groups_schema.py
       - tests/test_tests_axis.py
-      - tests/test_diff_map.py
-      - tests/test_diff_map_fail_closed.py
-      - tests/test_pr_worktree_integration.py
       - tests/test_plan_contract.py
       - tests/test_safe_glob.py
       - tests/test_panopticon_literal_ratchet.py
