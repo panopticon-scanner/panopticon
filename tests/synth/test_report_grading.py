@@ -477,6 +477,24 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         self.assertEqual(summary["overall_grade"], said["grade"])
         self.assertEqual(("LOW", 1, 1), (said["severity"], said["count"], said["total"]))
 
+    def test_it_reads_the_severity_after_the_domain_ceiling(self):
+        # #3811 r1, after #3794: a test-quality CRITICAL is held to HIGH by its code's
+        # domain ceiling (#3754), so confirming it would add a HIGH, not a CRITICAL.
+        import scripts.ocrdb as ocrdb
+        import scripts.evidence as ev
+        hygiene = sorted(c for c in ocrdb.load_bundle()["domains"]["TST"]["entries"]
+                         if not c.startswith("TST-A1"))[0]
+        for code, expected in ((None, "CRITICAL"), (hygiene, "HIGH")):
+            with self.subTest(code=code):
+                claim = dict(_at_line("AG-001", "CRITICAL"), **{ev.CELL_DOMAIN_FIELD: "TST"})
+                if code:
+                    claim["code"] = code
+                report = _report_with([claim], {"AG-001": "NEEDS_MORE_INFO"})
+                said = report["summary"]["if_confirmed"]
+                self.assertEqual(expected, said["severity"])
+                self.assertEqual(expected, report["findings"][0]["severity"])
+                self.assertEqual(code is not None, "severity_ceiling" in report["findings"][0])
+
     def test_only_the_cap_a_confirmation_lifts_is_undone(self):
         # #3231's cap is for want of a confirmation; a TST-A1 claim's coverage-absence
         # cap is about tests that name the module, and a confirmation does not lift it.
