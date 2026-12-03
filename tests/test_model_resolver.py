@@ -349,6 +349,35 @@ class TestModelResolver(unittest.TestCase):
         self.assertEqual(domain_advisor["model"], "gpt-6.1-sol")
         self.assertEqual(domain_advisor["model_reasoning_effort"], "high")
 
+    def test_the_6_2_ids_are_named_by_override_and_no_codex_default_moves(self):
+        # #3768: Codex keeps no allow-list, so "selectable" means an override resolves
+        # to the id. The defaults, and the persisted shells, stay where they were.
+        defaults = {"scout": ("gpt-6-luna", "medium"), "advisor": ("gpt-6.1-sol", "high"),
+                    "domain_panel": ("gpt-6.1-sol", "high"),
+                    "domain_advisor": ("gpt-6.1-sol", "high")}
+        self.assertEqual(set(defaults) | {"setup_scan"}, set(dispatch.ROLE_FILES))
+        for role, (model, effort) in defaults.items():
+            with self.subTest(role=role):
+                self.assertEqual(mr.entry_policy("codex", role),
+                                 {"model": model, "model_reasoning_effort": effort})
+        self.assertEqual(mr.entry_policy("codex", "setup_scan"), {"model": None})
+        for new in ("gpt-6.2-sol", "gpt-6.2-astra"):
+            for role, (model, effort) in defaults.items():
+                key = "PANOPTICON_MODEL_%s" % role.upper()
+                with self.subTest(model=new, role=role, form="plain"), \
+                        mock.patch.dict(os.environ, {key: new}):
+                    mr.validate_env_overrides("codex")
+                    # A plain id names no effort: the launch keeps the shell's.
+                    self.assertEqual(mr.entry_policy("codex", role), {"model": new})
+                    self.assertEqual(mr.registration_config("codex", role),
+                                     {"model": model, "model_reasoning_effort": effort})
+                value = json.dumps({"model": new, "model_reasoning_effort": "ultra"})
+                with self.subTest(model=new, role=role, form="json"), \
+                        mock.patch.dict(os.environ, {key: value}):
+                    mr.validate_env_overrides("codex")
+                    self.assertEqual(mr.entry_policy("codex", role),
+                                     {"model": new, "model_reasoning_effort": "ultra"})
+
     def test_resolver_defaults_are_in_strict_host_catalogues(self):
         catalogues = {
             "agy": agy_runner.KNOWN_MODELS,

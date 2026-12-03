@@ -1084,8 +1084,12 @@ def test_launch_cwd_refuses_an_unregistered_or_absent_scratch(tmp_path):
 
 # #2879: the reasoning effort binds from the entry beside its model. The rows mirror what
 # `codex debug models --bundled` lists: luna stops at max, 6.1 Sol reaches ultra.
+# #3768: the two 6.2 rows are from the Codex 0.172.0 remote catalog cache, 2026-12-03, not
+# from a bundled dump. If the bundled catalog differs, these rows are the thing to update.
 _LEVELS = {"gpt-6-luna": ("low", "medium", "high", "xhigh", "max"),
-           "gpt-6.1-sol": ("low", "medium", "high", "xhigh", "max", "ultra")}
+           "gpt-6.1-sol": ("low", "medium", "high", "xhigh", "max", "ultra"),
+           "gpt-6.2-sol": ("low", "medium", "high", "xhigh", "max", "ultra"),
+           "gpt-6.2-astra": ("low", "medium", "high", "xhigh", "max", "ultra")}
 _ROLES = {"scout": ("panopticon-scout", "gpt-6-luna", "medium"),
           "advisor": ("panopticon-advisor", "gpt-6.1-sol", "high"),
           "domain_panel": ("panopticon-domain-panel", "gpt-6.1-sol", "high"),
@@ -1098,8 +1102,8 @@ def _rows(levels=True):
             for slug, efforts in _LEVELS.items()]
 
 
-def _launch(tmp_path, shells, role, levels=True, **fields):
-    """The launch argv's `-c` config for `role`'s entry with `fields` on it (cleaned up)."""
+def _launch_argv(tmp_path, shells, role, levels=True, **fields):
+    """The launch argv for `role`'s entry with `fields` on it (cleaned up)."""
     root, _entry, env = _case(tmp_path)
     agent, model, _effort = _ROLES[role]
     entry = {"id": "review-%s" % role, "agent": agent, "model": model, "prompt": "p", **fields}
@@ -1108,9 +1112,14 @@ def _launch(tmp_path, shells, role, levels=True, **fields):
                               catalog=lambda: _rows(levels))
     try:
         assert codex_host.validate_command(argv, env, root)
-        return _config(argv)
+        return argv
     finally:
         codex_host.cleanup_command(argv)
+
+
+def _launch(tmp_path, shells, role, levels=True, **fields):
+    """That argv's `-c` config."""
+    return _config(_launch_argv(tmp_path, shells, role, levels, **fields))
 
 
 @pytest.mark.parametrize("role", sorted(_ROLES))
@@ -1164,3 +1173,46 @@ def test_an_effort_the_model_s_row_does_not_list_is_refused_naming_what_it_does(
     # A row without the field (an older CLI) leaves a WORD to Codex's own --strict-config.
     assert _launch(tmp_path, registered_shells, "scout", levels=False,
                    model_reasoning_effort="ultra")["model_reasoning_effort"] == "ultra"
+
+
+# #3768: `gpt-6.2-sol` and `gpt-6.2-astra` are selected by `PANOPTICON_MODEL_<ROLE>`; no default
+# names them. Codex keeps no allow-list: the installed CLI's catalog decides at each launch,
+# so a build that predates an id, or lists it without the effort, refuses.
+_NEW_IDS = ("gpt-6.2-sol", "gpt-6.2-astra")
+
+
+@pytest.mark.parametrize("effort", [None, "ultra"], ids=["plain-id", "id-and-effort"])
+@pytest.mark.parametrize("role", sorted(_ROLES))
+@pytest.mark.parametrize("model", _NEW_IDS)
+def test_an_override_naming_a_6_2_id_reaches_the_launch_argv(
+        tmp_path, registered_shells, monkeypatch, model, role, effort):
+    import scripts.phases.requests as requests
+    value = model if effort is None else json.dumps(
+        {"model": model, "model_reasoning_effort": effort})
+    monkeypatch.setenv("PANOPTICON_MODEL_%s" % role.upper(), value)
+    argv = _launch_argv(tmp_path, registered_shells, role, **requests.bound_policy("codex", role))
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--model"] == [model]
+    # A plain id names no effort, so the role's shell keeps its own.
+    assert _config(argv)["model_reasoning_effort"] == (effort or _ROLES[role][2])
+
+
+@pytest.mark.parametrize("model", _NEW_IDS)
+def test_a_6_2_id_the_catalog_does_not_list_is_refused_naming_the_way_out(
+        tmp_path, registered_shells, monkeypatch, model):
+    monkeypatch.delitem(_LEVELS, model)  # a CLI build that predates the id
+    with pytest.raises(ValueError, match=re.escape(
+            "entry model %r is absent or ambiguous in Codex bundled catalog" % model)) as caught:
+        _launch(tmp_path, registered_shells, "domain_panel", model=model)
+    assert "PANOPTICON_MODEL_" in str(caught.value)
+
+
+@pytest.mark.parametrize("fields", [{}, {"model_reasoning_effort": "high"}],
+                         ids=["the-shell-s-effort", "the-entry-s-effort"])
+@pytest.mark.parametrize("model", _NEW_IDS)
+def test_a_6_2_id_whose_row_lacks_the_effort_is_refused_naming_what_it_lists(
+        tmp_path, registered_shells, monkeypatch, model, fields):
+    # An older build's row for the id. Its levels are this test's own, not a capture.
+    monkeypatch.setitem(_LEVELS, model, ("low", "medium"))
+    with pytest.raises(ValueError, match=r"'high' is not supported by model %s.*"
+                                         r"supports: low, medium" % re.escape(repr(model))):
+        _launch(tmp_path, registered_shells, "domain_panel", model=model, **fields)
