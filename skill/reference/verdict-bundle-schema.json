@@ -130,6 +130,13 @@
               }
             }
           },
+          "severity_assessed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Domain advisor (#3754): for a claim rated CRITICAL or HIGH, `{severity, reason}`: the severity this advisor would assign (CRITICAL, HIGH, MEDIUM, LOW or INFO) and why, when the claim's does not fit; null or absent when it fits. Recorded beside the finding as `severity_assessed` and applied to nothing in 5.5. Any object is accepted here, so one malformed aside never refuses the reply or its bundle; a malformed one is not recorded."
+          },
           "judged_loci": {
             "type": "array",
             "items": {

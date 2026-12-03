@@ -312,17 +312,33 @@ class TestDockerfilePhase1(unittest.TestCase):
         self.assertEqual(len(locked), 141)
 
     def test_node_closure_overrides_every_minimatch_to_the_fixed_release(self):
-        """#3419: neither vulnerable dependency range admits fixed 11.0.1."""
+        """#3419: the `^10` dependents' range admits no fixed minimatch, so one override
+        names the fixed release for every copy.
+
+        #3819: 11.0.9 is past both advisories on the 11 line: the quadratic compile
+        (GHSA-cf2h-pxjq-68xw, 11.0.0 to 11.0.6) and `escape()` (GHSA-c859-jr93-m5j4,
+        up to 11.0.7)."""
         node_root = os.path.join(ROOT, "tools-image", "node")
         with open(os.path.join(node_root, "package.json"), encoding="utf-8") as fh:
             declared = json.load(fh)
         with open(os.path.join(node_root, "package-lock.json"), encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
-        self.assertEqual(declared.get("overrides"), {"minimatch": "11.0.1"})
+        self.assertEqual(declared.get("overrides"), {"minimatch": "11.0.9"})
         minimatches = {path: item.get("version") for path, item in locked.items()
                        if path.endswith("/minimatch")}
         self.assertTrue(minimatches)
-        self.assertEqual({"11.0.1"}, set(minimatches.values()), minimatches)
+        self.assertEqual({"11.0.9"}, set(minimatches.values()), minimatches)
+
+    def test_node_closure_locks_cross_spawn_past_the_batch_file_fix(self):
+        """#3819: GHSA-ghv9-86vm-4v8m is fixed in 7.1.0. Both dependents' ranges admit
+        it, so the lock carries the fix with no override."""
+        lock_path = os.path.join(ROOT, "tools-image", "node", "package-lock.json")
+        with open(lock_path, encoding="utf-8") as fh:
+            locked = json.load(fh)["packages"]
+        versions = {path: tuple(int(part) for part in item["version"].split("."))
+                    for path, item in locked.items() if path.endswith("/cross-spawn")}
+        self.assertTrue(versions)
+        self.assertEqual({}, {path: v for path, v in versions.items() if v < (7, 1, 0)})
 
     def test_minimatch_11_glob_7_limit_stays_in_the_formatter_cache_path(self):
         """#3419: glob 7 magic patterns are incompatible with minimatch 11."""

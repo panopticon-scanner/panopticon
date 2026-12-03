@@ -611,6 +611,10 @@ def _render_header(report):
         f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",
         f"<span class='badge {_gate_class(summary.get('gate', 'OFF'))}'>Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>",
         "</div>"])
+    # #3750: what the unconfirmed findings would do to the score, under the badges.
+    unconfirmed = render_mod.unconfirmed_text(summary)
+    if unconfirmed:
+        parts.append("<div class='unconfirmed-note'>Unconfirmed: %s</div>" % _escape(unconfirmed))
     # #3528: this stays in the header, beside every displayed score.
     # Older report envelopes remain renderable and say why no basis exists.
     parts.append("<div class='health-basis'>%s</div>" % _escape(
@@ -1357,6 +1361,29 @@ def _render_dashboard(report):
 """
 
 
+def _severity_notes(finding):
+    """#3754: what the page says beside a finding's severity -- lowered to its code's
+    domain ceiling, rated above its reviewer's domain range, or assessed by the
+    advisor (recorded, not applied). Each is a `<dt>/<dd>` pair, escaped."""
+    out = []
+    ceiling = finding.get("severity_ceiling")
+    if isinstance(ceiling, dict):
+        out.append("<dt>Severity</dt><dd>%s rated %s, above the %s ceiling of %s for its "
+                   "code's domain; held to %s</dd>" % tuple(_escape(str(x)) for x in (
+                       "Reviewer", ceiling.get("from"), ceiling.get("domain"),
+                       ceiling.get("ceiling"), ceiling.get("ceiling"))))
+    outside = finding.get("severity_outside_range")
+    if isinstance(outside, dict):
+        out.append("<dt>Severity</dt><dd>Rated above the %s range (its ceiling is %s); no "
+                   "catalog code, so left as rated</dd>" % (
+                       _escape(str(outside.get("domain"))), _escape(str(outside.get("ceiling")))))
+    assessed = finding.get("severity_assessed")
+    if isinstance(assessed, dict):
+        out.append("<dt>Advisor's severity</dt><dd>%s: %s (recorded, not applied)</dd>" % (
+            _escape(str(assessed.get("severity"))), _escape(str(assessed.get("reason")))))
+    return out
+
+
 def _render_card(finding, delta=None):
     loc = finding.get("location") or {}
     where = f"{_escape(loc.get('file', '?'))}:{_escape(loc.get('line_start', '?'))}"
@@ -1379,6 +1406,7 @@ def _render_card(finding, delta=None):
         value = finding.get(key)
         if value:
             details.append(f"<dt>{label}</dt><dd>{_escape(value)}</dd>")
+    details.extend(_severity_notes(finding))
 
     # #1638 P16: when the adversarial backup could not reach the files it needed, say so
     # in the artifact a person opens -- else a CONFIRMED finding's second opinion is

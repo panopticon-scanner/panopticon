@@ -22,6 +22,58 @@
     four descriptions for it.
   - The closure was re-resolved with `uv pip compile` for Python 3.12 on both linux architectures
     (identical results), and `bump_pins.py requirements --write` wrote the digests.
+- **The report says what the unconfirmed findings would do (#3750).** Health and the letter read
+  only the findings an advisor confirmed, so in the 5.4.0 sweep one CRITICAL answered CONFIRMED in
+  five runs and NEEDS_MORE_INFO in one moved the letter between D and B. `summary.if_confirmed`
+  now gives the score and the letter with every unconfirmed finding taken as confirmed, with the
+  worst severity, the counts and the ids. It is present only when something would differ.
+  - Unconfirmed: active (not rejected), not kept out by the path-context
+    rule (#3755), and not counted now (`needs_more_info`, `unverified`, `tool_reported`,
+    `corroborated` under the default policy; nothing under `--gate-unverified`). A scanner hit
+    capped at MEDIUM for want of a confirmation (#3231) counts at the scanner's severity.
+  - The terminal and the page print it in the headline's block:
+    `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter stays in the JSON.
+  - A reviewer cannot write `severity_cap` itself: it is stripped from an agent finding on load,
+    and only a scanner finding's cap is lifted.
+  - Not changed: the gate, certification, health, the letter, `provisional_grade`.
+- **Tools image: two Node advisories closed (#3819).** They turned the scheduled security scan
+  red from 2026-12-02. ESLint, its security plugin and the SARIF formatter report as before.
+  - `minimatch` 11.0.1 to 11.0.9, through the image's own override. 11.0.0 to 11.0.6 compile a
+    long wildcard pattern in quadratic time (GHSA-cf2h-pxjq-68xw). 11.0.9 is also past the
+    `escape()` advisory that 11.0.7 still carries (GHSA-c859-jr93-m5j4).
+  - `cross-spawn` 7.0.6 to 7.1.2: command injection when spawning a batch file on Windows
+    (GHSA-ghv9-86vm-4v8m). The image is Linux, so that path never ran.
+  - `@isaacs/nonrecursive-glob-match` 1.0.3 to 1.1.0, which the new `minimatch` requires.
+- **Codex: `gpt-6.2-sol` and `gpt-6.2-astra` can be named for a role (#3768).** Set
+  `PANOPTICON_MODEL_<ROLE>` to either ID, or to
+  `{"model":"gpt-6.2-sol","model_reasoning_effort":"xhigh"}` to name the effort too. No default
+  changes: scout stays on `gpt-6-luna` and every other Codex role on `gpt-6.1-sol`. Panopticon
+  keeps no list of allowed Codex models, so no code changed; the tests and the guide now cover both
+  IDs. A Codex CLI whose catalog lacks the ID, or lists it without the effort, refuses the entry
+  and names what to set. The model named is the model requested: Codex reports no model identity,
+  so `model_binding` stays unclaimed and `unknown`.
+- **A test-quality or hygiene finding can no longer be rated CRITICAL by its reviewer alone
+  (#3754).** The shipped OCRDb catalog (0.6.0) has no severity ranges, so a reviewer's severity
+  stood whatever its code. In the 5.4.0 sweep one run rated four test-quality findings CRITICAL
+  (one a copy-pasted docstring), the advisor confirmed three, and the run graded F.
+  - **This changes results.** An agent finding whose catalog code is in test quality (TST),
+    accessibility (ACC) or operations and CI hygiene (OPS) is published at HIGH at most, and one
+    in code quality (QAL) at MEDIUM at most. These are the highest ceilings of those domains'
+    codes in the 0.7 catalog; the table goes when 0.7 ships. Such a finding carries
+    `severity_ceiling` and is listed in `meta.severity_ceiling`; the summary and the page say so.
+    A TST-coded CRITICAL no longer fails the default gate (`--fail-on critical`).
+  - A claim with no code, or one the catalog does not know, keeps its severity, so a real defect
+    filed without a code is not lowered by which reviewer found it. When its reviewer's domain is
+    one of the four and the rating is above that domain's ceiling, it is flagged
+    `severity_outside_range` (and in `meta.severity_outside_range`).
+  - The domain advisor now says, for a CRITICAL or HIGH claim, which severity it would assign
+    when the claim's does not fit (`severity_assessed`). It is recorded beside the finding and
+    applied to nothing in 5.5. The advisor verdict schema and the verdict bundle accept any object
+    there (a malformed one is not recorded, and never refuses the bundle); the Codex verify
+    projections require it, nullable. The reason is redacted, made inert and cut at 400.
+  - A reviewer cannot write `severity_ceiling`, `severity_outside_range` or `severity_assessed`
+    itself: all three are stripped from an agent finding on load.
+  - Not changed: scanner findings; codes in SEC, COD, AGT, DAT, ARC and LNG.
 - **Five smaller recovery faults from the 5.4 review (#3741).**
   - "synthesize produced no usable report.json" quotes the last line the child printed, where
     the cause is. It quoted the first 400 characters, which are warnings. A last line over
