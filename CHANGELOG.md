@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
+  - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
+    match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->
+    2026.11.20; charset-normalizer 3.5.2 -> 3.5.3; click-option-group 0.5.9 -> 0.5.10; filelock
+    4.2.10 -> 4.3.1; packaging 26.3 -> 26.4 (tools and fixtures images); platformdirs 4.14.5 ->
+    4.14.8; pydantic 2.14.3 -> 2.14.4; pydantic-settings 2.16.2 -> 2.16.3; python-multipart
+    0.0.33 -> 0.0.34; pyyaml 6.0.3 -> 6.0.4 (tools image and the security gate's file);
+    sse-starlette 3.7.0 -> 3.7.1. In pyproject the pyyaml floor is now 6.0.4, the ruff floor
+    0.17.6, and zizmor is 1.33.1.
+  - One pin moved that Dependabot did not offer: pydantic 2.14.4 requires exactly pydantic-core
+    2.50.5 (was 2.50.4). The closure is still 92 packages.
+  - Semgrep 1.186.0 has the same requirements as 1.185.0, so the advisories its pins hold open
+    are unchanged (`mcp==1.29.0`, `opentelemetry-api~=1.37.0`, `wcmatch~=8.3`).
+  - Semgrep's SARIF writer, its error ids, its target selection and its rule reader are
+    byte-identical between the two releases. On this repo's own fixtures the two give the same
+    findings. One line of rule metadata differs, which nothing here reads: the pinned rule pack
+    defines `csharp.lang.security.ssrf.ssrf` in four files, and 1.186.0 lists another of the
+    four descriptions for it.
+  - The closure was re-resolved with `uv pip compile` for Python 3.12 on both linux architectures
+    (identical results), and `bump_pins.py requirements --write` wrote the digests.
 - **Five smaller recovery faults from the 5.4 review (#3741).**
   - "synthesize produced no usable report.json" quotes the last line the child printed, where
     the cause is. It quoted the first 400 characters, which are warnings. A last line over

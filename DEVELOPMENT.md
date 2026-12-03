@@ -816,9 +816,9 @@ Dependabot proposes version bumps: the root `pip` entry sees `requirements-fixtu
 `requirements-tools.txt`, and `pyproject.toml`; the `/.github` entry sees the gate file. The root
 entry groups routine Python version updates and filters proposals that would break the current
 pinned tools graph: all version updates for `mcp`, `opentelemetry-*`, and `pydantic-core` (Pydantic
-2.14.3 requires exactly pydantic-core 2.50.4); major updates for `peewee`, `boltons`, `protobuf`,
+2.14.4 requires exactly pydantic-core 2.50.5); major updates for `peewee`, `boltons`, `protobuf`,
 `pyjwt`, `wcmatch`, and `wrapt`; and major/minor updates for `click`, `jsonschema`,
-`exceptiongroup`, `importlib-metadata`, `structlog`, and `tomli`. Semgrep 1.185.0 (whose
+`exceptiongroup`, `importlib-metadata`, `structlog`, and `tomli`. Semgrep 1.186.0 (whose
 requirements are 1.183.0's plus `structlog~=26.1.0`, which 1.184.0 added)
 constrains `boltons`, `exceptiongroup`, `pyjwt` (to its major line: `<3,>=2.15.0`, where 1.178.0 held it to 2.13.x),
 `structlog` (`~=26.1.0`), `tomli` (`~=2.4.0`), and `wcmatch`; it also pins `mcp==1.29.0` and
