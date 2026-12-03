@@ -820,9 +820,12 @@ def test_run_by_path_from_inside_the_input_it_imports_nothing_planted_there(
     if with_pythonpath:
         env["PYTHONPATH"] = str(run_folder)
     out_path = tmp_path / "effect.json"
+    # `env` with an ABSOLUTE interpreter runs exactly that file, with no PATH search, under a
+    # literal launcher. Not its realpath: in a venv that is the base interpreter, which has
+    # none of the venv's packages.
     done = subprocess.run(
-        [sys.executable, *flags, os.path.join(ROOT, "devtools", "matrix_effect.py"), root,
-         "--out", str(out_path)],
+        ["/usr/bin/env", os.path.abspath(sys.executable), *flags,
+         os.path.join(ROOT, "devtools", "matrix_effect.py"), root, "--out", str(out_path)],
         cwd=run_folder, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert not marker.exists()
