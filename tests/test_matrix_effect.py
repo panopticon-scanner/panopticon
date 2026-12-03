@@ -665,6 +665,9 @@ def test_a_dirty_tree_is_accepted_only_for_a_working_tree_matrix_and_counted(tmp
     tree = worked()
     tree["repo1"]["d3"] = {label: run([], THREE, FC, score=95.0, target_dirty=DROP)
                            for label in ("r1", "r2")}
+    # A draft of one run is not scored, so its unrecorded run is in neither count.
+    tree["repo1"]["d4"] = {"r1": run([], config("four"), "sha256:" + "d" * 64,
+                                     target_dirty=DROP)}
     root = lay(tmp_path, tree)
     notes = me.measure(root)["repos"][0]["notes"]
     assert notes["dirty_tree_fresh_matrix_runs"] == 4 and notes["dirty_not_recorded_runs"] == 2
@@ -672,7 +675,7 @@ def test_a_dirty_tree_is_accepted_only_for_a_working_tree_matrix_and_counted(tmp
     out = capsys.readouterr().out
     assert "4 run(s) scanned a dirty tree whose matrix is a working-tree file" in out
     assert "2 run(s) did not record whether the tree was dirty" in out
-    # A draft that is not scored adds nothing to the counts, as with the health note.
+    # Nor does a draft that loses a run: d2's remaining dirty run drops out with it.
     (tmp_path / "repo1/d2/r2" / me.REPORT_NAME).unlink()
     notes = me.measure(root)["repos"][0]["notes"]
     assert notes["dirty_tree_fresh_matrix_runs"] == 2 and notes["dirty_not_recorded_runs"] == 2
