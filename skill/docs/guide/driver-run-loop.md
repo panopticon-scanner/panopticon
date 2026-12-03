@@ -374,8 +374,9 @@ the model and the levels it does list.
 allowed Codex models: an override may name any slug the installed catalog lists, and no role
 defaults to either ID. A plain ID keeps the role's own effort (scout medium, the others high); the
 JSON form names another. A Codex build whose catalog lacks the ID, or lists it without that
-effort, refuses the entry as above. The capability probes launch with the same override, so on
-such a build they read `unknown` and give that refusal as the reason.
+effort, refuses the entry as above. The capability probes launch with the override's model, so on
+a build that lacks the ID they read `unknown` and give that refusal as the reason. They do not
+carry an effort named in the JSON form: that effort is checked at launch only.
 An override beginning with `{` must be valid JSON; a malformed object stops `driver run` or
 `driver loop` before host work and the error names the environment key without printing its value.
 
