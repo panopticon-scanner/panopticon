@@ -11,6 +11,7 @@ import io
 import json
 import os
 import subprocess
+import types
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -38,6 +39,47 @@ ROOT = Path(__file__).resolve().parents[1]
 UTC = datetime.timezone.utc
 READ_AT = datetime.datetime(2026, 11, 24, 20, 0, 0, tzinfo=UTC)
 MARK = "<script>alert(1)</script>\x1b[2J"
+
+
+REAL_CLOCK = ("advisory_data read the real clock: pass read_at=READ_AT, or take the "
+              "`read_now` fixture (#3818)")
+
+
+class _TestClock(datetime.datetime):
+    """`datetime.datetime` as `scripts.advisory_data` sees it in this file (#3818).
+
+    The fixtures' dates are fixed and a block's ages are counted from the read, so a
+    test that lets the reader take the real time goes stale a week after it is written.
+    `now()` is READ_AT for a test that took `read_now`, and fails any other."""
+    pinned = None
+    refused: list[str] = []
+
+    @classmethod
+    def now(cls, tz=None):
+        if cls.pinned is None:
+            cls.refused.append("now")
+            raise AssertionError(REAL_CLOCK)
+        return cls.pinned if tz is None else cls.pinned.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_clock(monkeypatch):
+    """No test in this file reads the real clock through the reader. The read is refused
+    where it happens, and again when the test ends in case something caught the first."""
+    stand_in = types.ModuleType("datetime")
+    stand_in.__dict__.update(vars(datetime), datetime=_TestClock)
+    refused: list[str] = []
+    monkeypatch.setattr(advisory_data, "datetime", stand_in)
+    monkeypatch.setattr(_TestClock, "pinned", None)
+    monkeypatch.setattr(_TestClock, "refused", refused)
+    yield
+    assert not refused, REAL_CLOCK
+
+
+@pytest.fixture
+def read_now(monkeypatch):
+    """The reader's own clock says READ_AT, for a caller that passes no `read_at`."""
+    monkeypatch.setattr(_TestClock, "pinned", READ_AT)
 
 
 def _record():
@@ -576,21 +618,30 @@ def test_a_launch_that_fails_or_prints_something_else_is_every_source_unknown(re
     assert advisory_data.warning(block)
 
 
-def test_a_launch_that_prints_the_file_is_the_block():
+def test_a_launch_that_prints_the_file_is_the_block(read_now):
     assert advisory_data.from_launch(0, _image_file().encode(), READ_AT) == _block()
     assert advisory_data.from_launch(0, _image_file(), READ_AT) == _block()
-    assert advisory_data.from_launch(0, _image_file())["sources"]["nvd"]["date"] == "2026-11-23"   # now
+    assert advisory_data.from_launch(0, _image_file()) == _block()               # read now
+    later = READ_AT + datetime.timedelta(days=30)                                # the caller's wins
+    assert advisory_data.from_launch(0, _image_file(), later)["sources"]["nvd"]["status"] == "stale"
 
 
-def test_run_tools_reads_the_image_once_and_can_never_fail_on_it(tmp_path, capsys):
+def test_this_file_refuses_the_reader_the_real_clock():
+    # #3818: the readiness test below read it, and failed on main a week after its dates.
+    with pytest.raises(AssertionError, match="read the real clock"):
+        advisory_data.from_launch(0, _image_file())
+    assert _TestClock.refused == ["now"]
+    _TestClock.refused.clear()                                                   # asked for
+
+
+def test_run_tools_reads_the_image_once_and_can_never_fail_on_it(tmp_path, capsys, read_now):
     seen = []
 
     def runner(argv, **kwargs):
         seen.append((list(argv), kwargs))
         return subprocess.CompletedProcess(argv, 0, _image_file().encode(), b"")
     found = run_tools.read_advisory_data(str(tmp_path), "sha256:abc", runner=runner)
-    assert advisory_data.line(found) == advisory_data.line(
-        advisory_data.from_launch(0, _image_file()))
+    assert found == _block()
     (argv, kwargs), = seen
     assert argv[1:6] == ["run", "--rm", "--network", "none", "--read-only"]
     assert os.path.isabs(argv[0]) and "sha256:abc" in argv
@@ -754,12 +805,12 @@ def _docker(read=None, calls=None):
     return runner
 
 
-def test_the_readiness_row_is_the_dates_or_the_warning_and_never_a_failure():
+def test_the_readiness_row_is_the_dates_or_the_warning_and_never_a_failure(read_now):
     calls = []
     with mock.patch.object(readiness_checks, "DOCKER_RUNNER", _docker(_Done(0, _image_file()), calls)):
         row = readiness_checks.advisory_data_row(None, True)
     assert row[:2] == ("advisory-data", True)
-    assert row[2] == advisory_data.line(advisory_data.from_launch(0, _image_file()))
+    assert row[2] == advisory_data.line(_block())
     (argv, kwargs), = calls
     assert argv == advisory_data.read_argv("docker", tools_image.DEFAULT_IMAGE,
                                            scanner_config.privilege_drop_flags())
