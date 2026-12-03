@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""What a different setup draft does to a review, set against the review's own noise (#3729).
+
+The measurement: a few repos, a few frozen setup drafts of each, and two or more full
+reviews under each draft. This turns the saved reports into aggregates. It runs nothing,
+imports nothing from the folder it reads, and prints no text a report holds.
+
+    python3 devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]
+
+INPUT. `ROOT/<repo>/<draft>/<run>/`, each run folder holding:
+
+- `report.json`, the run's final report. Continuation parts its `meta.parts` names are read
+  from the same folder, by file name only.
+- the config that run used, under the name a repo commits it by
+  (`repo_config.CONFIG_NAMES[0]`; `--help` and every refusal spell it).
+
+Folder names are the only names printed, so each must be a plain label: letters, digits,
+`.`, `_` and `-`, at most 64, starting with a letter or digit. A hidden entry (a leading
+`.`) and a file where a folder is expected are ignored. A symlink is never followed.
+
+WHAT IT REPORTS, per repo. A WITHIN pair is two runs of one draft: the review's own noise.
+A BETWEEN pair is two runs of different drafts.
+
+- The HIGH+CRITICAL set per run, for two populations: ALL ACTIVE (every HIGH or CRITICAL
+  finding the report holds) and GATE-ELIGIBLE (the ones the gate and the health score
+  count). Per pair, the Jaccard similarity of the two sets; then its mean, lowest and
+  highest within and between. Two empty sets are identical (1.0).
+- The gate verdict per run, and how many pairs differ, within and between.
+- The health score per run, and the absolute difference per pair: mean, lowest and highest
+  within and between; with each draft's range and the range over all runs.
+- The CRITICAL and HIGH counts per run, and the absolute difference per pair the same way.
+- The HEADLINE: the between mean minus the within mean, for each measure. For Jaccard a
+  negative headline means a different draft moves the set more than a rerun does; for
+  every other measure a positive one does.
+- Two drafts that realise one matrix (`meta.matrix.matrix_fingerprint`) are still counted
+  as between, as the folders say, and named. The headline is given a second time with
+  those pairs left out.
+
+FINDING IDENTITY. What makes two findings from two runs the same finding:
+
+- A tool finding (`source: tool:<name>`): its `fingerprint`.
+- An agent finding: (`code`, `location.file` less a leading `./`, line bucket). The bucket
+  is `(line_start - 1) // N`, N = `--line-bucket` (default 20), so lines 1-20 share one and
+  21-40 the next. A finding with no line is in its file's one "no line" bucket, and one
+  with no location in one "no file" bucket. With no `code`, `category` stands in, and the
+  output counts those identities.
+- A run's set holds each identity once.
+
+A fixed bucket splits some citations that sit either side of an edge. It does so alike
+within and between drafts, so it lowers both similarities and leaves the headline be.
+
+MISSING, NOT SCORED. A run folder with no `report.json` is a missing run. A draft with
+fewer than 2 runs is listed as missing. A repo left with one scored draft gets its within
+numbers and no between ones.
+
+REFUSED, exit 2, nothing scored:
+
+- a report that is not JSON, does not match `skill/reference/report-schema.json`, or lacks
+  a field the scoring reads: `meta.matrix` with its `matrix_fingerprint` and
+  `config_sha256`, `meta.target_commit`, `summary.gate_policy`, `summary.health` with its
+  `score` and `basis.review_type`, and `fingerprint` on a HIGH or CRITICAL tool finding;
+- within a repo: runs that differ in version, commit, security mode, gate policy,
+  `--fail-on` or profile, or a run that is not a full review;
+- within a draft: runs whose matrix differs (the draft was not frozen);
+- a config file that is missing, or whose hash is not the report's
+  `meta.matrix.config_sha256`: each report is tied to the config beside it;
+- a dirty tree, unless the report says its matrix is a working-tree file (an uncommitted
+  config is itself the dirt; such runs are counted in the notes).
+
+A refusal names the run folder and, for a schema mismatch, the place in the SCHEMA. It
+never quotes the report: jsonschema's own messages do, so they are not printed.
+
+OUTPUT IS AGGREGATES ONLY: folder names, numbers, the four gate words and fixed text, on
+stdout (markdown), in `--out` (JSON) and on stderr. No title, path, code, message, target
+name, commit or hash. An unexpected error prints its type and line, never its text;
+`--debug` shows the traceback, which may quote a report, for local reading.
+
+No pass/fail thresholds: those are the owner's to set from the numbers.
+"""
+import argparse
+import itertools
+import json
+import os
+import re
+import stat
+import sys
+import traceback
+if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
+    import runpy
+    runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "_skill_bootstrap.py"))
+import scripts.evidence as evidence
+import scripts.matrix_provenance as matrix_provenance
+import scripts.repo_config as repo_config
+import scripts.synth.validate_schema as validate_schema
+import scripts.tolerant_json as tolerant_json
+
+REFUSED = 2
+INTERNAL_ERROR = 3
+DEFAULT_LINE_BUCKET = 20
+REPORT_NAME = "report.json"
+CONFIG_NAME = repo_config.CONFIG_NAMES[0]       # #1681: only repo_config spells the name
+# A report file is split near 800 KB (`render.write_report`); this is far above any one file.
+MAX_REPORT_BYTES = 64 * 1024 * 1024
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+ESCALATION = ("CRITICAL", "HIGH")
+GATES = ("PASS", "FAIL", "OFF", "INCONCLUSIVE")
+ALL_ACTIVE, GATE_ELIGIBLE = "all_active", "gate_eligible"
+POPULATIONS = (ALL_ACTIVE, GATE_ELIGIBLE)
+POPULATION_WORDS = {ALL_ACTIVE: "all active", GATE_ELIGIBLE: "gate-eligible"}
+WITHIN, BETWEEN, BETWEEN_DISTINCT = "within", "between", "between_distinct_matrices"
+# Schema places shown in a refusal; the rest are counted.
+PLACES_SHOWN = 5
+# What a repo's runs must share: (what the refusal calls it, where it is read).
+SHARED = (
+    ("the panopticon version", lambda r: r["meta"]["version"]),
+    ("the reviewed commit", lambda r: r["meta"]["target_commit"]),
+    ("the security mode", lambda r: r["meta"]["security_mode"]),
+    ("the gate policy", lambda r: r["summary"]["gate_policy"]),
+    ("--fail-on", lambda r: _dict(r["summary"].get("gate_severities")).get("fail_on")),
+    ("the profile", lambda r: r["summary"]["health"]["basis"].get("profile")),
+)
+
+
+class Refused(Exception):
+    """The input cannot be scored; the message says why, and quotes no report."""
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def rules(bucket):
+    """The rules the numbers were made by, printed at the top of both outputs."""
+    return [
+        "Finding identity: a tool finding by its fingerprint; an agent finding by (code, file, "
+        "line bucket). With no code, the category stands in.",
+        "Line bucket: (line_start - 1) // %d, so lines 1-%d share a bucket and %d-%d the next. "
+        "A finding with no line is in its file's one no-line bucket." % (
+            bucket, bucket, bucket + 1, 2 * bucket),
+        "Populations: all active is every HIGH or CRITICAL finding the report holds; "
+        "gate-eligible is the ones the gate and the health score count.",
+        "Pairs: within is two runs of one draft; between is two runs of different drafts.",
+        "Jaccard: shared identities over all identities of the two sets; two empty sets "
+        "score 1.0.",
+        "Differences (health, CRITICAL, HIGH) are absolute, per pair. A gate change is a pair "
+        "whose two verdicts differ.",
+        "Headline: the between mean minus the within mean. For Jaccard a negative headline "
+        "means a different draft moves the set more than a rerun does; for every other "
+        "measure a positive one does.",
+        "Drafts that realise one matrix are counted as between, as the folders say. The "
+        "second headline leaves those pairs out.",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Reading: files as data, never through a symlink, never quoted in an error.
+# ---------------------------------------------------------------------------
+def _folders(path, where):
+    """The label-named folders in `path`, sorted. Hidden entries and files are ignored."""
+    try:
+        entries = sorted(os.scandir(path), key=lambda entry: entry.name)
+    except OSError as exc:
+        raise Refused("%s cannot be listed (%s)" % (where, exc.strerror or "unreadable"))
+    names = []
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        if entry.is_symlink():
+            if os.path.isdir(entry.path):
+                raise Refused("%s holds a symlinked folder; symlinks are never followed, so "
+                              "copy the folder in" % where)
+            continue
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        if not LABEL.fullmatch(entry.name):
+            raise Refused("%s holds a folder whose name is not a plain label (letters, digits, "
+                          "'.', '_' and '-', at most 64, starting with a letter or digit): %s"
+                          % (where, ascii(entry.name)[:80]))
+        names.append(entry.name)
+    return names
+
+
+def _read(path, limit, what, where, missing_ok=False):
+    """The text of the regular file at `path`; None for an absent one when `missing_ok`."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise Refused("%s has no %s" % (where, what))
+    except OSError as exc:
+        raise Refused("%s: %s cannot be opened; it must be a regular file, not a symlink (%s)"
+                      % (where, what, exc.strerror or "unreadable"))
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        os.close(fd)
+        raise Refused("%s: %s is not a regular file" % (where, what))
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise Refused("%s: %s is over %d bytes" % (where, what, limit))
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("%s: %s is not UTF-8" % (where, what))
+
+
+def _no_constant(_name):
+    raise ValueError("NaN or an infinity")
+
+
+def _json(text, what, where):
+    """`text` parsed. NaN, an infinity and nesting past the depth bound are malformed."""
+    try:
+        return json.loads(tolerant_json.depth_checked(text), parse_constant=_no_constant)
+    except json.JSONDecodeError as exc:         # its message can quote a character: not printed
+        why = ("nested deeper than %d levels" % tolerant_json.MAX_JSON_DEPTH
+               if isinstance(exc, tolerant_json.TooDeep)
+               else "line %d, column %d" % (exc.lineno, exc.colno))
+        raise Refused("%s: %s is not valid JSON (%s)" % (where, what, why))
+    except ValueError:
+        raise Refused("%s: %s holds a number JSON does not allow (NaN, an infinity, or one "
+                      "too long to read)" % (where, what))
+
+
+def schema_validator():
+    """A validator for `report-schema.json`. A report that cannot be validated is not scored."""
+    try:
+        import jsonschema
+    except ImportError:
+        raise Refused("jsonschema is not installed, so no report can be validated")
+    path = os.path.join(validate_schema.REFERENCE_DIR, validate_schema.REPORT_SCHEMA)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            schema = json.load(handle)
+    except (OSError, ValueError) as exc:        # our own file: its error text is ours
+        raise Refused("%s cannot be read (%s)" % (validate_schema.REPORT_SCHEMA, exc))
+    return jsonschema.Draft7Validator(schema)
+
+
+def _validate(validator, report, where):
+    """Refuse a report that does not match the schema, naming places in the SCHEMA only:
+    each is built from the schema's own keywords and property names, never from the report."""
+    places = sorted({"/".join(str(step) for step in error.absolute_schema_path)
+                     for error in validator.iter_errors(report)})
+    if places:
+        more = len(places) - PLACES_SHOWN
+        raise Refused("%s: %s does not match %s at: %s%s" % (
+            where, REPORT_NAME, validate_schema.REPORT_SCHEMA, "; ".join(places[:PLACES_SHOWN]),
+            " (and %d more)" % more if more > 0 else ""))
+
+
+def _with_parts(report, folder, where):
+    """`report` with the findings of its continuation parts added, or None when it has none."""
+    parts = report["meta"].get("parts") or []
+    if not parts:
+        return None
+    findings = list(report["findings"])
+    for number, name in enumerate(parts, 1):
+        what = "continuation part %d of %d" % (number, len(parts))
+        if (not isinstance(name, str) or name in ("", ".", "..") or "\x00" in name
+                or name != os.path.basename(name)):
+            raise Refused("%s: %s is not named by a plain file name" % (where, what))
+        part = _json(_read(os.path.join(folder, name), MAX_REPORT_BYTES, what, where), what, where)
+        if not isinstance(part, dict) or not isinstance(part.get("findings"), list):
+            raise Refused("%s: %s has no findings list" % (where, what))
+        findings.extend(part["findings"])
+    return dict(report, findings=findings)
+
+
+def _need(mapping, key, field, where):
+    if key not in mapping or mapping[key] is None:
+        raise Refused("%s: %s has no %s" % (where, REPORT_NAME, field))
+    return mapping[key]
+
+
+# ---------------------------------------------------------------------------
+# One run.
+# ---------------------------------------------------------------------------
+def identity(finding, bucket, where="the report"):
+    """(the finding's identity, whether a code is part of it). See the module docstring."""
+    if evidence.is_tool_sourced(finding):
+        fingerprint = finding.get("fingerprint")
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise Refused("%s: %s has a HIGH or CRITICAL tool finding with no fingerprint"
+                          % (where, REPORT_NAME))
+        return ("tool", fingerprint), True
+    code = finding.get("code")
+    named = ("code", code) if code else ("category", finding["category"])
+    location = finding.get("location")
+    if location is None:
+        return ("agent", named, None, None), bool(code)
+    line = location.get("line_start")
+    return ("agent", named, evidence.norm_path(location["file"]),
+            None if line is None else (line - 1) // bucket), bool(code)
+
+
+def counted(finding, policy):
+    """Do the gate and the health score count this finding? `verdicts.counts_on_its_own`, read
+    off the report: `gate` is on a finding only when its path took it out (#3755)."""
+    if "gate" in finding:
+        return False
+    status = finding["evidence"]["status"]
+    return status != "rejected" and (policy == "include_unverified"
+                                     or status in evidence.GATE_ELIGIBLE_DEFAULT)
+
+
+def populations(findings, policy, bucket, where="the report"):
+    """Per population: the HIGH+CRITICAL identity set, the CRITICAL and HIGH counts, and
+    how many of the identities had no code."""
+    out: dict = {pop: {"set": set(), "CRITICAL": 0, "HIGH": 0, "uncoded": set()}
+                 for pop in POPULATIONS}
+    for finding in findings:
+        severity = finding["severity"]
+        if severity not in ESCALATION or finding["evidence"]["status"] == "rejected":
+            continue
+        key, coded = identity(finding, bucket, where)
+        for pop in POPULATIONS:
+            if pop == GATE_ELIGIBLE and not counted(finding, policy):
+                continue
+            out[pop]["set"].add(key)
+            out[pop][severity] += 1
+            if not coded:
+                out[pop]["uncoded"].add(key)
+    return {pop: {"set": frozenset(row["set"]), "CRITICAL": row["CRITICAL"], "HIGH": row["HIGH"],
+                  "uncoded": len(row["uncoded"])} for pop, row in out.items()}
+
+
+def read_run(folder, where, validator, bucket):
+    """What one run folder says, or None when it holds no report (a missing run)."""
+    text = _read(os.path.join(folder, REPORT_NAME), MAX_REPORT_BYTES, REPORT_NAME, where,
+                 missing_ok=True)
+    if text is None:
+        try:
+            names = os.listdir(folder)
+        except OSError as exc:
+            raise Refused("%s cannot be listed (%s)" % (where, exc.strerror or "unreadable"))
+        if any(name.endswith(".json") for name in names):
+            raise Refused("%s has no %s but holds other JSON files; save the run's final "
+                          "report under that name" % (where, REPORT_NAME))
+        return None
+    config = _read(os.path.join(folder, CONFIG_NAME), repo_config.MAX_CONFIG_BYTES,
+                   CONFIG_NAME, where)
+    report = _json(text, REPORT_NAME, where)
+    _validate(validator, report, where)
+    merged = _with_parts(report, folder, where)
+    if merged is not None:
+        _validate(validator, merged, where)
+        report = merged
+    meta, summary = report["meta"], report["summary"]
+    matrix = _need(meta, "matrix", "meta.matrix", where)
+    fingerprint = _need(matrix, "matrix_fingerprint", "meta.matrix.matrix_fingerprint", where)
+    recorded = _need(matrix, "config_sha256", "meta.matrix.config_sha256", where)
+    _need(meta, "target_commit", "meta.target_commit", where)
+    policy = _need(summary, "gate_policy", "summary.gate_policy", where)
+    health = _need(summary, "health", "summary.health", where)
+    if "score" not in health:
+        raise Refused("%s: %s has no summary.health.score" % (where, REPORT_NAME))
+    basis = _need(health, "basis", "summary.health.basis", where)
+    if basis["review_type"] != "full":
+        raise Refused("%s is not a full review; only full reviews are scored" % where)
+    gate = summary["gate"]
+    if gate not in GATES:                       # the schema's own enum; never printed otherwise
+        raise Refused("%s: %s has a gate verdict this tool does not know" % (where, REPORT_NAME))
+    if matrix_provenance.text_digest(config) != recorded:
+        raise Refused("%s: %s is not the config its report ran under (its hash is not the "
+                      "report's meta.matrix.config_sha256)" % (where, CONFIG_NAME))
+    fresh = matrix["origin"] == "working_tree"
+    dirty = meta.get("target_dirty")
+    if dirty and not fresh:
+        raise Refused("%s scanned a dirty tree and its matrix is not a working-tree file, so "
+                      "the code it reviewed may not be the commit's" % where)
+    return {"gate": gate, "health": health["score"], "matrix": fingerprint, "dirty": dirty,
+            "shared": [read(report) for _label, read in SHARED],
+            "populations": populations(report["findings"], policy, bucket, where)}
+
+
+# ---------------------------------------------------------------------------
+# One repo.
+# ---------------------------------------------------------------------------
+def jaccard(one, two):
+    """|one & two| / |one | two|; two empty sets are identical."""
+    union = one | two
+    return 1.0 if not union else len(one & two) / len(union)
+
+
+def _gap(one, two):
+    """|one - two|, or None when either is not there to compare."""
+    return None if one is None or two is None else abs(one - two)
+
+
+def _mean(values):
+    known = [value for value in values if value is not None]
+    return sum(known) / len(known) if known else None
+
+
+def _stats(values):
+    """{pairs, mean, min, max} over the pairs that had a value."""
+    known = [value for value in values if value is not None]
+    if not known:
+        return {"pairs": 0, "mean": None, "min": None, "max": None}
+    return {"pairs": len(known), "mean": round(_mean(known), 4),
+            "min": round(min(known), 4), "max": round(max(known), 4)}
+
+
+def _range(values):
+    known = [value for value in values if value is not None]
+    return round(max(known) - min(known), 4) if known else None
+
+
+def _measures(run_a, run_b):
+    """Every measure of one pair of runs, keyed as the headline is."""
+    row = {"gate": 1.0 if run_a["gate"] != run_b["gate"] else 0.0,
+           "health": _gap(run_a["health"], run_b["health"])}
+    for pop in POPULATIONS:
+        a, b = run_a["populations"][pop], run_b["populations"][pop]
+        row["%s.jaccard" % pop] = jaccard(a["set"], b["set"])
+        row["%s.critical" % pop] = _gap(a["CRITICAL"], b["CRITICAL"])
+        row["%s.high" % pop] = _gap(a["HIGH"], b["HIGH"])
+    return row
+
+
+MEASURES = (["%s.jaccard" % pop for pop in POPULATIONS] + ["gate", "health"]
+            + ["%s.%s" % (pop, level) for pop in POPULATIONS for level in ("critical", "high")])
+
+
+def _headline(groups, between):
+    """Per measure, the `between` group's mean minus the within mean; None when either
+    group has no pair with a value."""
+    out = {}
+    for measure in MEASURES:
+        inside = _mean([row[measure] for row in groups[WITHIN]])
+        across = _mean([row[measure] for row in groups[between]])
+        out[measure] = None if inside is None or across is None else round(across - inside, 4)
+    return out
+
+
+def score_repo(name, drafts):
+    """One repo's document. `drafts` is [(draft label, [(run label, run)])], every run read."""
+    runs = [(draft, label, run) for draft, found in drafts for label, run in found]
+    for position, (what, _read_it) in enumerate(SHARED):
+        if len({json.dumps(run["shared"][position]) for _d, _l, run in runs}) > 1:
+            raise Refused("repo %s: its runs differ in %s, so they are not one measurement"
+                          % (name, what))
+    scored, missing = [], []
+    for draft, found in drafts:
+        if len(found) < 2:
+            missing.append({"draft": draft, "runs_found": len(found)})
+            continue
+        if len({run["matrix"] for _label, run in found}) > 1:
+            raise Refused("repo %s, draft %s: its runs did not use one matrix, so the draft "
+                          "was not frozen" % (name, draft))
+        scored.append((draft, found))
+    groups: dict = {WITHIN: [], BETWEEN: [], BETWEEN_DISTINCT: []}
+    for _draft, found in scored:
+        groups[WITHIN] += [_measures(a, b) for (_x, a), (_y, b)
+                           in itertools.combinations(found, 2)]
+    for (_one, found_a), (_two, found_b) in itertools.combinations(scored, 2):
+        rows = [_measures(a, b) for (_x, a), (_y, b) in itertools.product(found_a, found_b)]
+        groups[BETWEEN] += rows
+        if found_a[0][1]["matrix"] != found_b[0][1]["matrix"]:
+            groups[BETWEEN_DISTINCT] += rows
+    by_matrix: dict = {}
+    for draft, found in scored:
+        by_matrix.setdefault(found[0][1]["matrix"], []).append(draft)
+    scored_runs = [run for _draft, found in scored for _label, run in found]
+    measures = {group: {measure: _stats([row[measure] for row in rows]) for measure in MEASURES}
+                for group, rows in groups.items()}
+    for group, rows in groups.items():
+        measures[group]["gate"]["changed"] = int(sum(row["gate"] for row in rows))
+    return {
+        "repo": name,
+        "drafts": [{"draft": draft, "runs": [{
+            "run": label, "gate": run["gate"], "health": run["health"],
+            **{pop: {"critical": run["populations"][pop]["CRITICAL"],
+                     "high": run["populations"][pop]["HIGH"],
+                     "set": len(run["populations"][pop]["set"]),
+                     "no_code": run["populations"][pop]["uncoded"]} for pop in POPULATIONS}}
+            for label, run in found]} for draft, found in scored],
+        "missing": missing,
+        "pairs": {group: len(rows) for group, rows in groups.items()},
+        "notes": {
+            "distinct_matrices": len(by_matrix),
+            "same_matrix_drafts": sorted(names for names in by_matrix.values() if len(names) > 1),
+            "dirty_tree_fresh_matrix_runs": sum(run["dirty"] is True for _d, _l, run in runs),
+            "dirty_not_recorded_runs": sum(run["dirty"] is None for _d, _l, run in runs),
+            "health_none_runs": sum(run["health"] is None for run in scored_runs),
+        },
+        "measures": measures,
+        "health_range": {"per_draft": {draft: _range([run["health"] for _label, run in found])
+                                       for draft, found in scored},
+                         "all_runs": _range([run["health"] for run in scored_runs])},
+        "headline": _headline(groups, BETWEEN),
+        "headline_distinct_matrices": _headline(groups, BETWEEN_DISTINCT),
+    }
+
+
+def measure(root, bucket=DEFAULT_LINE_BUCKET):
+    """The whole document for the folder `root`."""
+    if bucket < 1:
+        raise Refused("--line-bucket must be 1 or more, got %d" % bucket)
+    validator = schema_validator()
+    repos = []
+    for repo in _folders(root, "ROOT"):
+        drafts = []
+        for draft in _folders(os.path.join(root, repo), repo):
+            found = []
+            where = "%s/%s" % (repo, draft)
+            for label in _folders(os.path.join(root, repo, draft), where):
+                run = read_run(os.path.join(root, repo, draft, label), "%s/%s" % (where, label),
+                               validator, bucket)
+                if run is not None:
+                    found.append((label, run))
+            drafts.append((draft, found))
+        repos.append(score_repo(repo, drafts))
+    if not repos:
+        raise Refused("ROOT holds no repo folders")
+    if not any(repo["drafts"] for repo in repos):
+        raise Refused("no draft under ROOT has 2 runs, so there is nothing to score")
+    measurable = {key: {measure_: [repo[key][measure_] for repo in repos
+                                   if repo[key][measure_] is not None] for measure_ in MEASURES}
+                  for key in ("headline", "headline_distinct_matrices")}
+    return {
+        "tool": "matrix_effect", "issue": 3729, "line_bucket": bucket, "rules": rules(bucket),
+        "repos": repos,
+        "all_repos": {key: {measure_: {"repos": len(values),
+                                       "mean": round(_mean(values), 4) if values else None}
+                            for measure_, values in rows.items()}
+                      for key, rows in measurable.items()},
+    }
+
+
+# ---------------------------------------------------------------------------
+# The markdown: numbers, folder names, gate words and fixed text.
+# ---------------------------------------------------------------------------
+def _measure_words(measure_):
+    if measure_ == "gate":
+        return "Gate verdict changed (share of pairs)"
+    if measure_ == "health":
+        return "Health score difference"
+    pop, kind = measure_.split(".")
+    return {"jaccard": "HIGH+CRITICAL set Jaccard, %s",
+            "critical": "CRITICAL count difference, %s",
+            "high": "HIGH count difference, %s"}[kind] % POPULATION_WORDS[pop]
+
+
+def _num(value, digits=3):
+    if value is None:
+        return "n/a"
+    return str(value) if isinstance(value, int) else "%.*f" % (digits, value)
+
+
+def _signed(value):
+    return "n/a" if value is None else "%+.3f" % value
+
+
+def _cell(stats, measure_):
+    if not stats["pairs"]:
+        return "n/a"
+    if measure_ == "gate":
+        return "%d of %d (%s)" % (stats["changed"], stats["pairs"], _num(stats["mean"]))
+    return "%s (%s to %s) over %d" % (_num(stats["mean"]), _num(stats["min"]),
+                                      _num(stats["max"]), stats["pairs"])
+
+
+def _table(header, rows):
+    return (["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+            + ["| " + " | ".join(row) + " |" for row in rows])
+
+
+def _repo_lines(repo):
+    pairs, notes = repo["pairs"], repo["notes"]
+    lines = ["## Repo `%s`" % repo["repo"], ""]
+    for row in repo["missing"]:
+        lines.append("- MISSING: draft `%s` has %d run(s) and needs 2; it is not scored."
+                     % (row["draft"], row["runs_found"]))
+    if not repo["drafts"]:
+        return lines + ["- No draft was scored.", ""]
+    lines.append("- %d run(s) in %d scored draft(s), realising %d distinct matri%s. Pairs: %d "
+                 "within, %d between." % (
+                     sum(len(d["runs"]) for d in repo["drafts"]), len(repo["drafts"]),
+                     notes["distinct_matrices"], "x" if notes["distinct_matrices"] == 1 else "ces",
+                     pairs[WITHIN], pairs[BETWEEN]))
+    if not pairs[BETWEEN]:
+        lines.append("- BETWEEN NOT MEASURABLE: it needs 2 scored drafts.")
+    for names in notes["same_matrix_drafts"]:
+        lines.append("- SAME MATRIX: drafts %s realise one matrix. Their pairs are counted as "
+                     "between; the second headline leaves them out (%d of %d between pairs "
+                     "remain)." % (", ".join("`%s`" % n for n in names),
+                                   pairs[BETWEEN_DISTINCT], pairs[BETWEEN]))
+    if notes["dirty_tree_fresh_matrix_runs"]:
+        lines.append("- %d run(s) scanned a dirty tree whose matrix is a working-tree file; "
+                     "other uncommitted changes cannot be ruled out."
+                     % notes["dirty_tree_fresh_matrix_runs"])
+    if notes["dirty_not_recorded_runs"]:
+        lines.append("- %d run(s) did not record whether the tree was dirty."
+                     % notes["dirty_not_recorded_runs"])
+    if notes["health_none_runs"]:
+        lines.append("- %d run(s) have no health score; they are left out of its differences."
+                     % notes["health_none_runs"])
+    header = ["Draft", "Run", "Gate", "Health"]
+    for pop in POPULATIONS:
+        header += ["%s, %s" % (word, POPULATION_WORDS[pop])
+                   for word in ("CRITICAL", "HIGH", "Set", "No code")]
+    rows = []
+    for draft in repo["drafts"]:
+        for run in draft["runs"]:
+            row = ["`%s`" % draft["draft"], "`%s`" % run["run"], run["gate"],
+                   _num(run["health"], 1)]
+            for pop in POPULATIONS:
+                row += [str(run[pop][key]) for key in ("critical", "high", "set", "no_code")]
+            rows.append(row)
+    lines += [""] + _table(header, rows) + [""]
+    measures = repo["measures"]
+    lines += _table(
+        ["Measure", "Within: mean (lowest to highest) over pairs",
+         "Between: mean (lowest to highest) over pairs", "Headline",
+         "Headline, same-matrix pairs left out"],
+        [[_measure_words(m), _cell(measures[WITHIN][m], m), _cell(measures[BETWEEN][m], m),
+          _signed(repo["headline"][m]), _signed(repo["headline_distinct_matrices"][m])]
+         for m in MEASURES])
+    ranges = repo["health_range"]
+    lines += ["", "Health range: %s; over all runs %s." % (
+        ", ".join("draft `%s` %s" % (draft, _num(value, 1))
+                  for draft, value in ranges["per_draft"].items()),
+        _num(ranges["all_runs"], 1)), ""]
+    return lines
+
+
+def markdown(doc):
+    """The whole markdown report."""
+    lines = ["# matrix_effect: what a different setup draft does to a review (#%d)" % doc["issue"],
+             "", "Aggregates only. Rules:", ""]
+    lines += ["- " + rule for rule in doc["rules"]] + [""]
+    for repo in doc["repos"]:
+        lines += _repo_lines(repo)
+    lines += ["## All repos: the headline per repo", ""]
+    for key, title in (("headline", "Between mean minus within mean."),
+                       ("headline_distinct_matrices",
+                        "The same, with pairs of drafts that realise one matrix left out.")):
+        if key != "headline" and not any(r["notes"]["same_matrix_drafts"] for r in doc["repos"]):
+            lines += ["No repo has two drafts that realise one matrix, so leaving such pairs "
+                      "out changes nothing.", ""]
+            continue
+        rows = [["`%s`" % repo["repo"]] + [_signed(repo[key][m]) for m in MEASURES]
+                for repo in doc["repos"]]
+        rows.append(["mean (repos)"] + ["%s (%d)" % (_signed(doc["all_repos"][key][m]["mean"]),
+                                                     doc["all_repos"][key][m]["repos"])
+                                        for m in MEASURES])
+        lines += [title, ""] + _table(["Repo"] + [_measure_words(m) for m in MEASURES], rows) + [""]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("root", help="the folder laid out <repo>/<draft>/<run>/, each run folder "
+                                 "holding %s and %s" % (REPORT_NAME, CONFIG_NAME))
+    ap.add_argument("--out", help="write the JSON here")
+    ap.add_argument("--line-bucket", type=int, default=DEFAULT_LINE_BUCKET,
+                    help="lines per bucket in an agent finding's identity (default %(default)s)")
+    ap.add_argument("--debug", action="store_true",
+                    help="on an unexpected error, show the traceback (it may quote a report: "
+                         "for local reading, not for sharing)")
+    args = ap.parse_args(argv)
+    try:
+        doc = measure(args.root, args.line_bucket)
+        text = markdown(doc)
+    except Refused as exc:
+        print("matrix_effect: refused: %s" % exc, file=sys.stderr)
+        return REFUSED
+    except Exception as exc:                    # noqa: BLE001 -- its text may quote a report
+        if args.debug:
+            raise
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        print("matrix_effect: internal error (%s at %s:%d); nothing was scored. --debug shows "
+              "the traceback, which may quote a report" % (
+                  type(exc).__name__, os.path.basename(frame.filename), frame.lineno or 0),
+              file=sys.stderr)
+        return INTERNAL_ERROR
+    if args.out:
+        try:
+            with open(args.out, "w", encoding="utf-8") as handle:
+                json.dump(doc, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+        except OSError as exc:
+            print("matrix_effect: refused: cannot write --out (%s)" % (exc.strerror or "unwritable"),
+                  file=sys.stderr)
+            return REFUSED
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`devtools/matrix_effect.py` scores what a different setup draft does to a review (#3729).**
+  It reads a folder of finished reports laid out `<repo>/<draft>/<run>/` and compares pairs of
+  runs of one draft (the review's own noise) with pairs of runs of different drafts. Per repo it
+  gives the Jaccard similarity of the HIGH+CRITICAL sets, gate changes, and the differences in
+  health score, CRITICAL count and HIGH count, with the between mean minus the within mean as the
+  headline. Its output is aggregates only: no finding title, path, code, target name or commit.
+  A report that does not match the schema, or a `panopticon.yml` that is not the one its report
+  ran under, is refused. Dev tooling only; no scan behaviour changes.
 - **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
   - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
     match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->

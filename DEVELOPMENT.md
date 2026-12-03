@@ -484,6 +484,35 @@ correlation between that and the findings' similarity. It reads finished reports
 with no finding title, path, target name or commit, so the summary can be shared when the runs
 cannot. It sets no thresholds.
 
+### Scoring the draft-effect measurement
+`python3 -I devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]` scores the
+#3729 measurement: a few repos, a few frozen setup drafts of each, and two or more full reviews
+under each draft. `ROOT` is laid out `<repo>/<draft>/<run>/`, and each run folder holds the run's
+`report.json` (with any continuation parts beside it) and the `panopticon.yml` it used. Folder
+names are plain labels and are the only names printed.
+
+- **What it compares.** A within pair is two runs of one draft, which is the review's own noise.
+  A between pair is two runs of different drafts. For each it gives the Jaccard similarity of the
+  HIGH+CRITICAL sets, how often the gate verdict differs, and the difference in health score,
+  CRITICAL count and HIGH count. The headline is the between mean minus the within mean.
+- **Two populations.** All active is every HIGH or CRITICAL finding in the report. Gate-eligible
+  is the ones the gate and the health score count.
+- **Finding identity.** A tool finding is its `fingerprint`. An agent finding is its code, file
+  and line bucket (`(line_start - 1) // 20` by default). The output prints the rule.
+- **Missing, not scored.** A draft with fewer than 2 runs is listed as missing.
+- **Refused, exit 2.** A report that is not JSON, does not match `report-schema.json` or lacks a
+  field the scoring reads; runs of one repo that differ in version, commit, security mode, gate
+  policy, `--fail-on` or profile; a draft whose runs used two matrices; and a `panopticon.yml`
+  whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the run folder and
+  the place in the schema, never the report's value.
+- **Same matrix.** Two drafts that realise one matrix are counted as between and named. A second
+  headline leaves those pairs out.
+
+**Its output is aggregates only**: folder names, numbers, the four gate words and fixed text, on
+stdout, in `--out` and on stderr. It imports nothing from `ROOT` and runs nothing; `-I` also keeps
+the current directory and `PYTHONPATH` out of the import path. It imports no sibling dev tool, so
+it starts under `-I`, which the tools that do import one do not (#3826). It sets no thresholds.
+
 ### The Dockerfile PR build's disk
 `docker-build-pr.yml` builds the tools image with `load: true`, so at the import the runner holds the
 gha cache blobs, BuildKit's unpacked copy and the daemon's unpacked copy at once. Measured on the

@@ -1,0 +1,830 @@
+"""#3729 step 1: `devtools/matrix_effect.py`, the scoring for the draft-effect measurement.
+
+Every report here is synthetic and built in the test: no setup or review runs, and no real
+run data is read. Each report a test lays down is checked against the published schema
+first, so a refusal a test expects is the tool's and not a slip in the builder.
+"""
+import json
+import os
+import subprocess
+import sys
+
+import jsonschema
+import pytest
+
+import matrix_effect as me
+import scripts.matrix_provenance as matrix_provenance
+import scripts.synth.validate_schema as validate_schema
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CANARY = "CANARY-7f3a"
+SHA, OTHER_SHA = "0123456789abcdef0123456789abcdef01234567", "f" * 40
+FA, FB, FC = ("sha256:" + letter * 64 for letter in "abc")
+DROP = object()         # a value that means: leave the key out
+W, B, D = me.WITHIN, me.BETWEEN, me.BETWEEN_DISTINCT
+
+with open(os.path.join(validate_schema.REFERENCE_DIR, validate_schema.REPORT_SCHEMA),
+          encoding="utf-8") as _fh:
+    SCHEMA = jsonschema.Draft7Validator(json.load(_fh))
+
+
+# ---------------------------------------------------------------------------
+# Builders. Every field the schema leaves free holds `text`, the canary.
+# ---------------------------------------------------------------------------
+def config(name="one", text=CANARY):
+    """A config a run would accept. Another `name` is another draft."""
+    return "# %s\nversion: 1\ngroups:\n  %s:\n    match: ['%s/src/**']\n" % (text, name, text)
+
+
+def agent(code="A", line=5, file="src/a.py", severity="HIGH", status="advisor_confirmed",
+          text=CANARY, **over):
+    finding = {
+        "id": "SEC-001", "severity": severity, "confidence": "LIKELY", "panel": "security",
+        "title": "%s title" % text, "short_title": text, "lens": text,
+        "category": "%s category" % text,
+        "code": DROP if code is DROP else "%s-%s" % (text, code),
+        "source": "%s agent" % text, "description": text, "impact": text, "remediation": text,
+        "exploit_scenario": text, "references": [text],
+        "location": {"file": "%s/%s" % (text, file), "line_start": line, "function": text},
+        "evidence": {"status": status, "reasoning": text}}
+    finding.update(over)
+    return {key: value for key, value in finding.items() if value is not DROP}
+
+
+def tool(fingerprint="fp", line=5, severity="HIGH", status="tool_confirmed", text=CANARY, **over):
+    return agent(line=line, severity=severity, status=status, text=text,
+                 source="tool:%s" % text, fingerprint="%s-%s" % (text, fingerprint), **over)
+
+
+def run(findings=(), cfg=None, matrix=FA, gate="PASS", score=90.0, text=CANARY, **meta):
+    """(report, config text) for one run folder. `meta` adds to or replaces its meta."""
+    cfg = config(text=text) if cfg is None else cfg
+    version = "5.5.0 %s" % text
+    doc = {
+        "schema_version": 2,
+        "meta": {"target": text, "review_type": "repo", "timestamp": text, "version": version,
+                 "security_mode": "standard", "coverage": {}, "target_commit": SHA,
+                 "target_dirty": True,
+                 "matrix": {"origin": "working_tree", "matrix_fingerprint": matrix,
+                            "config_sha256": matrix_provenance.text_digest(cfg),
+                            "setup_draft": None}},
+        "summary": {"overall_grade": None, "risk_level": None, "top_issues": [text],
+                    "gate": gate, "gate_policy": "confirmed_only", "coverage_note": text,
+                    "gate_severities": {"fail_on": "HIGH"},
+                    "health": {"score": score, "note": text, "basis": {
+                        "review_type": "full", "groups": 1, "cells_planned": 6,
+                        "cells_answered": 6, "max_per_group": 48, "max_groups": None,
+                        "layout_fingerprint": matrix, "profile": "default",
+                        "version": version, "ocrdb_version": text}}},
+        "groups": [{"name": text, "files": ["%s/src/a.py" % text], "panel_grades": {},
+                    "key_findings": [text]}],
+        "findings": list(findings),
+        "cross_panel": {"integration_findings": []},
+    }
+    doc["meta"].update(meta)
+    doc["meta"] = {key: value for key, value in doc["meta"].items() if value is not DROP}
+    return doc, cfg
+
+
+def lay(root, tree):
+    """Write `{repo: {draft: {run: (report, config text)}}}` under `root`. A report that is a
+    dict must match the schema; a str is written as it is."""
+    for repo, drafts in tree.items():
+        for draft, runs in drafts.items():
+            for label, (doc, cfg) in runs.items():
+                folder = root / repo / draft / label
+                folder.mkdir(parents=True)
+                if isinstance(doc, dict):
+                    assert not list(SCHEMA.iter_errors(doc)), "the builder made a bad report"
+                    doc = json.dumps(doc)
+                if doc is not None:
+                    (folder / me.REPORT_NAME).write_text(doc, encoding="utf-8")
+                if cfg is not None:
+                    (folder / me.CONFIG_NAME).write_text(cfg, encoding="utf-8")
+    return str(root)
+
+
+def rewrite(root, where, change):
+    """Apply `change` to the report at `where` (`repo/draft/run`), with no schema check."""
+    path = root / where / me.REPORT_NAME
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    change(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+ONE, TWO, THREE = (config(name) for name in ("one", "two", "three"))
+A = dict(code="A", severity="CRITICAL")
+BB = dict(code="B", file="src/b.py")
+C = dict(code="C", file="src/c.py")
+
+
+def worked(text=CANARY):
+    """One repo, three drafts of two runs, with sets small enough to score by hand:
+
+        d1: {A, B} and {A, B}        gates PASS, PASS    health 90, 88
+        d2: {A, C} and {A}           gates FAIL, PASS    health 70, 80
+        d3: {} and {}                gates PASS, PASS    health 95, 95
+
+    A is CRITICAL; B and C are HIGH. Every finding is confirmed, so the two populations
+    are the same here."""
+    one, two, three = (config(name, text) for name in ("one", "two", "three"))
+
+    def found(*specs):
+        return [agent(text=text, **spec) for spec in specs]
+    return {"repo1": {
+        "d1": {"r1": run(found(A, BB), one, FA, score=90.0, text=text),
+               "r2": run(found(A, BB), one, FA, score=88.0, text=text)},
+        "d2": {"r1": run(found(A, C), two, FB, gate="FAIL", score=70.0, text=text),
+               "r2": run(found(A), two, FB, score=80.0, text=text)},
+        "d3": {"r1": run([], three, FC, score=95.0, text=text),
+               "r2": run([], three, FC, score=95.0, text=text)}}}
+
+
+def refusal(capsys, root, *flags):
+    """The stderr of a run that must be refused, having printed nothing else."""
+    assert me.main([str(root), *flags]) == me.REFUSED
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("matrix_effect: refused: ")
+    assert CANARY not in err
+    return err
+
+
+# ---------------------------------------------------------------------------
+# The maths, on the hand-worked repo.
+# ---------------------------------------------------------------------------
+def test_the_jaccard_of_the_high_and_critical_sets_within_and_between(tmp_path):
+    repo = me.measure(lay(tmp_path, worked()))["repos"][0]
+    assert repo["pairs"] == {W: 3, B: 12, D: 12}
+    for pop in me.POPULATIONS:
+        key = "%s.jaccard" % pop
+        # within: 1, 1/2 and (two empty sets) 1
+        assert repo["measures"][W][key] == {"pairs": 3, "mean": 0.8333, "min": 0.5, "max": 1.0}
+        # between: d1 x d2 is 1/3, 1/2, 1/3, 1/2; every pair with d3 is 0
+        assert repo["measures"][B][key] == {"pairs": 12, "mean": 0.1389, "min": 0.0, "max": 0.5}
+        assert repo["headline"][key] == round(5 / 36 - 5 / 6, 4) == -0.6944
+
+
+def test_two_runs_that_found_nothing_are_identical():
+    assert me.jaccard(frozenset(), frozenset()) == 1.0
+    assert me.jaccard(frozenset("ab"), frozenset()) == 0.0
+    assert me.jaccard(frozenset("ab"), frozenset("bc")) == 1 / 3
+
+
+def test_the_gate_changes_within_and_between(tmp_path):
+    repo = me.measure(lay(tmp_path, worked()))["repos"][0]
+    assert [run_["gate"] for draft in repo["drafts"] for run_ in draft["runs"]] == [
+        "PASS", "PASS", "FAIL", "PASS", "PASS", "PASS"]
+    within, between = repo["measures"][W]["gate"], repo["measures"][B]["gate"]
+    assert (within["changed"], within["pairs"], within["mean"]) == (1, 3, 0.3333)
+    assert (between["changed"], between["pairs"], between["mean"]) == (4, 12, 0.3333)
+    assert repo["headline"]["gate"] == 0.0
+
+
+def test_the_health_differences_and_ranges_within_and_between(tmp_path):
+    repo = me.measure(lay(tmp_path, worked()))["repos"][0]
+    assert repo["measures"][W]["health"] == {"pairs": 3, "mean": 4.0, "min": 0.0, "max": 10.0}
+    # d1 x d2: 20, 10, 18, 8; d1 x d3: 5, 5, 7, 7; d2 x d3: 25, 25, 15, 15
+    assert repo["measures"][B]["health"] == {"pairs": 12, "mean": 13.3333, "min": 5.0,
+                                             "max": 25.0}
+    assert repo["headline"]["health"] == 9.3333
+    assert repo["health_range"] == {"per_draft": {"d1": 2.0, "d2": 10.0, "d3": 0.0},
+                                    "all_runs": 25.0}
+
+
+def test_the_critical_and_high_counts_per_run_and_their_differences(tmp_path):
+    repo = me.measure(lay(tmp_path, worked()))["repos"][0]
+    rows = [run_ for draft in repo["drafts"] for run_ in draft["runs"]]
+    for pop in me.POPULATIONS:
+        assert [(r[pop]["critical"], r[pop]["high"], r[pop]["set"]) for r in rows] == [
+            (1, 1, 2), (1, 1, 2), (1, 1, 2), (1, 0, 1), (0, 0, 0), (0, 0, 0)]
+        assert repo["measures"][W]["%s.critical" % pop]["mean"] == 0.0
+        assert repo["measures"][W]["%s.high" % pop]["mean"] == 0.3333      # 0, 1, 0
+        assert repo["measures"][B]["%s.critical" % pop]["mean"] == 0.6667  # 8 of 12 pairs
+        assert repo["measures"][B]["%s.high" % pop]["mean"] == 0.6667
+        assert repo["headline"]["%s.critical" % pop] == 0.6667
+        assert repo["headline"]["%s.high" % pop] == 0.3333
+
+
+def test_a_run_without_a_health_score_is_left_out_of_its_differences(tmp_path, capsys):
+    tree = worked()
+    tree["repo1"]["d1"]["r1"] = run([agent(**A), agent(**BB)], ONE, FA, score=None)
+    root = lay(tmp_path, tree)
+    assert me.main([root]) == 0
+    out = capsys.readouterr().out
+    assert "| `d1` | `r1` | PASS | n/a |" in out
+    assert "- 1 run(s) have no health score; they are left out of its differences." in out
+    repo = me.measure(root)["repos"][0]
+    assert repo["drafts"][0]["runs"][0]["health"] is None
+    assert repo["notes"]["health_none_runs"] == 1
+    assert repo["measures"][W]["health"] == {"pairs": 2, "mean": 5.0, "min": 0.0, "max": 10.0}
+    assert repo["measures"][B]["health"]["pairs"] == 8
+    assert repo["health_range"]["per_draft"]["d1"] == 0.0
+
+
+def test_the_gate_eligible_population_is_the_one_the_gate_counts(tmp_path):
+    """Unconfirmed, rejected-by-path and include-unverified: `verdicts.counts_on_its_own`."""
+    findings = [agent("A"), agent("B", status="unverified"), agent("C", status="needs_more_info"),
+                tool("t1", status="tool_reported"), tool("t2"),
+                tool("t3", gate={"eligible": False, "rule": "test-path"}),
+                agent("D", status="backup_scope_limited"), agent("E", severity="MEDIUM")]
+    counted = me.populations(findings, "confirmed_only", 20)
+    assert (counted[me.ALL_ACTIVE]["HIGH"], len(counted[me.ALL_ACTIVE]["set"])) == (7, 7)
+    assert (counted[me.GATE_ELIGIBLE]["HIGH"], len(counted[me.GATE_ELIGIBLE]["set"])) == (3, 3)
+    # --gate-unverified counts every active finding its path did not take out.
+    loose = me.populations(findings, "include_unverified", 20)
+    assert len(loose[me.GATE_ELIGIBLE]["set"]) == 6
+
+
+def test_the_two_populations_are_scored_apart(tmp_path):
+    tree = {"repo1": {
+        "d1": {"r1": run([agent("A"), agent("B", status="unverified")], ONE, FA),
+               "r2": run([agent("A")], ONE, FA)},
+        "d2": {"r1": run([agent("A")], TWO, FB), "r2": run([agent("A")], TWO, FB)}}}
+    repo = me.measure(lay(tmp_path, tree))["repos"][0]
+    assert repo["measures"][W]["all_active.jaccard"]["mean"] == 0.75        # 1/2 and 1
+    assert repo["measures"][W]["gate_eligible.jaccard"]["mean"] == 1.0
+    assert repo["drafts"][0]["runs"][0]["all_active"]["high"] == 2
+    assert repo["drafts"][0]["runs"][0]["gate_eligible"]["high"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Identity.
+# ---------------------------------------------------------------------------
+def same(one, two, bucket=20):
+    return me.identity(one, bucket)[0] == me.identity(two, bucket)[0]
+
+
+def test_a_line_moved_inside_its_bucket_is_the_same_finding():
+    assert same(agent(line=1), agent(line=20))
+    assert same(agent(line=21), agent(line=40))
+    assert not same(agent(line=20), agent(line=21))         # the bucket's edge
+    assert same(agent(line=20), agent(line=21), bucket=50)
+    assert not same(agent(line=1), agent(line=2), bucket=1)
+
+
+def test_another_code_or_another_file_is_another_finding():
+    assert not same(agent("A"), agent("B"))
+    assert not same(agent(file="src/a.py"), agent(file="src/b.py"))
+    assert same(agent(file="src/a.py"), agent(location={"file": "./%s/src/a.py" % CANARY,
+                                                        "line_start": 5}))
+    # Title, category and panel are not part of an agent finding's identity.
+    assert same(agent(), agent(title="reworded", category="other", panel="code"))
+
+
+def test_a_tool_finding_is_its_fingerprint_whatever_its_line():
+    assert same(tool("fp", line=5), tool("fp", line=900, code="X"))
+    assert not same(tool("fp"), tool("other"))
+    assert not same(tool("fp"), agent())
+
+
+def test_no_line_no_location_and_no_code():
+    no_line = agent(location={"file": "src/a.py"})
+    assert same(no_line, agent(location={"file": "src/a.py"}))
+    assert not same(no_line, agent(location={"file": "src/a.py", "line_start": 1}))
+    assert same(agent(location=DROP), agent(location=DROP))
+    assert not same(agent(location=DROP), no_line)
+    # With no code the category stands in, and the identity is counted as uncoded.
+    uncoded = agent(code=DROP)
+    assert me.identity(uncoded, 20)[1] is False and me.identity(agent(), 20)[1] is True
+    assert same(uncoded, agent(code=DROP)) and not same(uncoded, agent(code=DROP, category="x"))
+    assert not same(uncoded, agent())
+    row = me.populations([uncoded, agent(code=DROP, line=6), agent()], "confirmed_only", 20)
+    assert row[me.ALL_ACTIVE]["uncoded"] == 1 and len(row[me.ALL_ACTIVE]["set"]) == 2
+
+
+def test_a_runs_set_holds_each_identity_once_and_only_high_and_critical(tmp_path):
+    findings = [agent(line=3), agent(line=17), agent(severity="MEDIUM", code="M"),
+                agent(severity="CRITICAL", code="K")]
+    row = me.populations(findings, "confirmed_only", 20)[me.ALL_ACTIVE]
+    assert (row["HIGH"], row["CRITICAL"], len(row["set"])) == (2, 1, 2)
+
+
+def test_the_bucket_is_an_option_and_is_printed(tmp_path, capsys):
+    tree = {"repo1": {"d1": {"r1": run([agent(line=5)], ONE), "r2": run([agent(line=15)], ONE)}}}
+    root = lay(tmp_path, tree)
+    assert me.measure(root)["repos"][0]["measures"][W]["all_active.jaccard"]["mean"] == 1.0
+    assert me.measure(root, 10)["repos"][0]["measures"][W]["all_active.jaccard"]["mean"] == 0.0
+    assert me.main([root, "--line-bucket", "10"]) == 0
+    assert "(line_start - 1) // 10, so lines 1-10 share a bucket and 11-20" in capsys.readouterr().out
+    assert "must be 1 or more" in refusal(capsys, root, "--line-bucket", "0")
+
+
+# ---------------------------------------------------------------------------
+# Drafts that realise one matrix.
+# ---------------------------------------------------------------------------
+def test_drafts_that_realise_one_matrix_are_between_named_and_left_out_of_the_second_headline(
+        tmp_path, capsys):
+    tree = worked()
+    for label in ("r1", "r2"):          # d2 now realises d1's matrix, under its own config
+        tree["repo1"]["d2"][label][0]["meta"]["matrix"]["matrix_fingerprint"] = FA
+    root = lay(tmp_path, tree)
+    repo = me.measure(root)["repos"][0]
+    assert repo["notes"]["distinct_matrices"] == 2
+    assert repo["notes"]["same_matrix_drafts"] == [["d1", "d2"]]
+    assert repo["pairs"] == {W: 3, B: 12, D: 8}
+    assert repo["headline"]["all_active.jaccard"] == -0.6944           # as the folders say
+    # Without d1 x d2 every between pair is with d3: Jaccard 0.
+    assert repo["measures"][D]["all_active.jaccard"] == {"pairs": 8, "mean": 0.0, "min": 0.0,
+                                                         "max": 0.0}
+    assert repo["headline_distinct_matrices"]["all_active.jaccard"] == -0.8333
+    assert me.main([root]) == 0
+    out = capsys.readouterr().out
+    assert "SAME MATRIX: drafts `d1`, `d2` realise one matrix" in out
+    assert "(8 of 12 between pairs remain)" in out
+    assert "The same, with pairs of drafts that realise one matrix left out." in out
+
+
+def test_with_every_matrix_distinct_the_two_headlines_agree(tmp_path, capsys):
+    root = lay(tmp_path, worked())
+    doc = me.measure(root)
+    assert doc["repos"][0]["headline"] == doc["repos"][0]["headline_distinct_matrices"]
+    assert doc["repos"][0]["notes"]["same_matrix_drafts"] == []
+    assert me.main([root]) == 0
+    assert "No repo has two drafts that realise one matrix" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Missing, not scored.
+# ---------------------------------------------------------------------------
+def test_a_run_folder_with_no_report_is_a_missing_run(tmp_path, capsys):
+    tree = worked()
+    tree["repo1"]["d3"]["r2"] = (None, THREE)           # the run left its config and no report
+    root = lay(tmp_path, tree)
+    repo = me.measure(root)["repos"][0]
+    assert repo["missing"] == [{"draft": "d3", "runs_found": 1}]
+    assert [draft["draft"] for draft in repo["drafts"]] == ["d1", "d2"]
+    assert repo["pairs"] == {W: 2, B: 4, D: 4}
+    assert me.main([root]) == 0
+    assert "MISSING: draft `d3` has 1 run(s) and needs 2; it is not scored." in (
+        capsys.readouterr().out)
+
+
+def test_a_repo_with_one_scored_draft_has_no_between_numbers(tmp_path, capsys):
+    tree = worked()
+    del tree["repo1"]["d2"]["r2"], tree["repo1"]["d3"]
+    root = lay(tmp_path, tree)
+    repo = me.measure(root)["repos"][0]
+    assert repo["pairs"] == {W: 1, B: 0, D: 0}
+    assert repo["measures"][B]["all_active.jaccard"] == {"pairs": 0, "mean": None, "min": None,
+                                                         "max": None}
+    assert repo["measures"][W]["all_active.jaccard"]["mean"] == 1.0
+    assert set(repo["headline"].values()) == {None}
+    assert me.main([root]) == 0
+    out = capsys.readouterr().out
+    assert "BETWEEN NOT MEASURABLE: it needs 2 scored drafts." in out
+    assert "MISSING: draft `d2` has 1 run(s)" in out
+
+
+def test_a_repo_with_nothing_scored_is_listed_and_the_others_still_score(tmp_path, capsys):
+    tree = worked()
+    tree["repo2"] = {"d1": {"r1": run([], ONE)}}
+    root = lay(tmp_path, tree)
+    doc = me.measure(root)
+    assert [repo["repo"] for repo in doc["repos"]] == ["repo1", "repo2"]
+    assert doc["repos"][1]["drafts"] == [] and doc["repos"][1]["missing"][0]["runs_found"] == 1
+    assert doc["all_repos"]["headline"]["health"] == {"repos": 1, "mean": 9.3333}
+    assert me.main([root]) == 0
+    assert "No draft was scored." in capsys.readouterr().out
+
+
+def test_nothing_to_score_is_refused(tmp_path, capsys):
+    assert "ROOT holds no repo folders" in refusal(capsys, tmp_path)
+    lay(tmp_path, {"repo1": {"d1": {"r1": run([], ONE)}}})
+    assert "no draft under ROOT has 2 runs" in refusal(capsys, tmp_path)
+
+
+def test_all_repos_is_the_mean_of_the_repos_headlines(tmp_path):
+    tree = worked()
+    tree["repo2"] = {"d1": {"r1": run([], ONE, score=50.0), "r2": run([], ONE, score=50.0)},
+                     "d2": {"r1": run([], TWO, FB, score=60.0), "r2": run([], TWO, FB, score=60.0)}}
+    doc = me.measure(lay(tmp_path, tree))
+    assert doc["repos"][1]["headline"]["health"] == 10.0
+    assert doc["all_repos"]["headline"]["health"] == {"repos": 2, "mean": 9.6667}
+    assert doc["all_repos"]["headline"]["all_active.jaccard"] == {"repos": 2, "mean": -0.3472}
+
+
+# ---------------------------------------------------------------------------
+# Malformed reports: refused loudly, and never quoted.
+# ---------------------------------------------------------------------------
+def test_a_report_that_is_not_json_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    (tmp_path / "repo1/d2/r1" / me.REPORT_NAME).write_text('{"meta": "%s' % CANARY)
+    err = refusal(capsys, tmp_path)
+    assert "repo1/d2/r1: report.json is not valid JSON" in err
+
+
+def test_a_report_that_fails_the_schema_is_refused_by_place_never_by_value(tmp_path, capsys):
+    lay(tmp_path, worked())
+
+    def spoil(doc):
+        doc["findings"][0]["severity"] = "%s severity" % CANARY
+        del doc["summary"]["gate"]
+    rewrite(tmp_path, "repo1/d1/r2", spoil)
+    err = refusal(capsys, tmp_path)
+    assert "repo1/d1/r2: report.json does not match report-schema.json at: " in err
+    assert "properties/findings/items/properties/severity/enum" in err
+    assert "properties/summary/required" in err
+
+
+def test_a_long_list_of_schema_failures_is_counted_not_printed(tmp_path, capsys):
+    lay(tmp_path, worked())
+
+    def spoil(doc):
+        for key in ("severity", "confidence", "panel", "title", "category", "id", "evidence"):
+            doc["findings"][0][key] = 7
+    rewrite(tmp_path, "repo1/d1/r1", spoil)
+    err = refusal(capsys, tmp_path)
+    assert err.count("properties/findings/items/properties/") == me.PLACES_SHOWN
+    assert "(and " in err and " more)" in err
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda d: d["meta"].pop("matrix"), "has no meta.matrix"),
+    (lambda d: d["meta"]["matrix"].update(matrix_fingerprint=None),
+     "has no meta.matrix.matrix_fingerprint"),
+    (lambda d: d["meta"]["matrix"].update(config_sha256=None), "has no meta.matrix.config_sha256"),
+    (lambda d: d["meta"].pop("target_commit"), "has no meta.target_commit"),
+    (lambda d: d["summary"].pop("gate_policy"), "has no summary.gate_policy"),
+    (lambda d: d["summary"]["health"].pop("score"), "has no summary.health.score"),
+    # A legacy envelope: the schema asks for no health at all before version 2.
+    (lambda d: (d.pop("schema_version"), d["summary"].pop("health")), "has no summary.health"),
+    (lambda d: (d.pop("schema_version"), d["summary"]["health"].pop("basis")),
+     "has no summary.health.basis"),
+    (lambda d: d["findings"][0].update(source="tool:%s" % CANARY),
+     "has a HIGH or CRITICAL tool finding with no fingerprint"),
+])
+def test_a_report_lacking_a_field_the_scoring_reads_is_refused(tmp_path, capsys, change, said):
+    lay(tmp_path, worked())
+    rewrite(tmp_path, "repo1/d1/r1", change)
+    assert "repo1/d1/r1: report.json %s" % said in refusal(capsys, tmp_path)
+
+
+def test_a_tool_finding_below_high_needs_no_fingerprint(tmp_path):
+    tree = worked()
+    tree["repo1"]["d1"]["r1"][0]["findings"].append(tool(severity="LOW", fingerprint=DROP))
+    assert me.measure(lay(tmp_path, tree))["repos"][0]["pairs"][W] == 3
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1" + "0" * 5000])
+def test_a_number_json_does_not_allow_is_refused(tmp_path, capsys, number):
+    lay(tmp_path, worked())
+    path = tmp_path / "repo1/d3/r1" / me.REPORT_NAME
+    text = path.read_text()
+    assert '"score": 95.0' in text
+    path.write_text(text.replace('"score": 95.0', '"score": %s' % number))
+    err = refusal(capsys, tmp_path)
+    assert "repo1/d3/r1: report.json" in err
+    assert "a number JSON does not allow" in err or "does not match" in err
+
+
+def test_a_report_nested_past_the_stack_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    (tmp_path / "repo1/d1/r1" / me.REPORT_NAME).write_text(
+        '{"meta": ' + "[" * 100000 + "]" * 100000 + "}")
+    assert "repo1/d1/r1: report.json is not valid JSON" in refusal(capsys, tmp_path)
+
+
+def test_a_report_that_is_not_utf8_or_not_a_regular_file_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    path = tmp_path / "repo1/d1/r1" / me.REPORT_NAME
+    good = path.read_bytes()
+    path.write_bytes(b"\xff\xfe" + good)
+    assert "repo1/d1/r1: report.json is not UTF-8" in refusal(capsys, tmp_path)
+    path.unlink()
+    elsewhere = tmp_path.parent / ("%s-elsewhere.json" % tmp_path.name)
+    elsewhere.write_bytes(good)
+    path.symlink_to(elsewhere)
+    assert "it must be a regular file, not a symlink" in refusal(capsys, tmp_path)
+    path.unlink()
+    path.mkdir()
+    assert "repo1/d1/r1: report.json is not a regular file" in refusal(capsys, tmp_path)
+
+
+def test_a_file_over_its_size_bound_is_refused(tmp_path, capsys, monkeypatch):
+    lay(tmp_path, worked())
+    monkeypatch.setattr(me, "MAX_REPORT_BYTES", 64)
+    assert "report.json is over 64 bytes" in refusal(capsys, tmp_path)
+
+
+def test_without_jsonschema_nothing_is_scored(tmp_path, capsys, monkeypatch):
+    lay(tmp_path, worked())
+    monkeypatch.setitem(sys.modules, "jsonschema", None)        # makes the import fail
+    assert "jsonschema is not installed, so no report can be validated" in (
+        refusal(capsys, tmp_path))
+
+
+def test_a_gate_word_this_tool_does_not_know_is_refused_never_printed(
+        tmp_path, capsys, monkeypatch):
+    """The schema's enum is the first guard. This is the second, should the enum ever widen."""
+    lay(tmp_path, worked())
+    monkeypatch.setattr(me, "GATES", ("PASS",))
+    assert "repo1/d2/r1: report.json has a gate verdict this tool does not know" in (
+        refusal(capsys, tmp_path))
+
+
+def test_an_unexpected_error_prints_its_type_and_line_never_its_text(tmp_path, capsys, monkeypatch):
+    root = lay(tmp_path, worked())
+
+    def broken(_name, _drafts):
+        raise KeyError("%s title" % CANARY)
+    monkeypatch.setattr(me, "score_repo", broken)
+    assert me.main([root]) == me.INTERNAL_ERROR
+    out, err = capsys.readouterr()
+    assert out == "" and CANARY not in err
+    assert "internal error (KeyError at test_matrix_effect.py:" in err
+    with pytest.raises(KeyError):       # --debug is the operator's way to the traceback
+        me.main([root, "--debug"])
+
+
+# ---------------------------------------------------------------------------
+# Continuation parts.
+# ---------------------------------------------------------------------------
+def split(tmp_path, where, name):
+    """Move the report's last finding into a continuation part called `name`."""
+    def change(doc):
+        moved = doc["findings"].pop()
+        doc["meta"]["parts"] = [name]
+        (tmp_path / where / name).write_text(json.dumps({"findings": [moved]}))
+    rewrite(tmp_path, where, change)
+
+
+def test_a_reports_continuation_parts_are_read_with_it(tmp_path):
+    whole = me.measure(lay(tmp_path / "whole", worked()))
+    lay(tmp_path / "split", worked())
+    split(tmp_path / "split", "repo1/d1/r1", "%s_part2.json" % CANARY)
+    assert me.measure(str(tmp_path / "split")) == whole
+
+
+def test_a_part_that_is_missing_bad_or_not_a_plain_name_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    part = "%s_part2.json" % CANARY
+    split(tmp_path, "repo1/d1/r1", part)
+    path = tmp_path / "repo1/d1/r1" / part
+    good = json.loads(path.read_text())
+    good["findings"][0]["severity"] = "%s severity" % CANARY
+    path.write_text(json.dumps(good))
+    assert "properties/findings/items/properties/severity/enum" in refusal(capsys, tmp_path)
+    path.write_text(json.dumps({"claims": []}))
+    assert "repo1/d1/r1: continuation part 1 of 1 has no findings list" in refusal(capsys, tmp_path)
+    path.unlink()
+    assert "repo1/d1/r1 has no continuation part 1 of 1" in refusal(capsys, tmp_path)
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=["../%s" % part]))
+    assert "continuation part 1 of 1 is not named by a plain file name" in refusal(capsys, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# What a repo's runs must share, and what ties a report to its folder.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("change, what", [
+    (lambda d: d["meta"].update(version="5.4.0"), "the panopticon version"),
+    (lambda d: d["meta"].update(target_commit=OTHER_SHA), "the reviewed commit"),
+    (lambda d: d["meta"].update(security_mode="redteam"), "the security mode"),
+    (lambda d: d["summary"].update(gate_policy="include_unverified"), "the gate policy"),
+    (lambda d: d["summary"]["gate_severities"].update(fail_on="CRITICAL"), "--fail-on"),
+    (lambda d: d["summary"].pop("gate_severities"), "--fail-on"),
+    (lambda d: d["summary"]["health"]["basis"].update(profile="custom"), "the profile"),
+])
+def test_runs_that_are_not_one_measurement_are_refused(tmp_path, capsys, change, what):
+    lay(tmp_path, worked())
+    rewrite(tmp_path, "repo1/d2/r2", change)
+    assert "repo repo1: its runs differ in %s" % what in refusal(capsys, tmp_path)
+
+
+def test_two_repos_may_differ_in_what_one_repos_runs_must_share(tmp_path):
+    tree = worked()
+    tree["repo2"] = {"d1": {label: run([], ONE, target_commit=OTHER_SHA, version="5.4.0")
+                            for label in ("r1", "r2")}}
+    assert len(me.measure(lay(tmp_path, tree))["repos"]) == 2
+
+
+def test_a_run_that_is_not_a_full_review_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    rewrite(tmp_path, "repo1/d1/r1",
+            lambda d: d["summary"]["health"]["basis"].update(review_type="delta"))
+    assert "repo1/d1/r1 is not a full review" in refusal(capsys, tmp_path)
+
+
+def test_a_draft_whose_runs_used_two_matrices_was_not_frozen(tmp_path, capsys):
+    lay(tmp_path, worked())
+    rewrite(tmp_path, "repo1/d1/r2", lambda d: d["meta"]["matrix"].update(matrix_fingerprint=FC))
+    assert ("repo repo1, draft d1: its runs did not use one matrix, so the draft was not frozen"
+            in refusal(capsys, tmp_path))
+
+
+def test_each_report_is_tied_to_the_config_beside_it(tmp_path, capsys):
+    lay(tmp_path, worked())
+    beside = tmp_path / "repo1/d1/r1" / me.CONFIG_NAME
+    beside.write_text(TWO)              # another draft's config
+    assert ("repo1/d1/r1: panopticon.yml is not the config its report ran under"
+            in refusal(capsys, tmp_path))
+    beside.write_text("groups: [%s" % CANARY)       # not a config at all
+    assert "is not the config its report ran under" in refusal(capsys, tmp_path)
+    beside.write_text(ONE + "\n# a comment and a blank line do not change the config\n")
+    assert me.main([str(tmp_path)]) == 0
+    capsys.readouterr()
+    beside.unlink()
+    assert "repo1/d1/r1 has no panopticon.yml" in refusal(capsys, tmp_path)
+
+
+def test_a_dirty_tree_is_accepted_only_for_a_working_tree_matrix_and_counted(tmp_path, capsys):
+    tree = worked()
+    tree["repo1"]["d3"] = {label: run([], THREE, FC, score=95.0, target_dirty=DROP)
+                           for label in ("r1", "r2")}
+    root = lay(tmp_path, tree)
+    notes = me.measure(root)["repos"][0]["notes"]
+    assert notes["dirty_tree_fresh_matrix_runs"] == 4 and notes["dirty_not_recorded_runs"] == 2
+    assert me.main([root]) == 0
+    out = capsys.readouterr().out
+    assert "4 run(s) scanned a dirty tree whose matrix is a working-tree file" in out
+    assert "2 run(s) did not record whether the tree was dirty" in out
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"]["matrix"].update(origin="committed"))
+    assert "repo1/d1/r1 scanned a dirty tree and its matrix is not a working-tree file" in (
+        refusal(capsys, tmp_path))
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(target_dirty=False))
+    assert me.main([root]) == 0
+
+
+# ---------------------------------------------------------------------------
+# The folders.
+# ---------------------------------------------------------------------------
+def test_files_and_hidden_entries_are_ignored_where_a_folder_is_expected(tmp_path):
+    plain = me.measure(lay(tmp_path / "plain", worked()))
+    root = tmp_path / "noisy"
+    lay(root, worked())
+    for folder in (root, root / "repo1", root / "repo1/d1"):
+        (folder / "notes.txt").write_text(CANARY)
+        (folder / ".hidden").mkdir()
+        (folder / ".DS_Store").write_text(CANARY)
+    (root / "repo1/d1/r1" / "extra.json").write_text(CANARY)
+    (root / "repo1/d1/r1" / "subfolder").mkdir()
+    assert me.measure(str(root)) == plain
+
+
+@pytest.mark.parametrize("name", ["has space", "a|b", "-leading", "x" * 65, "caf\u00e9"])
+def test_a_folder_name_that_is_not_a_plain_label_is_refused(tmp_path, capsys, name):
+    lay(tmp_path, worked())
+    (tmp_path / "repo1" / name).mkdir()
+    assert "repo1 holds a folder whose name is not a plain label" in refusal(capsys, tmp_path)
+
+
+def test_a_symlinked_folder_is_refused_never_followed(tmp_path, capsys):
+    lay(tmp_path / "root", worked())
+    lay(tmp_path / "elsewhere", {"repo9": {"d1": {"r1": run([], ONE), "r2": run([], ONE)}}})
+    (tmp_path / "root" / "linked").symlink_to(tmp_path / "elsewhere" / "repo9")
+    assert "ROOT holds a symlinked folder" in refusal(capsys, tmp_path / "root")
+    (tmp_path / "root" / "linked").unlink()
+    (tmp_path / "root" / "notes").symlink_to(tmp_path / "elsewhere" / "nothing-there")
+    assert me.main([str(tmp_path / "root")]) == 0       # a dangling link is no folder
+
+
+def test_a_run_folder_with_json_files_and_no_report_json_is_refused(tmp_path, capsys):
+    lay(tmp_path, worked())
+    folder = tmp_path / "repo1/d1/r1"
+    (folder / me.REPORT_NAME).rename(folder / ("20261203-%s-report.json" % CANARY))
+    assert ("repo1/d1/r1 has no report.json but holds other JSON files"
+            in refusal(capsys, tmp_path))
+
+
+def test_a_root_that_cannot_be_listed_is_refused(tmp_path, capsys):
+    assert "ROOT cannot be listed" in refusal(capsys, tmp_path / "absent")
+
+
+# ---------------------------------------------------------------------------
+# The outputs.
+# ---------------------------------------------------------------------------
+def test_the_markdown_and_the_json_say_the_same(tmp_path, capsys):
+    root = lay(tmp_path / "root", worked())
+    out_path = tmp_path / "effect.json"
+    assert me.main([root, "--out", str(out_path)]) == 0
+    out, err = capsys.readouterr()
+    doc = json.loads(out_path.read_text())
+    assert err == "" and doc == me.measure(root)
+    assert doc["tool"] == "matrix_effect" and doc["line_bucket"] == 20
+    for rule in doc["rules"]:
+        assert "- " + rule in out
+    assert "## Repo `repo1`" in out
+    assert "- 6 run(s) in 3 scored draft(s), realising 3 distinct matrices. Pairs: 3 within, 12 between." in out
+    assert "| `d2` | `r1` | FAIL | 70.0 | 1 | 1 | 2 | 0 | 1 | 1 | 2 | 0 |" in out
+    assert ("| HIGH+CRITICAL set Jaccard, all active | 0.833 (0.500 to 1.000) over 3 "
+            "| 0.139 (0.000 to 0.500) over 12 | -0.694 | -0.694 |") in out
+    assert ("| Gate verdict changed (share of pairs) | 1 of 3 (0.333) | 4 of 12 (0.333) "
+            "| +0.000 | +0.000 |") in out
+    assert ("| Health score difference | 4.000 (0.000 to 10.000) over 3 "
+            "| 13.333 (5.000 to 25.000) over 12 | +9.333 | +9.333 |") in out
+    assert "Health range: draft `d1` 2.0, draft `d2` 10.0, draft `d3` 0.0; over all runs 25.0." in out
+    assert "| `repo1` | -0.694 | -0.694 | +0.000 | +9.333 |" in out
+    assert "| mean (repos) | -0.694 (1) |" in out
+    # Every table row has its header's width.
+    table = [line for line in out.splitlines() if line.startswith("|")]
+    widths = [line.count("|") for line in table]
+    assert widths and all(line.endswith("|") for line in table)
+    assert sorted(set(widths)) == [6, 10, 13]
+
+
+def test_an_out_file_that_cannot_be_written_is_said_plainly(tmp_path, capsys):
+    root = lay(tmp_path / "root", worked())
+    assert me.main([root, "--out", str(tmp_path / "absent" / "effect.json")]) == me.REFUSED
+    out, err = capsys.readouterr()
+    assert out == "" and "cannot write --out" in err
+
+
+def free_strings(value):
+    """Every string VALUE in a document (keys are the schema's own names)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from free_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from free_strings(item)
+
+
+# The strings the schema binds to a vocabulary or a pattern, so they cannot hold a canary.
+BOUND = {"repo", "standard", "working_tree", "confirmed_only", "full", "default", "SEC-001",
+         "LIKELY", "security", "HIGH", "CRITICAL", "PASS", "FAIL", "advisor_confirmed",
+         "tool_confirmed", "unverified", SHA, FA, FB, FC}
+
+
+def canaried():
+    """The hand-worked repo with a tool finding and an unconfirmed one added."""
+    tree = worked()
+    tree["repo1"]["d1"]["r1"][0]["findings"] += [tool("t1"), agent("U", status="unverified")]
+    tree["repo1"]["d1"]["r2"][0]["findings"] += [tool("t1", line=77)]
+    return tree
+
+
+def test_the_canary_is_in_every_free_text_field_of_every_report():
+    for drafts in canaried().values():
+        for runs in drafts.values():
+            for doc, cfg in runs.values():
+                loose = [text for text in free_strings(doc)
+                         if CANARY not in text and text not in BOUND
+                         and not text.startswith("sha256:")]
+                assert loose == [] and CANARY in cfg
+
+
+def test_no_text_from_a_report_or_a_config_reaches_any_output(tmp_path, capsys):
+    root = lay(tmp_path / "root", canaried())
+    out_path = tmp_path / "effect.json"
+    assert me.main([root, "--out", str(out_path)]) == 0
+    out, err = capsys.readouterr()
+    written = out_path.read_text()
+    for text in (out, err, written):
+        assert CANARY not in text and CANARY.lower() not in text.lower()
+    # Nor a commit, a hash or a version.
+    for secret in (SHA, FA[7:], "5.5.0", "sha256"):
+        assert secret not in out and secret not in written
+
+
+def test_the_outputs_do_not_change_when_every_free_text_does(tmp_path, capsys):
+    """Stronger than a canary: two measurements alike in everything but their text give the
+    same bytes, so nothing a report says in words can be in them."""
+    outputs = []
+    for text in ("ALPHA one", "BRAVO-two/three"):
+        root = lay(tmp_path / text.split()[0][:5], worked(text))
+        out_path = tmp_path / ("%s.json" % text[:5])
+        assert me.main([root, "--out", str(out_path)]) == 0
+        outputs.append((capsys.readouterr().out, out_path.read_text()))
+    assert outputs[0] == outputs[1]
+
+
+# ---------------------------------------------------------------------------
+# Nothing from the input folder is imported or run.
+# ---------------------------------------------------------------------------
+PLANTED = ("json", "yaml", "jsonschema", "sitecustomize", "usercustomize", "compare_runs",
+           "matrix_effect", "_skill_bootstrap", "argparse")
+
+
+def plant(folder, marker):
+    """Modules that would leave `marker` behind if anything imported them."""
+    body = "open(%r, 'a').write(__name__ + '\\n')\n" % str(marker)
+    for name in PLANTED:
+        (folder / ("%s.py" % name)).write_text(body)
+    package = folder / "scripts"
+    package.mkdir()
+    for name in ("__init__", "evidence", "matrix_provenance", "tolerant_json"):
+        (package / ("%s.py" % name)).write_text(body)
+
+
+@pytest.mark.parametrize("flags, with_pythonpath", [(["-I"], True), ([], False)])
+def test_run_by_path_from_inside_the_input_it_imports_nothing_planted_there(
+        tmp_path, flags, with_pythonpath):
+    """`-I` is the documented safe way to run it: the current directory, PYTHONPATH and
+    the user site are all out of the import path, and the tool needs none of them."""
+    root = lay(tmp_path / "root", worked())
+    marker = tmp_path / "IMPORTED"
+    run_folder = tmp_path / "root" / "repo1" / "d1" / "r1"
+    plant(run_folder, marker)
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    if with_pythonpath:
+        env["PYTHONPATH"] = str(run_folder)
+    out_path = tmp_path / "effect.json"
+    done = subprocess.run(
+        [sys.executable, *flags, os.path.join(ROOT, "devtools", "matrix_effect.py"), root,
+         "--out", str(out_path)],
+        cwd=run_folder, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert not marker.exists()
+    assert "## Repo `repo1`" in done.stdout and done.stderr == ""
+    assert json.loads(out_path.read_text())["repos"][0]["pairs"] == {W: 3, B: 12, D: 12}
