@@ -311,6 +311,33 @@ def test_no_override_surface_measurement_builds_every_role_launch(tmp_path):
         assert state == hosts.PROVEN
 
 
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra"])
+def test_an_override_naming_a_6_2_id_the_catalog_lacks_reads_unknown_with_the_way_out(
+        tmp_path, monkeypatch, model):
+    """#3768: the probes launch with the override, so an older CLI is refused here first."""
+    registered = tmp_path / "registered"
+    dispatch.emit_host_agents("codex", str(registered))
+    monkeypatch.setenv("PANOPTICON_MODEL_DOMAIN_PANEL", model)
+    catalog = [{"slug": "gpt-6-luna"}, {"slug": "gpt-6.1-sol"}]  # a build that predates the id
+
+    def inspect(entry, env, root, run_dir, **kwargs):
+        argv = codex_host.command(
+            entry, env, root, run_dir, registration_dir=kwargs["registration_dir"],
+            catalog=lambda: catalog)
+        codex_host.cleanup_command(argv)
+        return copy.deepcopy(surfaces()[0][1])
+
+    for probe in (codex_probes.probe_codex_tool_policy,
+                  codex_probes.probe_codex_read_scope,
+                  codex_probes.probe_codex_write_surface):
+        state, _by, detail = probe(
+            "codex", settings_path=str(tmp_path / "settings.json"),
+            measure=lambda: codex_probes._codex_surfaces(str(registered), inspector=inspect))
+        assert state == hosts.UNKNOWN
+        assert "entry model %r is absent or ambiguous in Codex bundled catalog" % model in detail
+        assert "PANOPTICON_MODEL_" in detail
+
+
 def test_registry_dispatch_shares_measurement_only_within_one_invocation(tmp_path):
     # `probe_cli_flags` reads `codex exec --help` on every headless run (D10
     # N1) and is tested in tests/probes/test_common.py; stubbed here so this

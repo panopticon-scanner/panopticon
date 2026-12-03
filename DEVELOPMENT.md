@@ -638,6 +638,11 @@ unregistered OpenRouter profile. The `_*_FALLBACK` dicts in `model_resolver.py` 
 they mirror the YAML under a parity pin. No age check fails a build. The job uses the runner
 image's system `python3` and its python3-yaml: if an image drops PyYAML, the job fails naming it.
 
+Codex has no `KNOWN_MODELS`. Its list is the installed CLI's catalog, which `codex_host` reads at
+each launch, so a new Codex ID needs no table edit: `gpt-6.2-sol` and `gpt-6.2-astra` are named by
+`PANOPTICON_MODEL_<ROLE>` and are no role's default (#3768). Only a change of default edits the
+`codex` rows.
+
 The gh plumbing both report scripts share (trusted gh, token-only environment, inert errors,
 creator-filtered lookup that refuses a full page) is `devtools/issue_bot.py`. Each script keeps
 its own command allowlist, and none may reopen an issue.
@@ -1127,7 +1132,8 @@ History:
   `certify`: a PASS with lost verdicts reads `INCONCLUSIVE` (#979).
 - **4.3.0** — 4.x series wrap. Codex host support: `codex` host in
   model-profiles (gpt-5.6-luna/terra per role with reasoning-effort levels;
-  the active profiles moved to gpt-6-luna/gpt-6.1-sol in #3563),
+  the active profiles moved to gpt-6-luna/gpt-6.1-sol in #3563; gpt-6.2-sol and
+  gpt-6.2-astra are override-only, #3768),
   `--emit-host-agents codex`, dispatch/model-resolver/orchestrator wiring +
   codex-runner tests; `meta.integrity.empty_dispatch_plans` joins the
   certification gate. Ships on top of the issue-clearing sprint (2026-08-09/10,
