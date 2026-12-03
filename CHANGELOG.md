@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Codex: `gpt-6.2-sol` and `gpt-6.2-astra` can be named for a role (#3768).** Set
+  `PANOPTICON_MODEL_<ROLE>` to either ID, or to
+  `{"model":"gpt-6.2-sol","model_reasoning_effort":"xhigh"}` to name the effort too. No default
+  changes: scout stays on `gpt-6-luna` and every other Codex role on `gpt-6.1-sol`. Panopticon
+  keeps no list of allowed Codex models, so no code changed; the tests and the guide now cover both
+  IDs. A Codex CLI whose catalog lacks the ID, or lists it without the effort, refuses the entry
+  and names what to set. The model named is the model requested: Codex reports no model identity,
+  so `model_binding` stays unclaimed and `unknown`.
 - **A test-quality or hygiene finding can no longer be rated CRITICAL by its reviewer alone
   (#3754).** The shipped OCRDb catalog (0.6.0) has no severity ranges, so a reviewer's severity
   stood whatever its code. In the 5.4.0 sweep one run rated four test-quality findings CRITICAL
