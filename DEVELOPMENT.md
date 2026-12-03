@@ -638,6 +638,11 @@ unregistered OpenRouter profile. The `_*_FALLBACK` dicts in `model_resolver.py` 
 they mirror the YAML under a parity pin. No age check fails a build. The job uses the runner
 image's system `python3` and its python3-yaml: if an image drops PyYAML, the job fails naming it.
 
+Codex has no `KNOWN_MODELS`. Its list is the installed CLI's catalog, which `codex_host` reads at
+each launch, so a new Codex ID needs no table edit: `gpt-6.2-sol` and `gpt-6.2-astra` are named by
+`PANOPTICON_MODEL_<ROLE>` and are no role's default (#3768). Only a change of default edits the
+`codex` rows.
+
 The gh plumbing both report scripts share (trusted gh, token-only environment, inert errors,
 creator-filtered lookup that refuses a full page) is `devtools/issue_bot.py`. Each script keeps
 its own command allowlist, and none may reopen an issue.
@@ -816,9 +821,9 @@ Dependabot proposes version bumps: the root `pip` entry sees `requirements-fixtu
 `requirements-tools.txt`, and `pyproject.toml`; the `/.github` entry sees the gate file. The root
 entry groups routine Python version updates and filters proposals that would break the current
 pinned tools graph: all version updates for `mcp`, `opentelemetry-*`, and `pydantic-core` (Pydantic
-2.14.3 requires exactly pydantic-core 2.50.4); major updates for `peewee`, `boltons`, `protobuf`,
+2.14.4 requires exactly pydantic-core 2.50.5); major updates for `peewee`, `boltons`, `protobuf`,
 `pyjwt`, `wcmatch`, and `wrapt`; and major/minor updates for `click`, `jsonschema`,
-`exceptiongroup`, `importlib-metadata`, `structlog`, and `tomli`. Semgrep 1.185.0 (whose
+`exceptiongroup`, `importlib-metadata`, `structlog`, and `tomli`. Semgrep 1.186.0 (whose
 requirements are 1.183.0's plus `structlog~=26.1.0`, which 1.184.0 added)
 constrains `boltons`, `exceptiongroup`, `pyjwt` (to its major line: `<3,>=2.15.0`, where 1.178.0 held it to 2.13.x),
 `structlog` (`~=26.1.0`), `tomli` (`~=2.4.0`), and `wcmatch`; it also pins `mcp==1.29.0` and

@@ -88,6 +88,23 @@
           },
           "description": "#3582: every dispatch that ran on a profile fallback rung instead of its requested model, because the route's live model list lacked the requested one. `bound` is what ran; the run is never labelled with `requested`. Present only when non-empty."
         },
+        "severity_ceiling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "TST": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "ACC": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "OPS": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "QAL": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+          },
+          "description": "#3754: the ids of the active agent findings published at their code's domain ceiling (`findings[].severity_ceiling`), per domain. Present only when there is at least one."
+        },
+        "severity_outside_range": {
+          "type": "array",
+          "items": {"type": "string"},
+          "minItems": 1,
+          "description": "#3754: the ids of the active agent findings with no known catalog code rated above their reviewer's domain ceiling and left as rated (`findings[].severity_outside_range`). Present only when there is at least one."
+        },
         "rejected_scanner_findings": {
           "type": "object",
           "description": "#3756: the scanner findings of HIGH or CRITICAL that an advisor REJECTED. A rejection takes a finding out of the gate and the grade, so these are listed where the operator reads (the terminal summary and the page) with the advisor's reasoning, and here so that the list survives `discarded_claims` moving to a sibling file. Disclosure only: nothing counts differently. `count` is every such finding; `rows` holds at most 50, most severe first. Present only when there is at least one.",
@@ -1376,6 +1393,21 @@
           },
           "description": "#3667 (owner ruling): verify work this run left undone, one reason per entry, e.g. \"145 tool findings unanswered by their advisors\" or \"3 findings unanswered by their verify advisors\" (owed agent claims, e.g. when every verify launch failed). Any entry holds the letter back as provisional_grade (overall_grade null), makes coverage NOT CERTIFIED and a PASS gate INCONCLUSIVE, and is named in coverage_note. The unanswered findings stay in the report as tool_reported. Empty when nothing was left undone."
         },
+        "if_confirmed": {
+          "type": "object",
+          "description": "#3750: what health and the letter would be if every unconfirmed finding were confirmed. Unconfirmed means active (not rejected), not kept out by the path-context rule (#3755), and not counted now: needs_more_info, unverified, tool_reported or corroborated under the default policy (empty under --gate-unverified). Each is taken at the severity a confirmation would leave (a scanner hit capped at MEDIUM for want of one, #3231, at the scanner's severity). Present only when the score or the letter would differ, and never without a score. A disclosure: the gate, certification, health, the letter and provisional_grade do not read it.",
+          "required": ["health", "grade", "severity", "count", "total", "ids", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "health": {"type": "number", "minimum": 0, "maximum": 100, "description": "summary.health.score, recomputed with them."},
+            "grade": {"type": ["string", "null"], "enum": ["S", "A", "B", "C", "D", "F", "X", null], "description": "The letter, recomputed with them, severity cap included (JSON only while the letter is)."},
+            "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"], "description": "The worst severity among them, as confirmed."},
+            "count": {"type": "integer", "minimum": 1, "description": "How many are at that severity."},
+            "total": {"type": "integer", "minimum": 1, "description": "How many there are."},
+            "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "Their ids, worst first, at most 50."},
+            "note": {"type": "string"}
+          }
+        },
         "grade_cap": {
           "type": [
             "object",
@@ -1822,6 +1854,37 @@
             },
             "required": ["from", "reason"],
             "description": "#3231: present when synthesis capped this finding's severity at MEDIUM; `meta.severity_capped` lists the ids per reason."
+          },
+          "severity_ceiling": {
+            "type": "object",
+            "required": ["from", "domain", "ceiling"],
+            "additionalProperties": false,
+            "properties": {
+              "from": {"type": "string", "description": "The severity before the ceiling: the reviewer's, after the OCRDb default and range discipline."},
+              "domain": {"type": "string", "enum": ["TST", "ACC", "OPS", "QAL"]},
+              "ceiling": {"type": "string", "enum": ["HIGH", "MEDIUM"]}
+            },
+            "description": "#3754: present when an agent finding's catalog code belongs to a domain with a severity ceiling (test quality, accessibility, operations and CI hygiene, code quality) and the finding was rated above it, so it was published at the ceiling. The ceilings are the highest of each domain's codes in the OCRDb 0.7 catalog; the shipped 0.6.0 catalog has no ranges. Scanner findings never carry it. `meta.severity_ceiling` lists the ids per domain."
+          },
+          "severity_outside_range": {
+            "type": "object",
+            "required": ["domain", "ceiling"],
+            "additionalProperties": false,
+            "properties": {
+              "domain": {"type": "string", "enum": ["TST", "ACC", "OPS", "QAL"]},
+              "ceiling": {"type": "string", "enum": ["HIGH", "MEDIUM"]}
+            },
+            "description": "#3754: present when an agent finding with no catalog code, or one the catalog does not know, was filed by a reviewer of a domain with a severity ceiling and rated above it. Its severity is NOT changed: lowering it could turn a failing gate into a passing one for a real defect a reviewer left uncoded. The report says the rating is outside the range. `meta.severity_outside_range` lists the ids."
+          },
+          "severity_assessed": {
+            "type": "object",
+            "required": ["severity", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
+              "reason": {"type": "string", "maxLength": 400}
+            },
+            "description": "#3754: the domain advisor's view of an agent claim's severity, when it judged the claim's CRITICAL or HIGH did not fit: the severity it would assign and why (one line, at most 400 characters). Recorded only: in 5.5 it changes no severity, gate or grade."
           },
           "severity_override": {
             "type": "object",

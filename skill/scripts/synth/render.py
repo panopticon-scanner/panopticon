@@ -22,6 +22,13 @@ from . import health_basis as health_basis_mod
 from . import integrity as integrity_mod
 
 
+# #3754: the terminal lines for `meta.severity_ceiling` and `meta.severity_outside_range`.
+_CEILING_LINE = ("**Lowered to the domain's ceiling:** %d agent finding(s) rated above what "
+                 "their code's domain allows (%s)")
+_OUTSIDE_LINE = ("**Rated above the domain's range:** %d agent finding(s) with no catalog "
+                 "code, rated above their reviewer's domain ceiling and left as rated (%s)")
+
+
 def held_back(summary):
     """Is this result held back: a band the run did not earn the right to state?
 
@@ -42,6 +49,28 @@ def health_score_text(summary, provisional):
     # Provisional is said with or without a score: on the compare panel this text is
     # the only sign that a result is held back.
     return score + (" (provisional%s)" % _shortfall_suffix(summary) if provisional else "")
+
+
+_UNCONFIRMED_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def unconfirmed_text(summary):
+    """#3750: what `summary.if_confirmed` says, as the headline's next line states it:
+    "1 CRITICAL: health 41.0 / 100 if confirmed", or with several "3 unconfirmed, the
+    worst 2 CRITICAL: ...". None when there is no such field or it is malformed. The
+    letter it also carries is not printed: the score leads (#3672)."""
+    said = summary.get("if_confirmed") if isinstance(summary, dict) else None
+    if not isinstance(said, dict):
+        return None
+    health, severity = said.get("health"), said.get("severity")
+    count, total = said.get("count"), said.get("total")
+    if (not isinstance(health, (int, float)) or isinstance(health, bool)
+            or severity not in _UNCONFIRMED_SEVERITIES
+            or not isinstance(count, int) or not isinstance(total, int)):
+        return None
+    who = ("%d %s" % (count, severity) if count == total
+           else "%d unconfirmed, the worst %d %s" % (total, count, severity))
+    return "%s: health %s / 100 if confirmed" % (who, health)
 
 
 def _without_prefix(text, prefix):
@@ -507,6 +536,8 @@ def render_summary(report):
     basis_note = health_basis_mod.rendered_note(s.get("health"))
     unscored = report["meta"].get("cvss_unscored") or []      # #3162
     capped = report["meta"].get("severity_capped") or {}      # #3231
+    ceilinged = report["meta"].get("severity_ceiling") or {}  # #3754
+    outside = report["meta"].get("severity_outside_range") or []
     fallbacks = report["meta"].get("model_substitutions") or []   # #3582
     lines = [
         # #1829 SEC-798292895: belt and braces for the two fields the
@@ -521,6 +552,8 @@ def render_summary(report):
             s["risk_level"] or "unknown", s["gate"],
             " (%s)" % gate_mode if gate_mode else ""),
         "",
+        *(["**Unconfirmed:** %s" % unconfirmed, ""] if (unconfirmed := unconfirmed_text(s))
+          else []),
         "**Health basis:** %s" % tool_base.inert_text(basis_note),
         "",
     ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities")) + [
@@ -533,6 +566,11 @@ def render_summary(report):
         % len(unscored), ""] if unscored else []) + ([
         "**Capped at MEDIUM:** %d unconfirmed claim(s) (%s)" % (sum(map(len, capped.values())), ", ".join(
             "%s %d" % (k.replace("_", " "), len(v)) for k, v in sorted(capped.items()))), ""] if capped else []) + ([
+        _CEILING_LINE % (sum(map(len, ceilinged.values())), ", ".join(
+            "%s %d" % (k, len(v)) for k, v in sorted(ceilinged.items()))), ""]
+        if ceilinged else []) + ([
+        _OUTSIDE_LINE % (len(outside), ", ".join(outside[:5]) + (" ..." if len(outside) > 5 else "")), ""]
+        if outside else []) + ([
         "**Model fallbacks:** %d dispatch(es) ran on a fallback, not the requested model (%s)" % (
             len(fallbacks), "; ".join(sorted({tool_base.inert_text(
                 "%s -> %s (%s)" % (f.get("requested"), f.get("bound"), f.get("reason")))
