@@ -29,7 +29,8 @@
     advisory is a vulnerability. npm-audit v2 has ids and no version
     (it writes ranges), so it is never one release with another scanner's report.
   - `evidence.advisory_record` reads it from tool-sourced findings only, refuses any record the
-    report schema would refuse (and unsorted ids), and returns a copy. An agent's finding
+    report schema would refuse, and returns a copy. It also refuses the two things a schema
+    cannot state: unsorted ids, and a bound written as a float. An agent's finding
     carrying one reads as none, through `agent_finding` and the loader alike.
 - **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
   - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to

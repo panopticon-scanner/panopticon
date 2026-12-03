@@ -394,8 +394,10 @@ def advisory_record(finding):
     keys; kind `vulnerability`; `ids` a sorted, distinct list of 1 to
     `ADVISORY_IDS_MAX` non-empty strings; `ids_over_bound` an int above that bound
     and never beside `ids`; each text field a non-empty string. A record in any
-    other shape is unreadable, not partly read. A copy, so no reader can change
-    what the next one reads."""
+    other shape is unreadable, not partly read. Two of those rules a draft-07 schema
+    cannot state, and are the reader's alone: the order of `ids`, and a bound written
+    as a float (#3825 r2 N1). A copy, so no reader can change what the next one
+    reads."""
     if not is_tool_sourced(finding):
         return None
     record = _tool_evidence(finding).get(ADVISORY_RECORD)

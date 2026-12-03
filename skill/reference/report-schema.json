@@ -2295,8 +2295,9 @@
                   "scanner_location": {"type": "string", "minLength": 1}
                 },
                 "required": ["kind"],
+                "not": {"required": ["ids", "ids_over_bound"]},
                 "additionalProperties": false,
-                "description": "#3773: what a scanner advisory IS, set by its adapter from the scanner's raw output and by nothing else: the advisory ids (the primary id and the aliases the scanner wrote, sorted and distinct, at most 32; with more, `ids_over_bound` gives their number instead), the ecosystem in OSV's names, the package, the installed version, and the scanner_location only where the scanner wrote one. A field the scanner did not write, or that the display neutralizer would change, is absent. Beside the fingerprint, never in it. Read only from tool-sourced findings."
+                "description": "#3773: what a scanner advisory IS, set by its adapter from the scanner's raw output and by nothing else: the advisory ids (the primary id and the aliases the scanner wrote, sorted and distinct, at most 32; with more, `ids_over_bound` gives their number instead, never beside `ids`), the ecosystem in OSV's names, the package, the installed version, and the scanner_location only where the scanner wrote one. A field the scanner did not write, or that the display neutralizer would change, is absent. Beside the fingerprint, never in it. Read only from tool-sourced findings."
               },
               "path_context": {
                 "type": "string",

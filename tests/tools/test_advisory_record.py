@@ -451,7 +451,10 @@ def test_the_reader_returns_a_copy_of_a_record_the_schema_accepts(record):
 
 def test_the_reader_and_the_schema_refuse_the_same_records():
     """What the reader refuses the schema refuses, and what it reads the schema takes.
-    (Order is the one rule a schema cannot state: the reader alone refuses unsorted ids.)"""
+
+    Two rules a draft-07 schema cannot state are the reader's alone, and are pinned
+    below: unsorted ids, and a bound written as a float (`33.0` is an integer to the
+    schema)."""
     import jsonschema
     with open(os.path.join(os.path.dirname(os.path.dirname(_HERE)), "skill", "reference",
                            "report-schema.json"), encoding="utf-8") as fh:
@@ -460,13 +463,23 @@ def test_the_reader_and_the_schema_refuse_the_same_records():
     cases = [FORGED, {"kind": "vulnerability"}, {"kind": "vulnerability", "ids_over_bound": 33},
              dict(FORGED, ids=[]), dict(FORGED, ids=["a"] * 2), dict(FORGED, tool="x"),
              {"kind": "vulnerability", "ids_over_bound": 32}, dict(FORGED, version=""),
-             dict(FORGED, ids=["CVE-%02d" % i for i in range(33)]), dict(FORGED, kind="secret")]
+             dict(FORGED, ids=["CVE-%02d" % i for i in range(33)]), dict(FORGED, kind="secret"),
+             # #3825 r2 N1: `ids` beside `ids_over_bound` is refused by both.
+             dict(FORGED, ids_over_bound=40), dict(FORGED, ids_over_bound=33),
+             {"kind": "vulnerability", "ids_over_bound": 40, "package": "x"}]
+    assert list(jsonschema.Draft7Validator(schema).iter_errors(dict(FORGED, ids_over_bound=40)))
     for tool in ADVISORY_TOOLS:
         cases += [r for f in _golden(tool) if (r := _record(f)) is not None]
     for record in cases:
         finding = {"source": "tool:x", "tool_evidence": {base.ADVISORY_RECORD: record}}
         accepted = not list(jsonschema.Draft7Validator(schema).iter_errors(record))
         assert (evidence_mod.advisory_record(finding) is not None) == accepted, record
+    # The reader's own two rules: the schema takes these and the reader does not.
+    for record in (dict(FORGED, ids=["CVE-2", "CVE-1"]),
+                   {"kind": "vulnerability", "ids_over_bound": 33.0}):
+        finding = {"source": "tool:x", "tool_evidence": {base.ADVISORY_RECORD: record}}
+        assert not list(jsonschema.Draft7Validator(schema).iter_errors(record)), record
+        assert evidence_mod.advisory_record(finding) is None, record
 
 
 @pytest.mark.parametrize("missing", ["ids", "ecosystem", "package", "version"])
