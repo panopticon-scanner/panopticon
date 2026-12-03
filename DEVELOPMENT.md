@@ -638,6 +638,11 @@ unregistered OpenRouter profile. The `_*_FALLBACK` dicts in `model_resolver.py` 
 they mirror the YAML under a parity pin. No age check fails a build. The job uses the runner
 image's system `python3` and its python3-yaml: if an image drops PyYAML, the job fails naming it.
 
+Codex has no `KNOWN_MODELS`. Its list is the installed CLI's catalog, which `codex_host` reads at
+each launch, so a new Codex ID needs no table edit: `gpt-6.2-sol` and `gpt-6.2-astra` are named by
+`PANOPTICON_MODEL_<ROLE>` and are no role's default (#3768). Only a change of default edits the
+`codex` rows.
+
 The gh plumbing both report scripts share (trusted gh, token-only environment, inert errors,
 creator-filtered lookup that refuses a full page) is `devtools/issue_bot.py`. Each script keeps
 its own command allowlist, and none may reopen an issue.
