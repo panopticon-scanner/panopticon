@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Tools image: two Node advisories closed (#3819).** They turned the scheduled security scan
+  red from 2026-12-02. ESLint, its security plugin and the SARIF formatter report as before.
+  - `minimatch` 11.0.1 to 11.0.9, through the image's own override. 11.0.0 to 11.0.6 compile a
+    long wildcard pattern in quadratic time (GHSA-cf2h-pxjq-68xw). 11.0.9 is also past the
+    `escape()` advisory that 11.0.7 still carries (GHSA-c859-jr93-m5j4).
+  - `cross-spawn` 7.0.6 to 7.1.2: command injection when spawning a batch file on Windows
+    (GHSA-ghv9-86vm-4v8m). The image is Linux, so that path never ran.
+  - `@isaacs/nonrecursive-glob-match` 1.0.3 to 1.1.0, which the new `minimatch` requires.
 - **Codex: `gpt-6.2-sol` and `gpt-6.2-astra` can be named for a role (#3768).** Set
   `PANOPTICON_MODEL_<ROLE>` to either ID, or to
   `{"model":"gpt-6.2-sol","model_reasoning_effort":"xhigh"}` to name the effort too. No default
