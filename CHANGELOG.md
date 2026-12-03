@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Tools image: two Node advisories closed (#3819).** They turned the scheduled security scan
+  red from 2026-12-02. ESLint, its security plugin and the SARIF formatter report as before.
+  - `minimatch` 11.0.1 to 11.0.9, through the image's own override. 11.0.0 to 11.0.6 compile a
+    long wildcard pattern in quadratic time (GHSA-cf2h-pxjq-68xw). 11.0.9 is also past the
+    `escape()` advisory that 11.0.7 still carries (GHSA-c859-jr93-m5j4).
+  - `cross-spawn` 7.0.6 to 7.1.2: command injection when spawning a batch file on Windows
+    (GHSA-ghv9-86vm-4v8m). The image is Linux, so that path never ran.
+  - `@isaacs/nonrecursive-glob-match` 1.0.3 to 1.1.0, which the new `minimatch` requires.
 - **Five smaller recovery faults from the 5.4 review (#3741).**
   - "synthesize produced no usable report.json" quotes the last line the child printed, where
     the cause is. It quoted the first 400 characters, which are warnings. A last line over
