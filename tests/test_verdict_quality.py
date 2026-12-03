@@ -624,8 +624,11 @@ class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
         self.assertTrue(reason.startswith("line one"))
 
     def test_the_reason_is_inert_and_redacted(self):
-        # Seat review of 38d42e88: control characters survived the reason; and a cut
-        # before redaction would leave a key whose END is past the bound (#3793's MEDIUM).
+        # Seat review of 38d42e88: control characters survived the reason. This pins
+        # that they are escaped, and that a key straddling the bound, or opened and
+        # never closed, leaves no key text in the reason. It does not pin redact-then-
+        # cut: today's redactor also masks a token cut mid-way and drops an unclosed
+        # PEM, so cutting first passes here too (#3794 r2 L-1).
         from tests._test_helpers import fake_pem, pem_begin
         f = self.bound({"severity_assessed": {"severity": "LOW",
                                               "reason": "admin\x1b[2J only\u202e here\x07"}})
@@ -649,6 +652,15 @@ class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
             "severity_assessed": {"severity": hostile, "reason": hostile}}))
         self.assertNotIn("<img", notes)
         self.assertEqual(8, notes.count("&lt;img"))
+
+    def test_the_ceiling_note_says_held_to_not_published_at(self):
+        # #3794 r2 I-1: a claim held to HIGH by the ceiling, then capped at MEDIUM as
+        # unconfirmed, is not published at HIGH; the note says only what the ceiling did.
+        import scripts.html_report as html_report
+        notes = "".join(html_report._severity_notes({"severity_ceiling": {
+            "from": "CRITICAL", "domain": "test-quality", "ceiling": "HIGH"}}))
+        self.assertIn("held to HIGH", notes)
+        self.assertNotIn("published at", notes)
 
     def test_a_scanner_finding_takes_no_assessment(self):
         f = self.bound({"severity_assessed": {"severity": "LOW", "reason": "r"}},

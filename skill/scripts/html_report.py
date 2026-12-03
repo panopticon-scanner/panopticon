@@ -1365,7 +1365,7 @@ def _severity_notes(finding):
     ceiling = finding.get("severity_ceiling")
     if isinstance(ceiling, dict):
         out.append("<dt>Severity</dt><dd>%s rated %s, above the %s ceiling of %s for its "
-                   "code's domain; published at %s</dd>" % tuple(_escape(str(x)) for x in (
+                   "code's domain; held to %s</dd>" % tuple(_escape(str(x)) for x in (
                        "Reviewer", ceiling.get("from"), ceiling.get("domain"),
                        ceiling.get("ceiling"), ceiling.get("ceiling"))))
     outside = finding.get("severity_outside_range")
