@@ -316,6 +316,53 @@ def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
     return _INERT_PARTIAL_TAIL.sub("", text[:cap]) + INERT_CUT
 
 
+#: #3773: what an advisory record IS, as its scanner wrote it. This module's
+#: `advisory_record` is the one writer; `evidence.advisory_record` the one reader.
+ADVISORY_RECORD = "advisory_record"
+ADVISORY_RECORD_KIND = "vulnerability"
+#: More distinct ids than this and the record carries none: it joins nothing.
+ADVISORY_IDS_MAX = 32
+
+
+def _kept_whole(value: Any, mode: str = "label") -> str | None:
+    """`value` when it is a non-empty string `inert_text` leaves exactly as it is,
+    else None. A value the neutralizer would escape or cut is dropped, not carried
+    changed: a cut could make two records equal, and an escape could split one."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value if inert_text(value, mode=mode) == value else None
+
+
+def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
+                    version: Any = None, location: Any = None) -> dict[str, Any]:
+    """#3773: the record identity an advisory adapter sets from its scanner's RAW
+    fields, carried as `tool_evidence.advisory_record` beside the fingerprint (which
+    it never enters, so fingerprints and reconcile keys do not move).
+
+    Every field is the scanner's own value or absent: nothing is defaulted and
+    nothing is normalised (comparing is the grouping stage's job). `ids` is the
+    primary id with the aliases the scanner itself wrote, sorted and distinct. A
+    record naming more than `ADVISORY_IDS_MAX` carries `ids_over_bound` instead,
+    decided on the whole set, so nothing is cut and the answer does not depend on
+    order. `location` is where the scanner said the record is, and only when it
+    said so: a manifest name an adapter picks from the tree is not the scanner's."""
+    distinct = sorted({kept for one in (ids if isinstance(ids, (list, tuple)) else ())
+                       if (kept := _kept_whole(one)) is not None})
+    record: dict[str, Any] = {"kind": ADVISORY_RECORD_KIND}
+    if len(distinct) > ADVISORY_IDS_MAX:
+        record["ids_over_bound"] = len(distinct)
+    elif distinct:
+        record["ids"] = distinct
+    for key, value, mode in (("ecosystem", ecosystem, "label"),
+                             ("package", package, "label"),
+                             ("version", version, "label"),
+                             ("location", location, "path")):
+        kept = _kept_whole(value, mode)
+        if kept is not None:
+            record[key] = kept
+    return record
+
+
 def make_finding(adapter: Any, n: int, group: str, *, title: str, severity: str,
                  category: str, location: dict, description: str, impact: str,
                  remediation: str, references: list | None = None,

@@ -10,7 +10,8 @@ import re
 import sys
 
 from scripts.provenance import tool_provenance
-from .base import TARGET_MOUNT, SEV_MAP, cvss_bucket, inert_text, new_finding_id
+from .base import (ADVISORY_RECORD, TARGET_MOUNT, SEV_MAP, advisory_record, cvss_bucket,
+                   inert_text, new_finding_id)
 
 
 LEVEL_TO_SEV = {level: SEV_MAP[level] for level in ("error", "warning", "note", "none")}
@@ -380,6 +381,55 @@ def is_suppressed_in_source(res):
     return False
 
 
+#: #3773: Trivy's tag on a vulnerability rule, and the two lines of its RAW result
+#: message that name the package and the installed version.
+TRIVY_VULNERABILITY_TAG = "vulnerability"
+_TRIVY_PACKAGE_LINE = re.compile(r"^Package: (.+)$", re.M)
+_TRIVY_VERSION_LINE = re.compile(r"^Installed Version: (.+)$", re.M)
+
+
+def _trivy_location(run, res):
+    """Where Trivy said a result is, WITH its base: `originalUriBaseIds[base].uri`
+    followed by the artifact URI. None when it named a base this run does not
+    resolve, or no URI."""
+    locs = res.get("locations")
+    first = locs[0] if isinstance(locs, list) and locs and isinstance(locs[0], dict) else {}
+    phys = first.get("physicalLocation")
+    artifact = phys.get("artifactLocation") if isinstance(phys, dict) else None
+    if not isinstance(artifact, dict):
+        return None
+    uri = artifact.get("uri")
+    if not isinstance(uri, str) or not uri:
+        return None
+    base = artifact.get("uriBaseId")
+    if base is None:
+        return uri
+    bases = run.get("originalUriBaseIds")
+    resolved = bases.get(base) if isinstance(bases, dict) and isinstance(base, str) else None
+    prefix = resolved.get("uri") if isinstance(resolved, dict) else None
+    return prefix + uri if isinstance(prefix, str) and prefix else None
+
+
+def _trivy_record(run, res, rule_id, rule_tags):
+    """#3773: a Trivy VULNERABILITY result's advisory record, else None.
+
+    Only a rule tagged `vulnerability` and not `secret` is one (a misconfiguration
+    has no capture and is left out). The package and the installed version are read
+    here, from the raw message before any display limit, and nowhere else. Trivy's
+    SARIF names no ecosystem, so the record has none."""
+    if not (isinstance(rule_tags, list) and TRIVY_VULNERABILITY_TAG in rule_tags
+            and SECRET_KIND not in rule_tags):
+        return None
+    message = res.get("message")
+    text = message.get("text") if isinstance(message, dict) else None
+    text = text if isinstance(text, str) else ""
+    package = _TRIVY_PACKAGE_LINE.search(text)
+    version = _TRIVY_VERSION_LINE.search(text)
+    return advisory_record(ids=[rule_id],
+                           package=package.group(1) if package else None,
+                           version=version.group(1) if version else None,
+                           location=_trivy_location(run, res))
+
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):
     # SARIF in, NARF out. This is the second of the two envelope builders (see
@@ -468,6 +518,10 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 tool_evidence = {"rule_id": inert_rule_id}
                 if finding_kind is not None:
                     tool_evidence["kind"] = finding_kind
+                record = _trivy_record(run, res, rule_id, rule_tags) \
+                    if tool_name == "trivy" else None
+                if record is not None:
+                    tool_evidence[ADVISORY_RECORD] = record
                 finding = {
                     "id": new_finding_id(prefix, n),
                     # The message is target-derived text on its way to an

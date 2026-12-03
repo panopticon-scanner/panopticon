@@ -2283,6 +2283,21 @@
                 "additionalProperties": false,
                 "description": "The package identity parsed from Trivy's inert SARIF message only after #3593's first-party Cargo classification. Kept separate from package_name because the generic Trivy adapter did not emit an artifact identity, and adding one during classification would change the finding fingerprint and reconcile key across runs."
               },
+              "advisory_record": {
+                "type": "object",
+                "properties": {
+                  "kind": {"type": "string", "enum": ["vulnerability"]},
+                  "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32},
+                  "ids_over_bound": {"type": "integer", "minimum": 33},
+                  "ecosystem": {"type": "string", "minLength": 1},
+                  "package": {"type": "string", "minLength": 1},
+                  "version": {"type": "string", "minLength": 1},
+                  "location": {"type": "string", "minLength": 1}
+                },
+                "required": ["kind"],
+                "additionalProperties": false,
+                "description": "#3773: what a scanner advisory IS, set by its adapter from the scanner's raw output and by nothing else: the advisory ids (the primary id and the aliases the scanner wrote, sorted and distinct, at most 32; with more, `ids_over_bound` gives their number instead), the ecosystem in OSV's names, the package, the installed version, and the location only where the scanner wrote one. A field the scanner did not write, or that the display neutralizer would change, is absent. Beside the fingerprint, never in it. Read only from tool-sourced findings."
+              },
               "path_context": {
                 "type": "string",
                 "enum": ["test", "dev_manifest"],

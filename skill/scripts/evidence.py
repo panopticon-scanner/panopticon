@@ -373,6 +373,50 @@ def artifact_term(finding):
     return pkg if isinstance(pkg, str) and pkg else None
 
 
+#: #3773: `tools.base.advisory_record` writes it; `advisory_record` below reads it.
+ADVISORY_RECORD = "advisory_record"
+ADVISORY_RECORD_KIND = "vulnerability"
+_ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "location")
+#: What a record needs before two scanners' reports of it may be one release.
+_RELEASE_FIELDS = ("ecosystem", "package", "version")
+
+
+def advisory_record(finding):
+    """The advisory record a scanner's adapter set on this finding, or None (#3773).
+
+    None unless the finding is tool-sourced -- an agent's `tool_evidence` never
+    reaches an identity, as for `artifact_term` -- and the record has the shape the
+    one writer gives it: kind `vulnerability`, `ids` a list of non-empty strings,
+    each text field a non-empty string, `ids_over_bound` an int. A record in any
+    other shape is unreadable, not partly read."""
+    if not is_tool_sourced(finding):
+        return None
+    record = _tool_evidence(finding).get(ADVISORY_RECORD)
+    if not isinstance(record, dict) or record.get("kind") != ADVISORY_RECORD_KIND:
+        return None
+    ids = record.get("ids", [])
+    if not (isinstance(ids, list) and all(isinstance(one, str) and one for one in ids)):
+        return None
+    if any(key in record and not (isinstance(record[key], str) and record[key])
+           for key in _ADVISORY_RECORD_TEXT):
+        return None
+    over = record.get("ids_over_bound", 0)
+    if isinstance(over, bool) or not isinstance(over, int):
+        return None
+    return record
+
+
+def has_release_identity(record):
+    """Whether a record read by `advisory_record` may be joined with another
+    scanner's report of the same release (#3773): it names at least one advisory id,
+    an ecosystem, a package and an installed version. Trivy (no ecosystem), npm-audit
+    v2 (ranges, no version), and a record missing an id or a package never may."""
+    return (isinstance(record, dict) and record.get("kind") == ADVISORY_RECORD_KIND
+            and bool(record.get("ids"))
+            and all(isinstance(record.get(key), str) and record.get(key)
+                    for key in _RELEASE_FIELDS))
+
+
 # #3368: on a finding whose `category` the report filled in from the catalog. Ours, never an agent's.
 CATEGORY_SOURCE = "category_source"
 
