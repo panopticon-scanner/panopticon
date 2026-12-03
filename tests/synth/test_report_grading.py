@@ -405,7 +405,7 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         self.assertEqual({"health": sure["summary"]["health"]["score"], "grade": "D",
                           "severity": "CRITICAL", "count": 1, "total": 1,
                           "ids": [unsure["findings"][0]["id"]],
-                          "note": "1 unconfirmed CRITICAL: health %.1f (grade D) if confirmed"
+                          "note": "1 unconfirmed CRITICAL: health %s (grade D) if confirmed"
                                   % sure["summary"]["health"]["score"]}, said)
         self.assertEqual("S", unsure["summary"]["overall_grade"])
         self.assertNotIn("if_confirmed", sure["summary"])
@@ -483,9 +483,41 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         for reason, expected in (("unverified_tool", "CRITICAL"),
                                  ("unconfirmed_coverage_absence", "MEDIUM")):
             with self.subTest(reason=reason):
-                capped = dict(_at_line("AG-001", "MEDIUM"),
+                capped = dict(_scanner("SC-001", "MEDIUM"),
                               severity_cap={"from": "CRITICAL", "reason": reason})
                 self.assertEqual(expected, grading_mod._as_confirmed(capped)["severity"])
+
+    def test_an_agent_cannot_forge_the_cap_a_confirmation_lifts(self):
+        # #3811 r1 M-1: an agent LOW carrying `severity_cap {from: CRITICAL, reason:
+        # unverified_tool}` read "1 CRITICAL ... if confirmed" in the terminal and on
+        # the page. The loader strips the field; `_as_confirmed` reads it only on a
+        # scanner's finding, so a copy that skipped the loader lifts nothing either.
+        import contextlib
+        import io
+        import scripts.html_report as html_report
+        forged = dict(_at_line("AG-001", "LOW"),
+                      severity_cap={"from": "CRITICAL", "reason": "unverified_tool"})
+        self.assertIn("severity_cap", findings_mod.AGENT_FORBIDDEN_FIELDS)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            loaded = findings_mod.agent_finding(forged)
+        self.assertNotIn("severity_cap", loaded)
+        self.assertIn("stripped self-asserted 'severity_cap'", said.getvalue())
+        report = _report_with([loaded], lines=500)
+        self.assertEqual("LOW", report["summary"]["if_confirmed"]["severity"])
+        for text in (render_mod.render_summary(report), html_report.render(report)):
+            self.assertNotIn("CRITICAL: health", text)
+        self.assertEqual("LOW", grading_mod._as_confirmed(forged)["severity"])
+
+    def test_the_note_and_the_printed_line_give_the_same_health(self):
+        # #3811 r1: the note said 99.8 where the line said 99.75. Both give the score
+        # as the headline does, to its two places.
+        report = _report_with([_at_line("AG-001", "MEDIUM", 1), _at_line("AG-002", "LOW", 2)],
+                              {"AG-001": "CONFIRMED"}, lines=500)
+        said = report["summary"]["if_confirmed"]
+        self.assertNotEqual(round(said["health"], 1), said["health"])
+        self.assertIn("health %s " % said["health"], said["note"])
+        self.assertIn("health %s / 100" % said["health"],
+                      render_mod.unconfirmed_text(report["summary"]))
 
     def test_the_ids_are_bounded(self):
         report = _report_with([_at_line("AG-%03d" % n, "LOW", n) for n in range(1, 61)])
@@ -493,6 +525,14 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
         self.assertEqual(60, said["total"])
         self.assertEqual(grading_mod.IF_CONFIRMED_IDS, len(said["ids"]))
         self.assertEqual(50, grading_mod.IF_CONFIRMED_IDS)
+
+    def test_the_letter_alone_can_move(self):
+        # #3811 r1 nit: at a very large target one CRITICAL leaves the two-place score
+        # where it is, and confirming it still caps the letter (#3230), so it is said.
+        said = grading_mod.if_confirmed(100.0, 10 ** 9, [], [_at_line("AG-001", "CRITICAL")])
+        self.assertEqual(100.0, said["health"])
+        self.assertEqual("D", said["grade"])
+        self.assertEqual(("CRITICAL", 1), (said["severity"], said["count"]))
 
     def test_no_score_no_field(self):
         # #3220: no review cell answered, so there is no score to restate.

@@ -814,7 +814,10 @@ def _as_confirmed(finding):
     the scanner's own severity when only the want of a confirmation capped it (#3231)."""
     cap = finding.get("severity_cap")
     severity = finding.get("severity")
-    if (isinstance(cap, dict) and cap.get("reason") == _LIFTED_BY_CONFIRMATION
+    # Only a scanner's finding carries this cap (#3231); an agent's is forbidden at the
+    # loader (#3811 r1 M-1), and is not read here either way.
+    if (evidence_mod.is_tool_sourced(finding)
+            and isinstance(cap, dict) and cap.get("reason") == _LIFTED_BY_CONFIRMATION
             and cap.get("from") in HEALTH_WEIGHTS):
         severity = cap["from"]
     return dict(finding, severity=severity,
@@ -850,7 +853,7 @@ def if_confirmed(score, total_loc, gate_eligible, unconfirmed):
     return {"health": health, "grade": grade, "severity": worst, "count": count,
             "total": len(taken),
             "ids": [f.get("id") for f in taken[:IF_CONFIRMED_IDS]],
-            "note": "%s: health %.1f (grade %s) if confirmed" % (said, health, grade)}
+            "note": "%s: health %s (grade %s) if confirmed" % (said, health, grade)}
 
 
 def _parent_of(g):
