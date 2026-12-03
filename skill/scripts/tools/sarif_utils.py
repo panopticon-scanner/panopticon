@@ -416,18 +416,20 @@ def _trivy_record(run, res, rule_id, rule_tags):
     Only a rule tagged `vulnerability` and not `secret` is one (a misconfiguration
     has no capture and is left out). The package and the installed version are read
     here, from the raw message before any display limit, and nowhere else. Trivy's
-    SARIF names no ecosystem, so the record has none."""
+    SARIF names no ecosystem, so the record has none. A package or version line the
+    message holds more than once is left out."""
     if not (isinstance(rule_tags, list) and TRIVY_VULNERABILITY_TAG in rule_tags
             and SECRET_KIND not in rule_tags):
         return None
     message = res.get("message")
     text = message.get("text") if isinstance(message, dict) else None
     text = text if isinstance(text, str) else ""
-    package = _TRIVY_PACKAGE_LINE.search(text)
-    version = _TRIVY_VERSION_LINE.search(text)
+    packages = _TRIVY_PACKAGE_LINE.findall(text)
+    versions = _TRIVY_VERSION_LINE.findall(text)
+    # A line that occurs twice is dropped, not guessed between (#3825 r1 F1).
     return advisory_record(ids=[rule_id],
-                           package=package.group(1) if package else None,
-                           version=version.group(1) if version else None,
+                           package=packages[0] if len(packages) == 1 else None,
+                           version=versions[0] if len(versions) == 1 else None,
                            scanner_location=_trivy_location(run, res))
 
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,

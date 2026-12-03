@@ -17,15 +17,20 @@
     only for the crates.io registry source). For dependency-check, from its one purl at the
     highest confidence, through a fixed type table. Maven is written `namespace:name`, as OSV
     does, and a purl with `%`, `?`, `#`, no version or no Maven namespace is refused, not decoded.
-    Trivy's SARIF names none.
+    Its ecosystem, package and version come together or not at all. Trivy's SARIF names none.
   - Trivy's package and installed version are read from its raw message before the display
-    limit. Only rules tagged `vulnerability` (and not `secret`) get a record.
+    limit, each from one whole line; a line the message holds twice is left out. Only rules
+    tagged `vulnerability` (and not `secret`) get a record.
+  - bundler-audit's `cve` and `ghsa` get their prefixes back only in their exact shape
+    (`2026-33168`, `v55j-83pf-r9cq`); any other value is dropped.
   - No record: npm-audit v1 and bundler-audit's text fallback and `insecure_source` (none has a
-    capture here), and Trivy secrets and misconfigurations. npm-audit v2 has ids and no version
+    capture here), Trivy secrets and misconfigurations, and osv-scanner's informational
+    advisories (`unmaintained`, `unsound`), as cargo-audit's warnings have none. A `MAL-`
+    advisory is a vulnerability. npm-audit v2 has ids and no version
     (it writes ranges), so it is never one release with another scanner's report.
-  - `evidence.advisory_record` reads it from tool-sourced findings only and refuses a malformed
-    one. An agent's finding carrying one reads as none, through `agent_finding` and the loader
-    alike.
+  - `evidence.advisory_record` reads it from tool-sourced findings only, refuses any record the
+    report schema would refuse (and unsorted ids), and returns a copy. An agent's finding
+    carrying one reads as none, through `agent_finding` and the loader alike.
 - **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
   - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
     match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->

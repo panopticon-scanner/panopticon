@@ -17,6 +17,7 @@ from tests._test_helpers import first, only
 import scripts.evidence as evidence_mod
 import scripts.synth.findings as findings_mod
 import scripts.tools.base as base
+import scripts.tools.sarif_utils as sarif_utils
 from scripts.tools import ADAPTERS
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -163,6 +164,55 @@ def test_bundler_audit_insecure_source_and_the_text_fallback_carry_none():
     assert _record(only(fallback)) is None
 
 
+@pytest.mark.parametrize("cve, ghsa, expected", [
+    ("2026-33168", "v55j-83pf-r9cq", ["CVE-2026-1", "CVE-2026-33168", "GHSA-v55j-83pf-r9cq"]),
+    # #3825 r1 F4: never an id the scanner did not write.
+    ("CVE-2026-33168", "GHSA-v55j-83pf-r9cq", ["CVE-2026-1"]),
+    ("2026-33168 ", "v55j-83pf", ["CVE-2026-1"]),
+    ("26-33168", "V55J-83PF-R9CQ", ["CVE-2026-1"]),
+    ("2026-33168\n", "aaaa-bbbb-cccc", ["CVE-2026-1"]),
+    ("x", "y", ["CVE-2026-1"]),
+    ("2026-33168x", "v55j-83pf-r9cqq", ["CVE-2026-1"]),      # the whole value, not a prefix
+    (None, 7, ["CVE-2026-1"]),
+])
+def test_bundler_audit_prefixes_only_a_cve_or_ghsa_of_the_exact_shape(cve, ghsa, expected):
+    finding = only(_parse("bundler-audit", {"results": [{
+        "type": "unpatched_gem", "gem": {"name": "rack", "version": "2.0.0"},
+        "advisory": {"id": "CVE-2026-1", "cve": cve, "ghsa": ghsa, "title": "t"}}]}))
+    assert _record(finding)["ids"] == expected
+
+
+def _osv(vuln):
+    return {"results": [{"source": {"path": "/src/Cargo.lock", "type": "lockfile"},
+                         "packages": [{"package": {"name": "x", "version": "1.0.0",
+                                                   "ecosystem": "crates.io"},
+                                       "vulnerabilities": [vuln], "groups": []}]}]}
+
+
+@pytest.mark.parametrize("informational", ["unmaintained", "unsound", "notice"])
+def test_an_osv_informational_advisory_carries_none(informational):
+    """#3825 r1 F6: a notice is not a vulnerability, as cargo-audit's warnings are not."""
+    finding = only(_parse("osv-scanner", _osv({
+        "id": "RUSTSEC-2099-0002", "aliases": ["GHSA-v55j-83pf-r9cq"],
+        "database_specific": {"informational": informational}})))
+    assert _record(finding) is None
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"informational": None},
+                                      {"informational": ""}, {"severity": "HIGH"}, "x"])
+def test_an_osv_advisory_that_is_not_informational_keeps_its_record(metadata):
+    finding = only(_parse("osv-scanner", _osv({
+        "id": "RUSTSEC-2099-0003", "database_specific": metadata})))
+    assert _record(finding)["ids"] == ["RUSTSEC-2099-0003"]
+
+
+def test_an_osv_malicious_package_advisory_is_a_vulnerability():
+    finding = only(_parse("osv-scanner", _osv({"id": "MAL-2099-1", "aliases": []})))
+    assert _record(finding) == {"kind": "vulnerability", "ids": ["MAL-2099-1"],
+                                "ecosystem": "crates.io", "package": "x",
+                                "version": "1.0.0", "scanner_location": "/src/Cargo.lock"}
+
+
 def test_npm_audit_v1_carries_none():
     findings = _parse("npm-audit", {"advisories": {"1": {
         "id": 1, "module_name": "lodash", "vulnerable_versions": "<4.17.21",
@@ -176,6 +226,7 @@ def test_npm_audit_v1_carries_none():
     "https://github.com/advisories/GHSA-35jh-r3h4-6jhm?x=1",
     "http://github.com/advisories/GHSA-35jh-r3h4-6jhm",
     "https://github.com/advisories/GHSA-35JH-R3H4-6JHM",
+    "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",      # outside GHSA's alphabet
     "https://evil.invalid/https://github.com/advisories/GHSA-35jh-r3h4-6jhm",
     None, 7,
 ])
@@ -215,6 +266,20 @@ def test_dependency_check_without_one_clean_top_purl_has_no_release(packages):
     assert record == {"kind": "vulnerability", "ids": ["CVE-2099-5"]}
 
 
+@pytest.mark.parametrize("purl", [
+    "pkg:maven/o/a\x1b[2J@1.0",                       # the package would be escaped
+    "pkg:maven/o/a@1.0\x1b[2J",                       # the version would be
+    "pkg:maven/o/" + "a" * 2001 + "@1.0",             # the package would be cut
+    "pkg:maven/o/a@" + "1" * 2001,
+    "pkg:maven/o/a @1.0",                             # a trailing space would be collapsed
+])
+def test_dependency_check_gives_a_whole_release_or_none(purl):
+    """#3825 r1 F2: a field the record would drop takes the other two with it."""
+    record = _record(only(_parse("dependency-check",
+                                 _dc([{"id": purl, "confidence": "HIGH"}]))))
+    assert record == {"kind": "vulnerability", "ids": ["CVE-2099-5"]}
+
+
 def test_dependency_check_takes_the_one_purl_at_the_highest_confidence():
     record = _record(only(_parse("dependency-check", _dc([
         {"id": "pkg:maven/o/low@1.0", "confidence": "LOW"},
@@ -251,6 +316,28 @@ def test_trivy_records_only_a_vulnerability_rule(tags):
 def test_trivy_text_that_does_not_parse_leaves_package_and_version_out():
     record = _record(only(_parse("trivy", _trivy(["vulnerability"], "lodash is old"))))
     assert record == {"kind": "vulnerability", "ids": ["CVE-2099-6"]}
+
+
+@pytest.mark.parametrize("text, expected", [
+    # #3825 r1 F1: a line the message holds twice is dropped, not guessed between.
+    ("Package: a\nPackage: b\nInstalled Version: 1.0.0", {"version": "1.0.0"}),
+    ("Package: a\nInstalled Version: 1\nInstalled Version: 2", {"package": "a"}),
+    ("Package: a\nPackage: a\nInstalled Version: 1", {"version": "1"}),
+    # F3: only a whole line that starts with the label is read.
+    ("xPackage: y\nInstalled Version: 1", {"version": "1"}),
+    ("Package: a\nsee Installed Version: 1", {"package": "a"}),
+    (" Package: a\nNot Installed Version: 1", {}),
+])
+def test_trivy_reads_one_whole_line_for_each_of_package_and_version(text, expected):
+    record = _record(only(_parse("trivy", _trivy(["vulnerability"], text))))
+    assert record == dict({"kind": "vulnerability", "ids": ["CVE-2099-6"]}, **expected)
+
+
+def test_only_trivy_gets_a_record_from_a_vulnerability_tag():
+    sarif = _trivy(["vulnerability"], TRIVY_TEXT, {"ROOTPATH": {"uri": "file:///src/"}})
+    for tool, prefix in sarif_utils.PREFIX.items():
+        finding = only(sarif_utils.sarif_to_findings(sarif, tool, "g", prefix))
+        assert (_record(finding) is not None) == (tool == "trivy"), tool
 
 
 def test_trivy_reads_the_raw_message_past_the_display_limit():
@@ -330,11 +417,56 @@ def test_an_agent_cannot_carry_a_record_through_the_loader():
     dict(FORGED, ids=[""]), dict(FORGED, ids=[1]), dict(FORGED, version=""),
     dict(FORGED, package=None), dict(FORGED, ids_over_bound=True),
     dict(FORGED, ids_over_bound="40"),
+    # #3825 r1 F5: whatever the schema would refuse.
+    dict(FORGED, ids=[]),
+    dict(FORGED, ids=["CVE-2099-%02d" % i for i in range(33)]),
+    dict(FORGED, ids=["CVE-2", "CVE-1"]),
+    dict(FORGED, ids=["CVE-1", "CVE-1"]),
+    dict(FORGED, ids_over_bound=40),                       # beside `ids`
+    {"kind": "vulnerability", "ids_over_bound": 32},
+    {"kind": "vulnerability", "ids_over_bound": 33.0},
+    dict(FORGED, location="/src/go.mod"),
+    dict(FORGED, tool="osv-scanner"),
 ])
 def test_a_malformed_record_is_unreadable_not_partly_read(record):
     finding = {"source": "tool:osv-scanner",
                "tool_evidence": {base.ADVISORY_RECORD: record}}
     assert evidence_mod.advisory_record(finding) is None
+
+
+@pytest.mark.parametrize("record", [
+    FORGED, {"kind": "vulnerability"}, {"kind": "vulnerability", "ids_over_bound": 33},
+    dict(FORGED, ids=["CVE-2099-%02d" % i for i in range(32)]),
+    dict(FORGED, scanner_location="/src/go.mod"),
+])
+def test_the_reader_returns_a_copy_of_a_record_the_schema_accepts(record):
+    finding = {"source": "tool:osv-scanner", "tool_evidence": {base.ADVISORY_RECORD: record}}
+    read = evidence_mod.advisory_record(finding)
+    assert read == record and read is not record
+    if "ids" in read:
+        read["ids"].append("CVE-2099-99")
+    read["package"] = "other"
+    assert evidence_mod.advisory_record(finding) == record
+
+
+def test_the_reader_and_the_schema_refuse_the_same_records():
+    """What the reader refuses the schema refuses, and what it reads the schema takes.
+    (Order is the one rule a schema cannot state: the reader alone refuses unsorted ids.)"""
+    import jsonschema
+    with open(os.path.join(os.path.dirname(os.path.dirname(_HERE)), "skill", "reference",
+                           "report-schema.json"), encoding="utf-8") as fh:
+        schema = json.load(fh)["properties"]["findings"]["items"]["properties"][
+            "tool_evidence"]["properties"][base.ADVISORY_RECORD]
+    cases = [FORGED, {"kind": "vulnerability"}, {"kind": "vulnerability", "ids_over_bound": 33},
+             dict(FORGED, ids=[]), dict(FORGED, ids=["a"] * 2), dict(FORGED, tool="x"),
+             {"kind": "vulnerability", "ids_over_bound": 32}, dict(FORGED, version=""),
+             dict(FORGED, ids=["CVE-%02d" % i for i in range(33)]), dict(FORGED, kind="secret")]
+    for tool in ADVISORY_TOOLS:
+        cases += [r for f in _golden(tool) if (r := _record(f)) is not None]
+    for record in cases:
+        finding = {"source": "tool:x", "tool_evidence": {base.ADVISORY_RECORD: record}}
+        accepted = not list(jsonschema.Draft7Validator(schema).iter_errors(record))
+        assert (evidence_mod.advisory_record(finding) is not None) == accepted, record
 
 
 @pytest.mark.parametrize("missing", ["ids", "ecosystem", "package", "version"])
@@ -350,3 +482,4 @@ def test_a_release_identity_needs_ids_ecosystem_package_and_version(missing):
 def test_the_writer_and_the_reader_agree_on_the_names():
     assert base.ADVISORY_RECORD == evidence_mod.ADVISORY_RECORD
     assert base.ADVISORY_RECORD_KIND == evidence_mod.ADVISORY_RECORD_KIND
+    assert base.ADVISORY_IDS_MAX == evidence_mod.ADVISORY_IDS_MAX

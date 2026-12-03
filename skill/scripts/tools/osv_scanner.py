@@ -129,6 +129,15 @@ def every_range_ends(vuln: dict, package: dict) -> bool:
     return ours > 0
 
 
+def _informational(vuln: dict) -> bool:
+    """#3825 r1 F6: a notice, not a vulnerability -- `database_specific.informational`
+    set (RustSec's `unmaintained`, `unsound`). It gets no advisory record, as
+    cargo-audit leaves its `warnings` unparsed, so the two scanners agree and the
+    count is of vulnerabilities. A `MAL-` advisory is not informational."""
+    metadata = vuln.get("database_specific")
+    return isinstance(metadata, dict) and bool(metadata.get("informational"))
+
+
 def _database_severity(vuln: dict) -> str | None:
     metadata = vuln.get("database_specific")
     if not isinstance(metadata, dict):
@@ -303,7 +312,7 @@ class OsvScannerAdapter:
                             "ranges_end": every_range_ends(vuln, pkg) or None,
                             # #3773: as written -- the ecosystem suffix (`Debian:12`)
                             # kept, the source path with its mount prefix.
-                            ADVISORY_RECORD: advisory_record(
+                            ADVISORY_RECORD: None if _informational(vuln) else advisory_record(
                                 ids=[vuln_id, *(aliases if isinstance(aliases, list) else [])],
                                 ecosystem=pkg.get("ecosystem"), package=pkg.get("name"),
                                 version=pkg.get("version"), scanner_location=path),

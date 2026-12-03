@@ -2287,7 +2287,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {"type": "string", "enum": ["vulnerability"]},
-                  "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32},
+                  "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32, "uniqueItems": true},
                   "ids_over_bound": {"type": "integer", "minimum": 33},
                   "ecosystem": {"type": "string", "minLength": 1},
                   "package": {"type": "string", "minLength": 1},

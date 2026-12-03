@@ -377,33 +377,49 @@ def artifact_term(finding):
 ADVISORY_RECORD = "advisory_record"
 ADVISORY_RECORD_KIND = "vulnerability"
 _ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
+_ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound") + _ADVISORY_RECORD_TEXT)
+#: The most ids a record carries; `tools.base.ADVISORY_IDS_MAX` writes to it.
+ADVISORY_IDS_MAX = 32
 #: What a record needs before two scanners' reports of it may be one release.
 _RELEASE_FIELDS = ("ecosystem", "package", "version")
 
 
 def advisory_record(finding):
-    """The advisory record a scanner's adapter set on this finding, or None (#3773).
+    """A COPY of the advisory record a scanner's adapter set on this finding, or None
+    (#3773).
 
     None unless the finding is tool-sourced -- an agent's `tool_evidence` never
-    reaches an identity, as for `artifact_term` -- and the record has the shape the
-    one writer gives it: kind `vulnerability`, `ids` a list of non-empty strings,
-    each text field a non-empty string, `ids_over_bound` an int. A record in any
-    other shape is unreadable, not partly read."""
+    reaches an identity, as for `artifact_term` -- and the record is one the report
+    schema accepts, which is what the one writer gives (#3825 r1 F5): only its own
+    keys; kind `vulnerability`; `ids` a sorted, distinct list of 1 to
+    `ADVISORY_IDS_MAX` non-empty strings; `ids_over_bound` an int above that bound
+    and never beside `ids`; each text field a non-empty string. A record in any
+    other shape is unreadable, not partly read. A copy, so no reader can change
+    what the next one reads."""
     if not is_tool_sourced(finding):
         return None
     record = _tool_evidence(finding).get(ADVISORY_RECORD)
-    if not isinstance(record, dict) or record.get("kind") != ADVISORY_RECORD_KIND:
+    if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS
+            or record.get("kind") != ADVISORY_RECORD_KIND):
         return None
-    ids = record.get("ids", [])
-    if not (isinstance(ids, list) and all(isinstance(one, str) and one for one in ids)):
-        return None
+    if "ids" in record:
+        ids = record["ids"]
+        if not (isinstance(ids, list) and 1 <= len(ids) <= ADVISORY_IDS_MAX
+                and all(isinstance(one, str) and one for one in ids)
+                and ids == sorted(set(ids))):
+            return None
+    if "ids_over_bound" in record:
+        over = record["ids_over_bound"]
+        if ("ids" in record or isinstance(over, bool) or not isinstance(over, int)
+                or over <= ADVISORY_IDS_MAX):
+            return None
     if any(key in record and not (isinstance(record[key], str) and record[key])
            for key in _ADVISORY_RECORD_TEXT):
         return None
-    over = record.get("ids_over_bound", 0)
-    if isinstance(over, bool) or not isinstance(over, int):
-        return None
-    return record
+    copy = dict(record)
+    if "ids" in copy:
+        copy["ids"] = list(copy["ids"])
+    return copy
 
 
 def has_release_identity(record):

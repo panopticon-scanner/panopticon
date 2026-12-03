@@ -27,12 +27,18 @@ RUBYGEMS = "RubyGems"
 UNPATCHED_GEM = "unpatched_gem"
 
 
+_UNPREFIXED = {"CVE-": re.compile(r"\d{4}-\d+"),
+               "GHSA-": re.compile(r"[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")}
+
+
 def _prefixed(prefix, value):
     """bundler-audit writes `cve` and `ghsa` without their prefixes (`2026-33168`,
-    `v55j-83pf-r9cq`). The prefix is put back; the value is the scanner's own."""
-    if not isinstance(value, str) or not value:
+    `v55j-83pf-r9cq`). The prefix is put back on a value of exactly that shape;
+    anything else is dropped, so no id is written that the scanner did not write
+    (#3825 r1 F4)."""
+    if not isinstance(value, str) or not _UNPREFIXED[prefix].fullmatch(value):
         return None
-    return value if value.startswith(prefix) else prefix + value
+    return prefix + value
 
 class BundlerAuditAdapter:
     name = "bundler-audit"

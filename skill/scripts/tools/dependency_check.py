@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 from scripts import plan_contract
-from .base import (ADVISORY_RECORD, INERT_CUT, advisory_record, OutputCapExceeded, has_any_file, inert_text,
+from .base import (ADVISORY_RECORD, INERT_CUT, _kept_whole, advisory_record, OutputCapExceeded, has_any_file, inert_text,
                    make_finding, normalize_severity, omit_none,
                    parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import read_capped_report, run_tool
@@ -156,7 +156,9 @@ def _release_of(dep):
     top = max(rank for rank, _ in ranked)
     best = [purl for rank, purl in ranked if rank == top]
     released = _purl_release(best[0]) if len(best) == 1 else None
-    if released is None:
+    # All three or none (#3825 r1 F2): a package the record would drop must not
+    # leave an ecosystem and a version behind it as half a release.
+    if released is None or any(_kept_whole(value) is None for value in released):
         return {}
     ecosystem, package, version = released
     return {"ecosystem": ecosystem, "package": package, "version": version}
