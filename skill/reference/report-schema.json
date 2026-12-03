@@ -1393,6 +1393,21 @@
           },
           "description": "#3667 (owner ruling): verify work this run left undone, one reason per entry, e.g. \"145 tool findings unanswered by their advisors\" or \"3 findings unanswered by their verify advisors\" (owed agent claims, e.g. when every verify launch failed). Any entry holds the letter back as provisional_grade (overall_grade null), makes coverage NOT CERTIFIED and a PASS gate INCONCLUSIVE, and is named in coverage_note. The unanswered findings stay in the report as tool_reported. Empty when nothing was left undone."
         },
+        "if_confirmed": {
+          "type": "object",
+          "description": "#3750: what health and the letter would be if every unconfirmed finding were confirmed. Unconfirmed means active (not rejected), not kept out by the path-context rule (#3755), and not counted now: needs_more_info, unverified, tool_reported or corroborated under the default policy (empty under --gate-unverified). Each is taken at the severity a confirmation would leave (a scanner hit capped at MEDIUM for want of one, #3231, at the scanner's severity). Present only when the score or the letter would differ, and never without a score. A disclosure: the gate, certification, health, the letter and provisional_grade do not read it.",
+          "required": ["health", "grade", "severity", "count", "total", "ids", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "health": {"type": "number", "minimum": 0, "maximum": 100, "description": "summary.health.score, recomputed with them."},
+            "grade": {"type": ["string", "null"], "enum": ["S", "A", "B", "C", "D", "F", "X", null], "description": "The letter, recomputed with them, severity cap included (JSON only while the letter is)."},
+            "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"], "description": "The worst severity among them, as confirmed."},
+            "count": {"type": "integer", "minimum": 1, "description": "How many are at that severity."},
+            "total": {"type": "integer", "minimum": 1, "description": "How many there are."},
+            "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "Their ids, worst first, at most 50."},
+            "note": {"type": "string"}
+          }
+        },
         "grade_cap": {
           "type": [
             "object",

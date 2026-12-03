@@ -13,6 +13,7 @@ from . import backups as backups_mod
 from . import coverage_io
 from . import health_basis
 from . import findings as findings_mod
+from . import severity_cap as severity_cap_mod
 from . import verdict_scope as verdict_scope_mod
 
 
@@ -800,6 +801,61 @@ def apply_severity_cap(band_grade, cap):
         "note": "capped from %s by %d confirmed %s" % (band_grade, cap["count"],
                                                       cap["severity"])}
 
+# #3750: how many ids `summary.if_confirmed` names, worst first. `total` is always exact.
+IF_CONFIRMED_IDS = 50
+_WORST_FIRST = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+# The cap an advisor's CONFIRMED lifts (#3231), so a confirmed finding has the severity
+# it names.
+_LIFTED_BY_CONFIRMATION = severity_cap_mod.UNVERIFIED_TOOL
+
+
+def _as_confirmed(finding):
+    """A copy of `finding` as an advisor's CONFIRMED would leave it: confirmed, and at
+    the scanner's own severity when only the want of a confirmation capped it (#3231)."""
+    cap = finding.get("severity_cap")
+    severity = finding.get("severity")
+    # Only a scanner's finding carries this cap (#3231); an agent's is forbidden at the
+    # loader (#3811 r1 M-1), and is not read here either way.
+    if (evidence_mod.is_tool_sourced(finding)
+            and isinstance(cap, dict) and cap.get("reason") == _LIFTED_BY_CONFIRMATION
+            and cap.get("from") in HEALTH_WEIGHTS):
+        severity = cap["from"]
+    return dict(finding, severity=severity,
+                evidence=dict(finding.get("evidence") or {}, status="advisor_confirmed"))
+
+
+def if_confirmed(score, total_loc, gate_eligible, unconfirmed):
+    """#3750: `summary.if_confirmed`, or None.
+
+    Health and the letter read only what counts (`gate_eligible`), so one CRITICAL an
+    advisor answered NEEDS_MORE_INFO in one run and CONFIRMED in the next moved the
+    letter two bands. This restates both, by the same functions, with every finding
+    in `unconfirmed` taken as confirmed (`verdicts._partition_gate` chose them: in the
+    active, so not rejected, and not kept out by where it is). Present only when the
+    score or the letter would differ; None when there is no score (#3220). It is a
+    disclosure: nothing reads it to decide anything."""
+    if score is None or not unconfirmed:
+        return None
+    taken = [_as_confirmed(f) for f in unconfirmed]
+    everything = list(gate_eligible) + taken
+    health = health_stats(total_loc, everything)["score"]
+    grade, _cap = apply_severity_cap(health_grade(health), severity_cap(everything))
+    now, _cap = apply_severity_cap(health_grade(score), severity_cap(gate_eligible))
+    if health == score and grade == now:
+        return None
+    taken.sort(key=lambda f: (_WORST_FIRST.index(f["severity"])
+                              if f.get("severity") in _WORST_FIRST else len(_WORST_FIRST),
+                              str(f.get("id"))))
+    worst = taken[0].get("severity")
+    count = sum(1 for f in taken if f.get("severity") == worst)
+    said = ("%d unconfirmed %s" % (count, worst) if count == len(taken)
+            else "%d unconfirmed (worst: %d %s)" % (len(taken), count, worst))
+    return {"health": health, "grade": grade, "severity": worst, "count": count,
+            "total": len(taken),
+            "ids": [f.get("id") for f in taken[:IF_CONFIRMED_IDS]],
+            "note": "%s: health %s (grade %s) if confirmed" % (said, health, grade)}
+
+
 def _parent_of(g):
     """Resolve a groups_meta entry's parent review-unit.
 
@@ -939,6 +995,8 @@ def grade_report(run, resolved, reconciled, verify_ledger=None):
         risk = None
     overall, grade_cap = apply_severity_cap(health_grade(health["score"]),
                                             severity_cap(gate_eligible))
+    restated = if_confirmed(health["score"], health["total_loc"], gate_eligible,
+                            getattr(resolved, "unconfirmed", ()))
     coverages = getattr(reconciled, "coverages", None)
     shortfalls = grade_shortfalls(resolved, (getattr(reconciled, "coverage", None) or {})
                                   .get("backups"), verify_ledger)
@@ -991,6 +1049,8 @@ def grade_report(run, resolved, reconciled, verify_ledger=None):
         # The health score uses gate-eligible defects and the reviewed scope's
         # non-blank LoC; the same score supplies the headline letter above.
         "health": health,
+        # #3750: what the unconfirmed findings would do to health and the letter.
+        **({"if_confirmed": restated} if restated else {}),
         "evidence_stats": findings_mod.evidence_stats(resolved.findings),
         "evidence_stats_population": "all",
         "counts": {

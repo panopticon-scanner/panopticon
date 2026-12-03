@@ -324,7 +324,10 @@ AGENT_FORBIDDEN_FIELDS = ("source", "reinforced", "corroborated", "corroborated_
                           # #3755: what the controller says of a row its gate left out.
                           "gate",
                           # #3754: what the controller and the advisor say of a severity.
-                          "severity_ceiling", "severity_outside_range", "severity_assessed")
+                          "severity_ceiling", "severity_outside_range", "severity_assessed",
+                          # #3811 r1 M-1: the cap a scanner's unconfirmed finding is
+                          # held under; `if_confirmed` lifts it.
+                          "severity_cap")
 
 
 def cell_panel(domain):

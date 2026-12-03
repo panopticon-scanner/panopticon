@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The report says what the unconfirmed findings would do (#3750).** Health and the letter read
+  only the findings an advisor confirmed, so in the 5.4.0 sweep one CRITICAL answered CONFIRMED in
+  five runs and NEEDS_MORE_INFO in one moved the letter between D and B. `summary.if_confirmed`
+  now gives the score and the letter with every unconfirmed finding taken as confirmed, with the
+  worst severity, the counts and the ids. It is present only when something would differ.
+  - Unconfirmed: active (not rejected), not kept out by the path-context
+    rule (#3755), and not counted now (`needs_more_info`, `unverified`, `tool_reported`,
+    `corroborated` under the default policy; nothing under `--gate-unverified`). A scanner hit
+    capped at MEDIUM for want of a confirmation (#3231) counts at the scanner's severity.
+  - The terminal and the page print it in the headline's block:
+    `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter stays in the JSON.
+  - A reviewer cannot write `severity_cap` itself: it is stripped from an agent finding on load,
+    and only a scanner finding's cap is lifted.
+  - Not changed: the gate, certification, health, the letter, `provisional_grade`.
 - **Tools image: two Node advisories closed (#3819).** They turned the scheduled security scan
   red from 2026-12-02. ESLint, its security plugin and the SARIF formatter report as before.
   - `minimatch` 11.0.1 to 11.0.9, through the image's own override. 11.0.0 to 11.0.6 compile a
