@@ -9,22 +9,31 @@ imports nothing from the folder it reads, and prints no text a report holds.
 
 INPUT. `ROOT/<repo>/<draft>/<run>/`, each run folder holding:
 
-- `report.json`, the run's final report. Continuation parts its `meta.parts` names are read
-  from the same folder, by file name only.
+- the run's final report, as exactly one file: `report.json`, or a single
+  `<tag>-report.json`. Two candidates are refused, because picking one would be a guess.
+  Continuation parts its `meta.parts` names are read from the same folder, by file name
+  only; a part that is the report itself, or is listed twice, is refused.
 - the config that run used, under the name a repo commits it by
   (`repo_config.CONFIG_NAMES[0]`; `--help` and every refusal spell it).
 
 Folder names are the only names printed, so each must be a plain label: letters, digits,
 `.`, `_` and `-`, at most 64, starting with a letter or digit. A hidden entry (a leading
-`.`) and a file where a folder is expected are ignored. A symlink is never followed.
+`.`) and a file where a folder is expected are ignored. A symlink is never followed. A
+name that is no label is refused by its level and position, and is not printed.
 
 WHAT IT REPORTS, per repo. A WITHIN pair is two runs of one draft: the review's own noise.
 A BETWEEN pair is two runs of different drafts.
 
 - The HIGH+CRITICAL set per run, for two populations: ALL ACTIVE (every HIGH or CRITICAL
-  finding the report holds) and GATE-ELIGIBLE (the ones the gate and the health score
-  count). Per pair, the Jaccard similarity of the two sets; then its mean, lowest and
-  highest within and between. Two empty sets are identical (1.0).
+  finding the report holds, less any marked rejected) and GATE-ELIGIBLE (the ones the gate
+  and the health score count). Per pair, the Jaccard similarity of the two sets; then its
+  mean, lowest and highest within and between. Two empty sets are identical (1.0).
+- GATE-ELIGIBLE is the gate's own rule (`verdicts.counts_on_its_own`), read off the
+  report: a confirmed evidence status (`evidence.GATE_ELIGIBLE_DEFAULT`), or any status but
+  rejected when the run's `summary.gate_policy` is `include_unverified`; and never a
+  finding its path took out of the gate (`gate.eligible: false`, #3755). This differs on
+  purpose from `matrix_stability.py`, which reads the evidence status alone: what the gate
+  counted is what this measurement is about.
 - The gate verdict per run, and how many pairs differ, within and between.
 - The health score per run, and the absolute difference per pair: mean, lowest and highest
   within and between; with each draft's range and the range over all runs.
@@ -49,7 +58,7 @@ FINDING IDENTITY. What makes two findings from two runs the same finding:
 A fixed bucket splits some citations that sit either side of an edge. It does so alike
 within and between drafts, so it lowers both similarities and leaves the headline be.
 
-MISSING, NOT SCORED. A run folder with no `report.json` is a missing run. A draft with
+MISSING, NOT SCORED. A run folder with no report file is a missing run. A draft with
 fewer than 2 runs is listed as missing. A repo left with one scored draft gets its within
 numbers and no between ones.
 
@@ -98,6 +107,8 @@ REFUSED = 2
 INTERNAL_ERROR = 3
 DEFAULT_LINE_BUCKET = 20
 REPORT_NAME = "report.json"
+REPORT_SUFFIX = "-report.json"          # `<tag>-report.json`, the name a run writes
+REPORT = "the report"                   # what a refusal calls it: its file name is the run's
 CONFIG_NAME = repo_config.CONFIG_NAMES[0]       # #1681: only repo_config spells the name
 # A report file is split near 800 KB (`render.write_report`); this is far above any one file.
 MAX_REPORT_BYTES = 64 * 1024 * 1024
@@ -137,8 +148,12 @@ def rules(bucket):
         "Line bucket: (line_start - 1) // %d, so lines 1-%d share a bucket and %d-%d the next. "
         "A finding with no line is in its file's one no-line bucket." % (
             bucket, bucket, bucket + 1, 2 * bucket),
-        "Populations: all active is every HIGH or CRITICAL finding the report holds; "
-        "gate-eligible is the ones the gate and the health score count.",
+        "Populations: all active is every HIGH or CRITICAL finding the report holds, less any "
+        "marked rejected; gate-eligible is the ones the gate and the health score count.",
+        "Gate-eligible, as the gate itself decides it: evidence status %s; or any status but "
+        "rejected when the run's gate policy is include_unverified; and never a finding its "
+        "path took out of the gate (the report marks it gate.eligible false)." % (
+            ", ".join(sorted(evidence.GATE_ELIGIBLE_DEFAULT))),
         "Pairs: within is two runs of one draft; between is two runs of different drafts.",
         "Jaccard: shared identities over all identities of the two sets; two empty sets "
         "score 1.0.",
@@ -155,8 +170,10 @@ def rules(bucket):
 # ---------------------------------------------------------------------------
 # Reading: files as data, never through a symlink, never quoted in an error.
 # ---------------------------------------------------------------------------
-def _folders(path, where):
-    """The label-named folders in `path`, sorted. Hidden entries and files are ignored."""
+def _folders(path, where, level):
+    """The label-named folders in `path`, sorted; `level` is what they are (repo, draft or
+    run). Hidden entries and files are ignored. A name that is no label is refused by its
+    level and position, never printed: it has not passed the check that makes it printable."""
     try:
         entries = sorted(os.scandir(path), key=lambda entry: entry.name)
     except OSError as exc:
@@ -167,21 +184,23 @@ def _folders(path, where):
             continue
         if entry.is_symlink():
             if os.path.isdir(entry.path):
-                raise Refused("%s holds a symlinked folder; symlinks are never followed, so "
-                              "copy the folder in" % where)
+                raise Refused("%s holds a symlinked %s folder; symlinks are never followed, so "
+                              "copy the folder in" % (where, level))
             continue
-        if not entry.is_dir(follow_symlinks=False):
-            continue
-        if not LABEL.fullmatch(entry.name):
-            raise Refused("%s holds a folder whose name is not a plain label (letters, digits, "
-                          "'.', '_' and '-', at most 64, starting with a letter or digit): %s"
-                          % (where, ascii(entry.name)[:80]))
-        names.append(entry.name)
+        if entry.is_dir(follow_symlinks=False):
+            names.append(entry.name)
+    for position, name in enumerate(names, 1):
+        if not LABEL.fullmatch(name):
+            raise Refused("%s: %s folder %d of %d (in name order) has a name that is not a plain "
+                          "label: letters, digits, '.', '_' and '-', at most 64, starting with a "
+                          "letter or digit" % (where, level, position, len(names)))
     return names
 
 
-def _read(path, limit, what, where, missing_ok=False):
-    """The text of the regular file at `path`; None for an absent one when `missing_ok`."""
+def _read(path, limit, what, where, missing_ok=False, seen=None):
+    """The text of the regular file at `path`; None for an absent one when `missing_ok`.
+    `seen` collects the identity of each file read for one run, and a file met twice is
+    refused: read again, its findings would be counted twice."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
@@ -193,12 +212,19 @@ def _read(path, limit, what, where, missing_ok=False):
         raise Refused("%s: %s cannot be opened; it must be a regular file, not a symlink (%s)"
                       % (where, what, exc.strerror or "unreadable"))
     try:
-        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        info = os.fstat(fd)
+        regular = stat.S_ISREG(info.st_mode)
     except OSError:
         regular = False
     if not regular:
         os.close(fd)
         raise Refused("%s: %s is not a regular file" % (where, what))
+    if seen is not None:
+        if (info.st_dev, info.st_ino) in seen:
+            os.close(fd)
+            raise Refused("%s: %s is a file this run already read (the report itself, or a "
+                          "part listed twice)" % (where, what))
+        seen.add((info.st_dev, info.st_ino))
     with os.fdopen(fd, "rb") as handle:
         data = handle.read(limit + 1)
     if len(data) > limit:
@@ -250,12 +276,14 @@ def _validate(validator, report, where):
     if places:
         more = len(places) - PLACES_SHOWN
         raise Refused("%s: %s does not match %s at: %s%s" % (
-            where, REPORT_NAME, validate_schema.REPORT_SCHEMA, "; ".join(places[:PLACES_SHOWN]),
+            where, REPORT, validate_schema.REPORT_SCHEMA, "; ".join(places[:PLACES_SHOWN]),
             " (and %d more)" % more if more > 0 else ""))
 
 
-def _with_parts(report, folder, where):
-    """`report` with the findings of its continuation parts added, or None when it has none."""
+def _with_parts(report, folder, where, report_name, seen):
+    """`report` with the findings of its continuation parts added, or None when it has none.
+    A part that is the report itself, or is listed twice, is refused: either would count
+    findings twice."""
     parts = report["meta"].get("parts") or []
     if not parts:
         return None
@@ -265,7 +293,12 @@ def _with_parts(report, folder, where):
         if (not isinstance(name, str) or name in ("", ".", "..") or "\x00" in name
                 or name != os.path.basename(name)):
             raise Refused("%s: %s is not named by a plain file name" % (where, what))
-        part = _json(_read(os.path.join(folder, name), MAX_REPORT_BYTES, what, where), what, where)
+        if name == report_name:
+            raise Refused("%s: %s names the report itself" % (where, what))
+        if name in parts[:number - 1]:
+            raise Refused("%s: %s is listed twice" % (where, what))
+        part = _json(_read(os.path.join(folder, name), MAX_REPORT_BYTES, what, where, seen=seen),
+                     what, where)
         if not isinstance(part, dict) or not isinstance(part.get("findings"), list):
             raise Refused("%s: %s has no findings list" % (where, what))
         findings.extend(part["findings"])
@@ -274,8 +307,28 @@ def _with_parts(report, folder, where):
 
 def _need(mapping, key, field, where):
     if key not in mapping or mapping[key] is None:
-        raise Refused("%s: %s has no %s" % (where, REPORT_NAME, field))
+        raise Refused("%s: %s has no %s" % (where, REPORT, field))
     return mapping[key]
+
+
+def _report_name(folder, where):
+    """The name of the run folder's ONE report file, or None for a folder with none (a
+    missing run). It is `report.json` or a single `<tag>-report.json`; two candidates are
+    refused, because picking one would be a guess."""
+    try:
+        names = sorted(name for name in os.listdir(folder) if not name.startswith("."))
+    except OSError as exc:
+        raise Refused("%s cannot be listed (%s)" % (where, exc.strerror or "unreadable"))
+    found = [name for name in names if name == REPORT_NAME or name.endswith(REPORT_SUFFIX)]
+    if len(found) > 1:
+        raise Refused("%s holds %d report files; a run folder holds exactly one, named %s or "
+                      "<tag>%s" % (where, len(found), REPORT_NAME, REPORT_SUFFIX))
+    if found:
+        return found[0]
+    if any(name.endswith(".json") for name in names):
+        raise Refused("%s holds JSON files but no report; save the run's final report as %s "
+                      "or <tag>%s" % (where, REPORT_NAME, REPORT_SUFFIX))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +340,7 @@ def identity(finding, bucket, where="the report"):
         fingerprint = finding.get("fingerprint")
         if not isinstance(fingerprint, str) or not fingerprint:
             raise Refused("%s: %s has a HIGH or CRITICAL tool finding with no fingerprint"
-                          % (where, REPORT_NAME))
+                          % (where, REPORT))
         return ("tool", fingerprint), True
     code = finding.get("code")
     named = ("code", code) if code else ("category", finding["category"])
@@ -332,22 +385,16 @@ def populations(findings, policy, bucket, where="the report"):
 
 def read_run(folder, where, validator, bucket):
     """What one run folder says, or None when it holds no report (a missing run)."""
-    text = _read(os.path.join(folder, REPORT_NAME), MAX_REPORT_BYTES, REPORT_NAME, where,
-                 missing_ok=True)
-    if text is None:
-        try:
-            names = os.listdir(folder)
-        except OSError as exc:
-            raise Refused("%s cannot be listed (%s)" % (where, exc.strerror or "unreadable"))
-        if any(name.endswith(".json") for name in names):
-            raise Refused("%s has no %s but holds other JSON files; save the run's final "
-                          "report under that name" % (where, REPORT_NAME))
+    name = _report_name(folder, where)
+    if name is None:
         return None
+    seen: set = set()
+    text = _read(os.path.join(folder, name), MAX_REPORT_BYTES, REPORT, where, seen=seen)
     config = _read(os.path.join(folder, CONFIG_NAME), repo_config.MAX_CONFIG_BYTES,
                    CONFIG_NAME, where)
-    report = _json(text, REPORT_NAME, where)
+    report = _json(text, REPORT, where)
     _validate(validator, report, where)
-    merged = _with_parts(report, folder, where)
+    merged = _with_parts(report, folder, where, name, seen)
     if merged is not None:
         _validate(validator, merged, where)
         report = merged
@@ -359,13 +406,13 @@ def read_run(folder, where, validator, bucket):
     policy = _need(summary, "gate_policy", "summary.gate_policy", where)
     health = _need(summary, "health", "summary.health", where)
     if "score" not in health:
-        raise Refused("%s: %s has no summary.health.score" % (where, REPORT_NAME))
+        raise Refused("%s: %s has no summary.health.score" % (where, REPORT))
     basis = _need(health, "basis", "summary.health.basis", where)
     if basis["review_type"] != "full":
         raise Refused("%s is not a full review; only full reviews are scored" % where)
     gate = summary["gate"]
     if gate not in GATES:                       # the schema's own enum; never printed otherwise
-        raise Refused("%s: %s has a gate verdict this tool does not know" % (where, REPORT_NAME))
+        raise Refused("%s: %s has a gate verdict this tool does not know" % (where, REPORT))
     if matrix_provenance.text_digest(config) != recorded:
         raise Refused("%s: %s is not the config its report ran under (its hash is not the "
                       "report's meta.matrix.config_sha256)" % (where, CONFIG_NAME))
@@ -486,8 +533,8 @@ def score_repo(name, drafts):
         "notes": {
             "distinct_matrices": len(by_matrix),
             "same_matrix_drafts": sorted(names for names in by_matrix.values() if len(names) > 1),
-            "dirty_tree_fresh_matrix_runs": sum(run["dirty"] is True for _d, _l, run in runs),
-            "dirty_not_recorded_runs": sum(run["dirty"] is None for _d, _l, run in runs),
+            "dirty_tree_fresh_matrix_runs": sum(run["dirty"] is True for run in scored_runs),
+            "dirty_not_recorded_runs": sum(run["dirty"] is None for run in scored_runs),
             "health_none_runs": sum(run["health"] is None for run in scored_runs),
         },
         "measures": measures,
@@ -505,12 +552,12 @@ def measure(root, bucket=DEFAULT_LINE_BUCKET):
         raise Refused("--line-bucket must be 1 or more, got %d" % bucket)
     validator = schema_validator()
     repos = []
-    for repo in _folders(root, "ROOT"):
+    for repo in _folders(root, "ROOT", "repo"):
         drafts = []
-        for draft in _folders(os.path.join(root, repo), repo):
+        for draft in _folders(os.path.join(root, repo), repo, "draft"):
             found = []
             where = "%s/%s" % (repo, draft)
-            for label in _folders(os.path.join(root, repo, draft), where):
+            for label in _folders(os.path.join(root, repo, draft), where, "run"):
                 run = read_run(os.path.join(root, repo, draft, label), "%s/%s" % (where, label),
                                validator, bucket)
                 if run is not None:
@@ -610,7 +657,7 @@ def _repo_lines(repo):
     for draft in repo["drafts"]:
         for run in draft["runs"]:
             row = ["`%s`" % draft["draft"], "`%s`" % run["run"], run["gate"],
-                   _num(run["health"], 1)]
+                   "none" if run["health"] is None else _num(run["health"], 1)]
             for pop in POPULATIONS:
                 row += [str(run[pop][key]) for key in ("critical", "high", "set", "no_code")]
             rows.append(row)
@@ -658,7 +705,8 @@ def markdown(doc):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", help="the folder laid out <repo>/<draft>/<run>/, each run folder "
-                                 "holding %s and %s" % (REPORT_NAME, CONFIG_NAME))
+                                 "holding %s (or one <tag>%s) and %s"
+                                 % (REPORT_NAME, REPORT_SUFFIX, CONFIG_NAME))
     ap.add_argument("--out", help="write the JSON here")
     ap.add_argument("--line-bucket", type=int, default=DEFAULT_LINE_BUCKET,
                     help="lines per bucket in an agent finding's identity (default %(default)s)")

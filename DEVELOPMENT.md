@@ -487,24 +487,33 @@ cannot. It sets no thresholds.
 ### Scoring the draft-effect measurement
 `python3 -I devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]` scores the
 #3729 measurement: a few repos, a few frozen setup drafts of each, and two or more full reviews
-under each draft. `ROOT` is laid out `<repo>/<draft>/<run>/`, and each run folder holds the run's
-`report.json` (with any continuation parts beside it) and the `panopticon.yml` it used. Folder
-names are plain labels and are the only names printed.
+under each draft. `ROOT` is laid out `<repo>/<draft>/<run>/`. Each run folder holds the run's
+report as exactly one file, `report.json` or a single `<tag>-report.json` (with any continuation
+parts beside it), and the `panopticon.yml` it used. Folder names are plain labels and are the only
+names printed.
 
 - **What it compares.** A within pair is two runs of one draft, which is the review's own noise.
   A between pair is two runs of different drafts. For each it gives the Jaccard similarity of the
   HIGH+CRITICAL sets, how often the gate verdict differs, and the difference in health score,
   CRITICAL count and HIGH count. The headline is the between mean minus the within mean.
-- **Two populations.** All active is every HIGH or CRITICAL finding in the report. Gate-eligible
-  is the ones the gate and the health score count.
+- **Two populations.** All active is every HIGH or CRITICAL finding in the report, less any
+  marked rejected. Gate-eligible is the ones the gate and the health score count.
+- **The gate-eligible rule is the gate's own** (`verdicts.counts_on_its_own`), read off the
+  report: a confirmed evidence status (`tool_confirmed`, `advisor_confirmed` or
+  `backup_scope_limited`), or any status but rejected when the run's `summary.gate_policy` is
+  `include_unverified`; and never a finding its path took out of the gate (`gate.eligible: false`).
+  This differs on purpose from `matrix_stability.py`, which reads the evidence status alone. The
+  output's header states the rule.
 - **Finding identity.** A tool finding is its `fingerprint`. An agent finding is its code, file
   and line bucket (`(line_start - 1) // 20` by default). The output prints the rule.
 - **Missing, not scored.** A draft with fewer than 2 runs is listed as missing.
 - **Refused, exit 2.** A report that is not JSON, does not match `report-schema.json` or lacks a
-  field the scoring reads; runs of one repo that differ in version, commit, security mode, gate
-  policy, `--fail-on` or profile; a draft whose runs used two matrices; and a `panopticon.yml`
-  whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the run folder and
-  the place in the schema, never the report's value.
+  field the scoring reads; a run folder with two report files; a continuation part that is the
+  report itself or is listed twice; runs of one repo that differ in version, commit, security
+  mode, gate policy, `--fail-on` or profile; a draft whose runs used two matrices; and a
+  `panopticon.yml` whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the
+  run folder and the place in the schema, never the report's value. A folder whose name is not a
+  plain label is refused by its level and position, and the name is not printed.
 - **Same matrix.** Two drafts that realise one matrix are counted as between and named. A second
   headline leaves those pairs out.
 

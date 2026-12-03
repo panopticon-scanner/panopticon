@@ -211,7 +211,7 @@ def test_a_run_without_a_health_score_is_left_out_of_its_differences(tmp_path, c
     root = lay(tmp_path, tree)
     assert me.main([root]) == 0
     out = capsys.readouterr().out
-    assert "| `d1` | `r1` | PASS | n/a |" in out
+    assert "| `d1` | `r1` | PASS | none |" in out
     assert "- 1 run(s) have no health score; they are left out of its differences." in out
     repo = me.measure(root)["repos"][0]
     assert repo["drafts"][0]["runs"][0]["health"] is None
@@ -290,6 +290,18 @@ def test_no_line_no_location_and_no_code():
     assert not same(uncoded, agent())
     row = me.populations([uncoded, agent(code=DROP, line=6), agent()], "confirmed_only", 20)
     assert row[me.ALL_ACTIVE]["uncoded"] == 1 and len(row[me.ALL_ACTIVE]["set"]) == 2
+
+
+def test_a_rejected_finding_is_in_neither_population():
+    """`findings` is the active list, and a report may still mark a row rejected there."""
+    row = me.populations([agent("A"), agent("R", status="rejected"),
+                          tool("t", status="rejected")], "include_unverified", 20)
+    for pop in me.POPULATIONS:
+        assert (row[pop]["HIGH"], len(row[pop]["set"])) == (1, 1)
+    # The gate's own rule says so too, whatever the policy.
+    assert not me.counted(agent(status="rejected"), "include_unverified")
+    assert me.counted(agent(status="unverified"), "include_unverified")
+    assert not me.counted(agent(status="unverified"), "confirmed_only")
 
 
 def test_a_runs_set_holds_each_identity_once_and_only_high_and_critical(tmp_path):
@@ -410,7 +422,7 @@ def test_a_report_that_is_not_json_is_refused(tmp_path, capsys):
     lay(tmp_path, worked())
     (tmp_path / "repo1/d2/r1" / me.REPORT_NAME).write_text('{"meta": "%s' % CANARY)
     err = refusal(capsys, tmp_path)
-    assert "repo1/d2/r1: report.json is not valid JSON" in err
+    assert "repo1/d2/r1: the report is not valid JSON (line 1, column " in err
 
 
 def test_a_report_that_fails_the_schema_is_refused_by_place_never_by_value(tmp_path, capsys):
@@ -421,7 +433,7 @@ def test_a_report_that_fails_the_schema_is_refused_by_place_never_by_value(tmp_p
         del doc["summary"]["gate"]
     rewrite(tmp_path, "repo1/d1/r2", spoil)
     err = refusal(capsys, tmp_path)
-    assert "repo1/d1/r2: report.json does not match report-schema.json at: " in err
+    assert "repo1/d1/r2: the report does not match report-schema.json at: " in err
     assert "properties/findings/items/properties/severity/enum" in err
     assert "properties/summary/required" in err
 
@@ -456,7 +468,7 @@ def test_a_long_list_of_schema_failures_is_counted_not_printed(tmp_path, capsys)
 def test_a_report_lacking_a_field_the_scoring_reads_is_refused(tmp_path, capsys, change, said):
     lay(tmp_path, worked())
     rewrite(tmp_path, "repo1/d1/r1", change)
-    assert "repo1/d1/r1: report.json %s" % said in refusal(capsys, tmp_path)
+    assert "repo1/d1/r1: the report %s" % said in refusal(capsys, tmp_path)
 
 
 def test_a_tool_finding_below_high_needs_no_fingerprint(tmp_path):
@@ -473,15 +485,16 @@ def test_a_number_json_does_not_allow_is_refused(tmp_path, capsys, number):
     assert '"score": 95.0' in text
     path.write_text(text.replace('"score": 95.0', '"score": %s' % number))
     err = refusal(capsys, tmp_path)
-    assert "repo1/d3/r1: report.json" in err
-    assert "a number JSON does not allow" in err or "does not match" in err
+    assert ("repo1/d3/r1: the report holds a number JSON does not allow" in err
+            or "repo1/d3/r1: the report does not match" in err)
 
 
 def test_a_report_nested_past_the_stack_is_refused(tmp_path, capsys):
     lay(tmp_path, worked())
     (tmp_path / "repo1/d1/r1" / me.REPORT_NAME).write_text(
         '{"meta": ' + "[" * 100000 + "]" * 100000 + "}")
-    assert "repo1/d1/r1: report.json is not valid JSON" in refusal(capsys, tmp_path)
+    assert ("repo1/d1/r1: the report is not valid JSON (nested deeper than 64 levels)"
+            in refusal(capsys, tmp_path))
 
 
 def test_a_report_that_is_not_utf8_or_not_a_regular_file_is_refused(tmp_path, capsys):
@@ -489,7 +502,7 @@ def test_a_report_that_is_not_utf8_or_not_a_regular_file_is_refused(tmp_path, ca
     path = tmp_path / "repo1/d1/r1" / me.REPORT_NAME
     good = path.read_bytes()
     path.write_bytes(b"\xff\xfe" + good)
-    assert "repo1/d1/r1: report.json is not UTF-8" in refusal(capsys, tmp_path)
+    assert "repo1/d1/r1: the report is not UTF-8" in refusal(capsys, tmp_path)
     path.unlink()
     elsewhere = tmp_path.parent / ("%s-elsewhere.json" % tmp_path.name)
     elsewhere.write_bytes(good)
@@ -497,13 +510,13 @@ def test_a_report_that_is_not_utf8_or_not_a_regular_file_is_refused(tmp_path, ca
     assert "it must be a regular file, not a symlink" in refusal(capsys, tmp_path)
     path.unlink()
     path.mkdir()
-    assert "repo1/d1/r1: report.json is not a regular file" in refusal(capsys, tmp_path)
+    assert "repo1/d1/r1: the report is not a regular file" in refusal(capsys, tmp_path)
 
 
 def test_a_file_over_its_size_bound_is_refused(tmp_path, capsys, monkeypatch):
     lay(tmp_path, worked())
     monkeypatch.setattr(me, "MAX_REPORT_BYTES", 64)
-    assert "report.json is over 64 bytes" in refusal(capsys, tmp_path)
+    assert "repo1/d1/r1: the report is over 64 bytes" in refusal(capsys, tmp_path)
 
 
 def test_without_jsonschema_nothing_is_scored(tmp_path, capsys, monkeypatch):
@@ -518,7 +531,7 @@ def test_a_gate_word_this_tool_does_not_know_is_refused_never_printed(
     """The schema's enum is the first guard. This is the second, should the enum ever widen."""
     lay(tmp_path, worked())
     monkeypatch.setattr(me, "GATES", ("PASS",))
-    assert "repo1/d2/r1: report.json has a gate verdict this tool does not know" in (
+    assert "repo1/d2/r1: the report has a gate verdict this tool does not know" in (
         refusal(capsys, tmp_path))
 
 
@@ -570,6 +583,28 @@ def test_a_part_that_is_missing_bad_or_not_a_plain_name_is_refused(tmp_path, cap
     assert "repo1/d1/r1 has no continuation part 1 of 1" in refusal(capsys, tmp_path)
     rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=["../%s" % part]))
     assert "continuation part 1 of 1 is not named by a plain file name" in refusal(capsys, tmp_path)
+
+
+def test_a_part_that_is_the_report_or_is_listed_twice_is_refused_never_counted_twice(
+        tmp_path, capsys):
+    lay(tmp_path, worked())
+    part = "%s_part2.json" % CANARY
+    split(tmp_path, "repo1/d1/r1", part)
+    folder = tmp_path / "repo1/d1/r1"
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=[part, me.REPORT_NAME]))
+    assert "repo1/d1/r1: continuation part 2 of 2 names the report itself" in (
+        refusal(capsys, tmp_path))
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=[part, part]))
+    assert "repo1/d1/r1: continuation part 2 of 2 is listed twice" in refusal(capsys, tmp_path)
+    # The same file under another name: a hard link to the part, and one to the report.
+    os.link(folder / part, folder / "again.json")
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=[part, "again.json"]))
+    assert ("repo1/d1/r1: continuation part 2 of 2 is a file this run already read"
+            in refusal(capsys, tmp_path))
+    (folder / "again.json").unlink()
+    os.link(folder / me.REPORT_NAME, folder / "again.json")
+    assert ("repo1/d1/r1: continuation part 2 of 2 is a file this run already read"
+            in refusal(capsys, tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +672,10 @@ def test_a_dirty_tree_is_accepted_only_for_a_working_tree_matrix_and_counted(tmp
     out = capsys.readouterr().out
     assert "4 run(s) scanned a dirty tree whose matrix is a working-tree file" in out
     assert "2 run(s) did not record whether the tree was dirty" in out
+    # A draft that is not scored adds nothing to the counts, as with the health note.
+    (tmp_path / "repo1/d2/r2" / me.REPORT_NAME).unlink()
+    notes = me.measure(root)["repos"][0]["notes"]
+    assert notes["dirty_tree_fresh_matrix_runs"] == 2 and notes["dirty_not_recorded_runs"] == 2
     rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"]["matrix"].update(origin="committed"))
     assert "repo1/d1/r1 scanned a dirty tree and its matrix is not a working-tree file" in (
         refusal(capsys, tmp_path))
@@ -660,29 +699,69 @@ def test_files_and_hidden_entries_are_ignored_where_a_folder_is_expected(tmp_pat
     assert me.measure(str(root)) == plain
 
 
-@pytest.mark.parametrize("name", ["has space", "a|b", "-leading", "x" * 65, "caf\u00e9"])
-def test_a_folder_name_that_is_not_a_plain_label_is_refused(tmp_path, capsys, name):
+@pytest.mark.parametrize("name", ["has space", "a|b", "-leading", "x" * 65, "caf\u00e9",
+                                  "%s title" % CANARY])
+def test_a_folder_name_that_is_no_label_is_refused_by_level_and_position_never_printed(
+        tmp_path, capsys, name):
     lay(tmp_path, worked())
     (tmp_path / "repo1" / name).mkdir()
-    assert "repo1 holds a folder whose name is not a plain label" in refusal(capsys, tmp_path)
+    position = sorted(["d1", "d2", "d3", name]).index(name) + 1
+    err = refusal(capsys, tmp_path)
+    assert ("repo1: draft folder %d of 4 (in name order) has a name that is not a plain label"
+            % position) in err
+    assert name not in err and ascii(name) not in err
+
+
+def test_the_refusal_says_which_level_the_bad_name_is_at(tmp_path, capsys):
+    lay(tmp_path, worked())
+    (tmp_path / "repo1/d2" / "run two").mkdir()
+    assert "repo1/d2: run folder 3 of 3 (in name order)" in refusal(capsys, tmp_path)
+    (tmp_path / "repo1/d2" / "run two").rmdir()
+    (tmp_path / "a repo").mkdir()
+    assert "ROOT: repo folder 1 of 2 (in name order)" in refusal(capsys, tmp_path)
 
 
 def test_a_symlinked_folder_is_refused_never_followed(tmp_path, capsys):
     lay(tmp_path / "root", worked())
     lay(tmp_path / "elsewhere", {"repo9": {"d1": {"r1": run([], ONE), "r2": run([], ONE)}}})
     (tmp_path / "root" / "linked").symlink_to(tmp_path / "elsewhere" / "repo9")
-    assert "ROOT holds a symlinked folder" in refusal(capsys, tmp_path / "root")
+    assert "ROOT holds a symlinked repo folder" in refusal(capsys, tmp_path / "root")
     (tmp_path / "root" / "linked").unlink()
     (tmp_path / "root" / "notes").symlink_to(tmp_path / "elsewhere" / "nothing-there")
     assert me.main([str(tmp_path / "root")]) == 0       # a dangling link is no folder
 
 
-def test_a_run_folder_with_json_files_and_no_report_json_is_refused(tmp_path, capsys):
+def test_a_run_folder_holds_exactly_one_report_file(tmp_path, capsys):
+    """`report.json`, or a single `<tag>-report.json`; two candidates are never chosen between."""
+    named = me.measure(lay(tmp_path, worked()))                     # only report.json
+    folder = tmp_path / "repo1/d1/r1"
+    tagged = folder / ("20261203-%s-report.json" % CANARY)
+    (folder / me.REPORT_NAME).rename(tagged)
+    assert me.measure(str(tmp_path)) == named                       # only <tag>-report.json
+    (folder / me.REPORT_NAME).write_text(tagged.read_text())
+    err = refusal(capsys, tmp_path)                                 # both
+    assert ("repo1/d1/r1 holds 2 report files; a run folder holds exactly one, named "
+            "report.json or <tag>-report.json") in err
+    (folder / me.REPORT_NAME).unlink()
+    (folder / "another-report.json").write_text(tagged.read_text())
+    assert "repo1/d1/r1 holds 2 report files" in refusal(capsys, tmp_path)   # two tagged ones
+
+
+def test_a_run_folder_with_json_files_and_no_report_is_refused_not_missing(tmp_path, capsys):
     lay(tmp_path, worked())
     folder = tmp_path / "repo1/d1/r1"
-    (folder / me.REPORT_NAME).rename(folder / ("20261203-%s-report.json" % CANARY))
-    assert ("repo1/d1/r1 has no report.json but holds other JSON files"
-            in refusal(capsys, tmp_path))
+    (folder / me.REPORT_NAME).rename(folder / ("%s-final.json" % CANARY))
+    assert ("repo1/d1/r1 holds JSON files but no report; save the run's final report as "
+            "report.json or <tag>-report.json") in refusal(capsys, tmp_path)
+
+
+def test_a_tagged_reports_parts_are_read_by_the_names_it_gives(tmp_path):
+    whole = me.measure(lay(tmp_path / "whole", worked()))
+    lay(tmp_path / "split", worked())
+    folder = tmp_path / "split" / "repo1/d1/r1"
+    split(tmp_path / "split", "repo1/d1/r1", "tag-report_part2.json")
+    (folder / me.REPORT_NAME).rename(folder / "tag-report.json")
+    assert me.measure(str(tmp_path / "split")) == whole
 
 
 def test_a_root_that_cannot_be_listed_is_refused(tmp_path, capsys):
@@ -702,6 +781,10 @@ def test_the_markdown_and_the_json_say_the_same(tmp_path, capsys):
     assert doc["tool"] == "matrix_effect" and doc["line_bucket"] == 20
     for rule in doc["rules"]:
         assert "- " + rule in out
+    assert ("- Gate-eligible, as the gate itself decides it: evidence status advisor_confirmed, "
+            "backup_scope_limited, tool_confirmed; or any status but rejected when the run's "
+            "gate policy is include_unverified; and never a finding its path took out of the "
+            "gate (the report marks it gate.eligible false).") in out
     assert "## Repo `repo1`" in out
     assert "- 6 run(s) in 3 scored draft(s), realising 3 distinct matrices. Pairs: 3 within, 12 between." in out
     assert "| `d2` | `r1` | FAIL | 70.0 | 1 | 1 | 2 | 0 | 1 | 1 | 2 | 0 |" in out
