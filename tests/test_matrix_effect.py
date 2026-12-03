@@ -4,6 +4,7 @@ Every report here is synthetic and built in the test: no setup or review runs, a
 run data is read. Each report a test lays down is checked against the published schema
 first, so a refusal a test expects is the tool's and not a slip in the builder.
 """
+import errno
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 
 import matrix_effect as me
 import scripts.matrix_provenance as matrix_provenance
+import scripts.synth.render as render
 import scripts.synth.validate_schema as validate_schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,7 +65,8 @@ def run(findings=(), cfg=None, matrix=FA, gate="PASS", score=90.0, text=CANARY, 
     doc = {
         "schema_version": 2,
         "meta": {"target": text, "review_type": "repo", "timestamp": text, "version": version,
-                 "security_mode": "standard", "coverage": {}, "target_commit": SHA,
+                 "security_mode": "standard", "gate_security_mode": "standard",
+                 "coverage": {}, "target_commit": SHA,
                  "target_dirty": True,
                  "matrix": {"origin": "working_tree", "matrix_fingerprint": matrix,
                             "config_sha256": matrix_provenance.text_digest(cfg),
@@ -110,6 +113,12 @@ def rewrite(root, where, change):
     doc = json.loads(path.read_text(encoding="utf-8"))
     change(doc)
     path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def rewrite_all(root, change):
+    """Apply `change` to every report under `root`."""
+    for path in sorted(root.glob("*/*/*/%s" % me.REPORT_NAME)):
+        rewrite(root, path.parent.relative_to(root), change)
 
 
 ONE, TWO, THREE = (config(name) for name in ("one", "two", "three"))
@@ -321,6 +330,20 @@ def test_the_bucket_is_an_option_and_is_printed(tmp_path, capsys):
     assert "must be 1 or more" in refusal(capsys, root, "--line-bucket", "0")
 
 
+def test_a_bucket_edge_between_two_drafts_citations_moves_the_headline(tmp_path):
+    """The edge does not cancel out: a draft that cites one finding a line further on, across
+    an edge, scores as having found something else."""
+    tree = {"repo1": {
+        "d1": {"r1": run([agent(line=20)], ONE, FA), "r2": run([agent(line=20)], ONE, FA)},
+        "d2": {"r1": run([agent(line=21)], TWO, FB), "r2": run([agent(line=21)], TWO, FB)}}}
+    root = lay(tmp_path, tree)
+    for bucket, between, headline in ((20, 0.0, -1.0), (50, 1.0, 0.0)):
+        repo = me.measure(root, bucket)["repos"][0]
+        assert repo["measures"][W]["all_active.jaccard"]["mean"] == 1.0
+        assert repo["measures"][B]["all_active.jaccard"]["mean"] == between
+        assert repo["headline"]["all_active.jaccard"] == headline
+
+
 # ---------------------------------------------------------------------------
 # Drafts that realise one matrix.
 # ---------------------------------------------------------------------------
@@ -464,11 +487,23 @@ def test_a_long_list_of_schema_failures_is_counted_not_printed(tmp_path, capsys)
      "has no summary.health.basis"),
     (lambda d: d["findings"][0].update(source="tool:%s" % CANARY),
      "has a HIGH or CRITICAL tool finding with no fingerprint"),
+    # An empty fingerprint is none: every such finding would be one identity.
+    (lambda d: d["findings"][0].update(source="tool:%s" % CANARY, fingerprint=""),
+     "has a HIGH or CRITICAL tool finding with no fingerprint"),
 ])
 def test_a_report_lacking_a_field_the_scoring_reads_is_refused(tmp_path, capsys, change, said):
     lay(tmp_path, worked())
     rewrite(tmp_path, "repo1/d1/r1", change)
     assert "repo1/d1/r1: the report %s" % said in refusal(capsys, tmp_path)
+
+
+def test_an_empty_fingerprint_is_no_identity():
+    for fingerprint in ("", None, 7):
+        with pytest.raises(me.Refused, match="tool finding with no fingerprint"):
+            me.identity(dict(tool(), fingerprint=fingerprint), 20)
+    with pytest.raises(me.Refused, match="tool finding with no fingerprint"):
+        me.identity({key: value for key, value in tool().items() if key != "fingerprint"}, 20)
+    assert me.identity(dict(tool(), fingerprint="x"), 20) == (("tool", "x"), True)
 
 
 def test_a_tool_finding_below_high_needs_no_fingerprint(tmp_path):
@@ -519,6 +554,22 @@ def test_a_file_over_its_size_bound_is_refused(tmp_path, capsys, monkeypatch):
     assert "repo1/d1/r1: the report is over 64 bytes" in refusal(capsys, tmp_path)
 
 
+def test_a_continuation_part_has_the_reports_size_bound(tmp_path, capsys, monkeypatch):
+    lay(tmp_path, worked())
+    part = "%s_part2.json" % CANARY
+    split(tmp_path, "repo1/d1/r1", part)
+    limit = max(path.stat().st_size for path in tmp_path.glob("*/*/*/%s" % me.REPORT_NAME))
+    monkeypatch.setattr(me, "MAX_REPORT_BYTES", limit)      # every report is within it
+    path = tmp_path / "repo1/d1/r1" / part
+    text = path.read_text()
+    path.write_text(text + " " * (limit - len(text.encode())))
+    assert path.stat().st_size == limit and me.main([str(tmp_path)]) == 0   # at the bound
+    capsys.readouterr()
+    path.write_text(text + " " * (limit + 1 - len(text.encode())))          # one byte over
+    assert ("repo1/d1/r1: continuation part 1 of 1 is over %d bytes" % limit
+            in refusal(capsys, tmp_path))
+
+
 def test_without_jsonschema_nothing_is_scored(tmp_path, capsys, monkeypatch):
     lay(tmp_path, worked())
     monkeypatch.setitem(sys.modules, "jsonschema", None)        # makes the import fail
@@ -553,10 +604,12 @@ def test_an_unexpected_error_prints_its_type_and_line_never_its_text(tmp_path, c
 # Continuation parts.
 # ---------------------------------------------------------------------------
 def split(tmp_path, where, name):
-    """Move the report's last finding into a continuation part called `name`."""
+    """Move the report's last finding into a continuation part called `name`, recorded as
+    the writer records it."""
     def change(doc):
         moved = doc["findings"].pop()
         doc["meta"]["parts"] = [name]
+        doc["meta"][render.PARTS_FINDINGS] = {name: {render.finding_origin(moved): 1}}
         (tmp_path / where / name).write_text(json.dumps({"findings": [moved]}))
     rewrite(tmp_path, where, change)
 
@@ -607,6 +660,88 @@ def test_a_part_that_is_the_report_or_is_listed_twice_is_refused_never_counted_t
             in refusal(capsys, tmp_path))
 
 
+def test_a_part_must_hold_the_findings_the_report_records_for_it(tmp_path, capsys):
+    """`meta.parts_findings` says what each part holds. One finding fewer or one more, and
+    the run is refused: a part cut short would score as a quieter run."""
+    lay(tmp_path, worked())
+    part = "%s_part2.json" % CANARY
+    split(tmp_path, "repo1/d1/r1", part)
+    path = tmp_path / "repo1/d1/r1" / part
+    held = json.loads(path.read_text())["findings"]
+    said = "repo1/d1/r1: continuation part 1 of 1 holds %s"
+    path.write_text(json.dumps({"findings": []}))                           # one fewer
+    assert said % "0 finding(s) where meta.parts_findings records 1" in refusal(capsys, tmp_path)
+    path.write_text(json.dumps({"findings": held + [agent("Z", file="src/z.py")]}))   # one more
+    assert said % "2 finding(s) where meta.parts_findings records 1" in refusal(capsys, tmp_path)
+    path.write_text(json.dumps({"findings": [tool("t9")]}))                 # as many, another origin
+    assert (said % "the 1 finding(s) meta.parts_findings records, but not from the origins"
+            in refusal(capsys, tmp_path))
+    path.write_text(json.dumps({"findings": [7]}))          # as many, and not a finding at all
+    assert "properties/findings/items/type" in refusal(capsys, tmp_path)
+    path.write_text(json.dumps({"findings": held}))
+    assert me.main([str(tmp_path)]) == 0
+
+
+def test_the_record_of_the_parts_must_be_there_and_name_the_listed_parts(tmp_path, capsys):
+    lay(tmp_path, worked())
+    part = "%s_part2.json" % CANARY
+    split(tmp_path, "repo1/d1/r1", part)
+    record = {part: {"agent": 1}}
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].pop("parts_findings"))
+    assert ("repo1/d1/r1: the report names continuation parts and has no meta.parts_findings "
+            "to check them against") in refusal(capsys, tmp_path)
+    rewrite(tmp_path, "repo1/d1/r1",
+            lambda d: d["meta"].update(parts_findings={"other_part2.json": {"agent": 1}}))
+    assert ("repo1/d1/r1: continuation part 1 of 1 has no count in meta.parts_findings"
+            in refusal(capsys, tmp_path))
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(
+        parts_findings=dict(record, **{"%s_part3.json" % CANARY: {"agent": 2}})))
+    assert ("repo1/d1/r1: the report records findings for 2 continuation part(s) and lists 1"
+            in refusal(capsys, tmp_path))
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts_findings=record))
+    assert me.main([str(tmp_path)]) == 0
+    capsys.readouterr()
+    # The list of parts cut away and the record left: the findings are gone unseen.
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].pop("parts"))
+    assert ("repo1/d1/r1: the report records findings for 1 continuation part(s) and lists none"
+            in refusal(capsys, tmp_path))
+    rewrite(tmp_path, "repo1/d1/r1", lambda d: d["meta"].update(parts=[], parts_findings={}))
+    assert me.main([str(tmp_path)]) == 0                    # no parts, and none recorded
+
+
+def test_origins_are_counted_as_the_report_writer_counts_them():
+    assert me.PARTS_FINDINGS == render.PARTS_FINDINGS
+    findings = [agent("A"), agent("B", source=DROP), agent("C", source=None), tool("t1"),
+                tool("t2"), agent("D", source="tool:other"), agent("E", source="not a tool:x")]
+    wanted: dict = {}
+    for finding in findings:
+        origin = render.finding_origin(finding)
+        wanted[origin] = wanted.get(origin, 0) + 1
+    assert me.origins(findings) == wanted == {"agent": 4, "tool:%s" % CANARY: 2, "tool:other": 1}
+    assert me.origins([7, None, "tool:x"]) == {"agent": 3}      # no finding: counted, not read
+
+
+def test_a_report_the_real_writer_split_is_read_whole(tmp_path):
+    """`render.write_report` splits a large report and records what each part holds. The
+    tool reads its files as they are, and scores them as the unsplit report."""
+    findings = [agent("K%d" % number, file="src/k%d.py" % number, description="x" * 2000)
+                for number in range(6)] + [tool("t%d" % number, description="x" * 2000)
+                                           for number in range(3)]
+    tree = worked()
+    tree["repo1"]["d1"]["r1"] = run(findings, ONE, FA)
+    whole = me.measure(lay(tmp_path / "whole", tree))
+    lay(tmp_path / "split", tree)
+    folder = tmp_path / "split" / "repo1/d1/r1"
+    doc = json.loads((folder / me.REPORT_NAME).read_text())
+    (folder / me.REPORT_NAME).unlink()
+    written = render.write_report(doc, str(folder / "20261203-report.json"), max_bytes=12000)
+    assert len(written) >= 3                                # the report and two parts or more
+    main = json.loads((folder / "20261203-report.json").read_text())
+    assert len(main["findings"]) < 9 and len(main["meta"]["parts"]) == len(written) - 1
+    assert me.measure(str(tmp_path / "split")) == whole
+    assert whole["repos"][0]["drafts"][0]["runs"][0]["all_active"]["high"] == 9
+
+
 # ---------------------------------------------------------------------------
 # What a repo's runs must share, and what ties a report to its folder.
 # ---------------------------------------------------------------------------
@@ -614,15 +749,75 @@ def test_a_part_that_is_the_report_or_is_listed_twice_is_refused_never_counted_t
     (lambda d: d["meta"].update(version="5.4.0"), "the panopticon version"),
     (lambda d: d["meta"].update(target_commit=OTHER_SHA), "the reviewed commit"),
     (lambda d: d["meta"].update(security_mode="redteam"), "the security mode"),
+    (lambda d: d["meta"].update(gate_security_mode="redteam"), "the gate's security mode"),
     (lambda d: d["summary"].update(gate_policy="include_unverified"), "the gate policy"),
     (lambda d: d["summary"]["gate_severities"].update(fail_on="CRITICAL"), "--fail-on"),
-    (lambda d: d["summary"].pop("gate_severities"), "--fail-on"),
+    (lambda d: d["summary"]["gate_severities"].update(fail_on=None), "--fail-on"),
     (lambda d: d["summary"]["health"]["basis"].update(profile="custom"), "the profile"),
 ])
 def test_runs_that_are_not_one_measurement_are_refused(tmp_path, capsys, change, what):
     lay(tmp_path, worked())
     rewrite(tmp_path, "repo1/d2/r2", change)
     assert "repo repo1: its runs differ in %s" % what in refusal(capsys, tmp_path)
+
+
+@pytest.mark.parametrize("wheres", [("repo1/d2/r2",), ("repo1/d2/r1", "repo1/d2/r2")],
+                         ids=["within a draft", "across drafts"])
+def test_runs_whose_gates_ran_under_two_security_modes_are_refused(tmp_path, capsys, wheres):
+    """`meta.gate_security_mode` is the mode the gate ran under, whatever `security_mode`
+    says. Both runs of one draft under another mode is still two modes in one repo."""
+    lay(tmp_path, worked())
+    for where in wheres:
+        rewrite(tmp_path, where, lambda d: d["meta"].update(gate_security_mode="redteam"))
+    assert ("repo repo1: its runs differ in the gate's security mode, so they are not one "
+            "measurement") in refusal(capsys, tmp_path)
+
+
+def without(keys):
+    """A change that takes the field at `keys` out of a report."""
+    def change(doc):
+        holder = doc
+        for key in keys[:-1]:
+            holder = holder[key]
+        del holder[keys[-1]]
+    return change
+
+
+# The schema itself requires these two, so its refusal comes first.
+SCHEMA_REQUIRED = {("meta", "version"): "properties/meta/required",
+                   ("meta", "security_mode"): "properties/meta/required"}
+
+
+@pytest.mark.parametrize("keys", [keys for _what, keys in me.SHARED]
+                         + [("summary", "gate_severities")], ids=".".join)
+def test_a_comparison_field_missing_on_every_report_is_refused(tmp_path, capsys, keys):
+    """Absent everywhere is not agreement: nothing says the runs shared it."""
+    lay(tmp_path, worked())
+    rewrite_all(tmp_path, without(keys))
+    err = refusal(capsys, tmp_path)
+    if keys in SCHEMA_REQUIRED:
+        assert "repo1/d1/r1: the report does not match report-schema.json at: " in err
+        assert SCHEMA_REQUIRED[keys] in err
+    else:
+        field = ".".join(keys + ("fail_on",) if keys[-1] == "gate_severities" else keys)
+        assert "repo1/d1/r1: the report has no %s" % field in err
+
+
+@pytest.mark.parametrize("keys", [keys for _what, keys in me.SHARED], ids=".".join)
+def test_every_comparison_field_is_refused_when_absent_whatever_the_schema_says(keys):
+    doc = run()[0]
+    assert len(me._shared(doc, "here")) == len(me.SHARED)
+    without(keys)(doc)
+    with pytest.raises(me.Refused) as refused:
+        me._shared(doc, "here")
+    assert str(refused.value) == "here: the report has no %s" % ".".join(keys)
+
+
+def test_no_fail_on_is_a_value_every_run_may_share(tmp_path):
+    """A run with no `--fail-on` records a null one. That is a value, not a gap."""
+    lay(tmp_path, worked())
+    rewrite_all(tmp_path, lambda d: d["summary"]["gate_severities"].update(fail_on=None))
+    assert me.measure(str(tmp_path))["repos"][0]["pairs"] == {W: 3, B: 12, D: 12}
 
 
 def test_two_repos_may_differ_in_what_one_repos_runs_must_share(tmp_path):
@@ -734,6 +929,30 @@ def test_a_symlinked_folder_is_refused_never_followed(tmp_path, capsys):
     assert me.main([str(tmp_path / "root")]) == 0       # a dangling link is no folder
 
 
+@pytest.mark.parametrize("tail", ["", "/", "/.", "//", "/./"])
+def test_a_root_that_is_a_symlink_is_refused_never_followed(tmp_path, capsys, monkeypatch, tail):
+    """ROOT is the first folder read. A trailing `/`, as a shell's completion adds, makes
+    the system follow the link, so it is looked at without one."""
+    lay(tmp_path / "real", worked())
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    said = "ROOT is a symlink; symlinks are never followed, so name the folder itself"
+    assert said in refusal(capsys, str(tmp_path / "link") + tail)
+    monkeypatch.chdir(tmp_path)
+    assert said in refusal(capsys, "link" + tail)           # by a relative name too
+    assert me.main(["real" + tail]) == 0                    # the folder itself is read
+    assert me.main([str(tmp_path / "real") + tail]) == 0
+
+
+def test_a_root_reached_through_a_dangling_link_is_refused_as_a_symlink(tmp_path, capsys):
+    (tmp_path / "link").symlink_to(tmp_path / "nothing-there")
+    assert "ROOT is a symlink" in refusal(capsys, tmp_path / "link")
+
+
+@pytest.mark.parametrize("name", ["", ".", "./", "/", "//", "///", "/.", "/./"])
+def test_a_root_with_no_last_name_to_look_at_is_no_symlink(name):
+    assert me._is_symlink(name) is False
+
+
 def test_a_run_folder_holds_exactly_one_report_file(tmp_path, capsys):
     """`report.json`, or a single `<tag>-report.json`; two candidates are never chosen between."""
     named = me.measure(lay(tmp_path, worked()))                     # only report.json
@@ -809,9 +1028,110 @@ def test_the_markdown_and_the_json_say_the_same(tmp_path, capsys):
 
 def test_an_out_file_that_cannot_be_written_is_said_plainly(tmp_path, capsys):
     root = lay(tmp_path / "root", worked())
-    assert me.main([root, "--out", str(tmp_path / "absent" / "effect.json")]) == me.REFUSED
+    assert me.main([root, "--out", str(tmp_path / "absent" / "effect.json")]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "cannot write --out (No such file or directory)" in err
+    (tmp_path / "a-folder").mkdir()                         # a folder where the file would go
+    assert me.main([root, "--out", str(tmp_path / "a-folder")]) == 2
     out, err = capsys.readouterr()
     assert out == "" and "cannot write --out" in err
+    assert sorted(os.listdir(tmp_path)) == ["a-folder", "root"]     # and no staged file is left
+
+
+def test_out_replaces_a_symlink_and_never_writes_through_it(tmp_path, capsys):
+    """A link planted at `--out` points at a file of the operator's. The link is replaced
+    by the output; the file it pointed at is not touched."""
+    root = lay(tmp_path / "root", worked())
+    (tmp_path / "elsewhere").mkdir()
+    victim = tmp_path / "elsewhere" / "victim.txt"
+    victim.write_text("the operator's own file\n")
+    out_path = tmp_path / "effect.json"
+    out_path.symlink_to(victim)
+    assert me.main([root, "--out", str(out_path)]) == 0
+    assert victim.read_text() == "the operator's own file\n"
+    assert out_path.is_file() and not out_path.is_symlink()
+    assert out_path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(out_path.read_text()) == me.measure(root)
+    assert sorted(os.listdir(tmp_path)) == ["effect.json", "elsewhere", "root"]
+    assert os.listdir(tmp_path / "elsewhere") == ["victim.txt"]
+    # A link to a file that is not there yet: the output does not create that file.
+    out_path.unlink()
+    out_path.symlink_to(tmp_path / "elsewhere" / "not-yet.txt")
+    assert me.main([root, "--out", str(out_path)]) == 0
+    assert out_path.is_file() and not out_path.is_symlink()
+    assert os.listdir(tmp_path / "elsewhere") == ["victim.txt"]
+    capsys.readouterr()
+
+
+def test_out_is_staged_beside_its_destination_whatever_the_current_folder(
+        tmp_path, capsys, monkeypatch):
+    """Beside it, so the move is one rename on one filesystem; and by a bare name too."""
+    root = lay(tmp_path / "root", worked())
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    moves, replace = [], os.replace
+
+    def spy(staged, final, **more):
+        moves.append((os.path.abspath(staged), os.path.abspath(final)))
+        return replace(staged, final, **more)
+    monkeypatch.setattr(me.os, "replace", spy)
+    assert me.main([root, "--out", "effect.json"]) == 0
+    assert me.main([root, "--out", str(tmp_path / "there.json")]) == 0
+    capsys.readouterr()
+    assert [(os.path.dirname(staged), final) for staged, final in moves] == [
+        (str(tmp_path / "work"), str(tmp_path / "work" / "effect.json")),
+        (str(tmp_path), str(tmp_path / "there.json"))]
+    assert os.listdir(tmp_path / "work") == ["effect.json"]
+    assert json.loads((tmp_path / "work" / "effect.json").read_text()) == me.measure(root)
+
+
+def half_then(error):
+    """A `json.dump` that writes part of a document and then fails with `error`."""
+    def dump(_doc, handle, **_how):
+        handle.write('{"all_repos": {"headline"')
+        raise error
+    return dump
+
+
+def no_space(*_args, **_more):
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+@pytest.mark.parametrize("where, broken", [
+    ((json, "dump"), half_then(OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)))),
+    ((os, "fsync"), no_space),
+    ((os, "replace"), no_space),
+], ids=["the disk fills mid-write", "the flush to disk fails", "the move into place fails"])
+def test_a_failed_write_leaves_the_previous_out_file_as_it_was(
+        tmp_path, capsys, monkeypatch, where, broken):
+    root = lay(tmp_path / "root", worked())
+    out_path = tmp_path / "effect.json"
+    assert me.main([root, "--out", str(out_path)]) == 0
+    capsys.readouterr()
+    before = out_path.read_bytes()
+    assert json.loads(before) == me.measure(root)
+    monkeypatch.setattr(*where, broken)
+    assert me.main([root, "--out", str(out_path)]) == 2
+    monkeypatch.undo()
+    out, err = capsys.readouterr()
+    assert out == "" and err == ("matrix_effect: refused: cannot write --out (No space left "
+                                 "on device)\n")
+    assert out_path.read_bytes() == before
+    assert sorted(os.listdir(tmp_path)) == ["effect.json", "root"]      # no staged file left
+
+
+def test_an_interrupted_write_leaves_the_previous_out_file_as_it_was(
+        tmp_path, capsys, monkeypatch):
+    root = lay(tmp_path / "root", worked())
+    out_path = tmp_path / "effect.json"
+    out_path.write_text("the last good output\n")
+    monkeypatch.setattr(json, "dump", half_then(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        me.main([root, "--out", str(out_path)])
+    monkeypatch.undo()
+    assert capsys.readouterr().out == ""
+    assert out_path.read_text() == "the last good output\n"
+    assert sorted(os.listdir(tmp_path)) == ["effect.json", "root"]
 
 
 def free_strings(value):
@@ -917,3 +1237,41 @@ def test_run_by_path_from_inside_the_input_it_imports_nothing_planted_there(
     assert not marker.exists()
     assert "## Repo `repo1`" in done.stdout and done.stderr == ""
     assert json.loads(out_path.read_text())["repos"][0]["pairs"] == {W: 3, B: 12, D: 12}
+
+
+# An error no input should cause, put where the scoring will meet it. The tool then runs as
+# it does from a shell: by path, as `__main__`.
+INJECTED = """
+import itertools, runpy, sys
+def broken(*_args):
+    raise KeyError(%r)
+itertools.combinations = broken
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+""" % ("%s title" % CANARY)
+
+
+@pytest.mark.parametrize("before, layout, code, said", [
+    ([], None, 2, "matrix_effect: refused: ROOT cannot be listed"),
+    ([], "one run", 2, "matrix_effect: refused: no draft under ROOT has 2 runs"),
+    (["-c", INJECTED], "worked", 3, "matrix_effect: internal error (KeyError at <string>:4)"),
+    ([], "worked", 0, ""),
+], ids=["no such root", "nothing to score", "an injected error", "scored"])
+def test_the_exit_codes_a_shell_sees(tmp_path, before, layout, code, said):
+    """2 is a refused input, 3 an error of the tool's own, 0 a scored measurement. Asserted as
+    numbers, on a real process: a script reads these, never the names in the module."""
+    root = tmp_path / "root"
+    if layout == "worked":
+        lay(root, worked())
+    elif layout == "one run":
+        lay(root, {"repo1": {"d1": {"r1": run([], ONE)}}})
+    done = subprocess.run(
+        ["/usr/bin/env", os.path.abspath(sys.executable), "-I", *before,
+         os.path.join(ROOT, "devtools", "matrix_effect.py"), str(root)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert done.returncode == code, done.stderr
+    assert CANARY not in done.stderr and CANARY not in done.stdout
+    if code:
+        assert done.stdout == "" and done.stderr.startswith(said)
+    else:
+        assert done.stderr == "" and "## Repo `repo1`" in done.stdout

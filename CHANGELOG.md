@@ -9,7 +9,11 @@
   health score, CRITICAL count and HIGH count, with the between mean minus the within mean as the
   headline. Its output is aggregates only: no finding title, path, code, target name or commit.
   A report that does not match the schema, or a `panopticon.yml` that is not the one its report
-  ran under, is refused. Dev tooling only; no scan behaviour changes.
+  ran under, is refused. So are runs that do not share one version, commit, security mode, gate
+  security mode, gate policy, `--fail-on` and profile, and a continuation part that does not hold
+  the findings its report records for it. `--out` is written beside its destination and moved
+  into place, so a symlink there is never written through. Dev tooling only; no scan behaviour
+  changes.
 - **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
   - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
     match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->

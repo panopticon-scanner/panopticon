@@ -12,14 +12,17 @@ INPUT. `ROOT/<repo>/<draft>/<run>/`, each run folder holding:
 - the run's final report, as exactly one file: `report.json`, or a single
   `<tag>-report.json`. Two candidates are refused, because picking one would be a guess.
   Continuation parts its `meta.parts` names are read from the same folder, by file name
-  only; a part that is the report itself, or is listed twice, is refused.
+  only; a part that is the report itself, or is listed twice, is refused. Each part must
+  hold the findings `meta.parts_findings` records for it, counted by origin: one finding
+  more or fewer is refused, because a part cut short would score as a quieter run.
 - the config that run used, under the name a repo commits it by
   (`repo_config.CONFIG_NAMES[0]`; `--help` and every refusal spell it).
 
 Folder names are the only names printed, so each must be a plain label: letters, digits,
 `.`, `_` and `-`, at most 64, starting with a letter or digit. A hidden entry (a leading
-`.`) and a file where a folder is expected are ignored. A symlink is never followed. A
-name that is no label is refused by its level and position, and is not printed.
+`.`) and a file where a folder is expected are ignored. A symlink is never followed: not
+ROOT itself, not a folder under it, not a report, a part or a config. A name that is no
+label is refused by its level and position, and is not printed.
 
 WHAT IT REPORTS, per repo. A WITHIN pair is two runs of one draft: the review's own noise.
 A BETWEEN pair is two runs of different drafts.
@@ -55,8 +58,11 @@ FINDING IDENTITY. What makes two findings from two runs the same finding:
   output counts those identities.
 - A run's set holds each identity once.
 
-A fixed bucket splits some citations that sit either side of an edge. It does so alike
-within and between drafts, so it lowers both similarities and leaves the headline be.
+A fixed bucket splits some citations that sit either side of an edge, and each split
+scores as two findings. The splits do not cancel out of the headline: a draft whose runs
+cite a finding one line further on than another draft's runs, across an edge, scores as
+having found something else, and that between-draft difference is the edge's alone. Score
+again with another `--line-bucket` to see how much of a number is edges.
 
 MISSING, NOT SCORED. A run folder with no report file is a missing run. A draft with
 fewer than 2 runs is listed as missing. A repo left with one scored draft gets its within
@@ -68,8 +74,12 @@ REFUSED, exit 2, nothing scored:
   a field the scoring reads: `meta.matrix` with its `matrix_fingerprint` and
   `config_sha256`, `meta.target_commit`, `summary.gate_policy`, `summary.health` with its
   `score` and `basis.review_type`, and `fingerprint` on a HIGH or CRITICAL tool finding;
-- within a repo: runs that differ in version, commit, security mode, gate policy,
-  `--fail-on` or profile, or a run that is not a full review;
+- within a repo: runs that differ in version, commit, security mode, the gate's own
+  security mode (`meta.gate_security_mode`), gate policy, `--fail-on` or profile, or a run
+  that is not a full review. A report that does not HOLD one of those fields is refused
+  too: two reports that both lack a field do not agree on it;
+- a continuation part that does not hold the findings `meta.parts_findings` records for
+  it, or a report with parts and no such record;
 - within a draft: runs whose matrix differs (the draft was not frozen);
 - a config file that is missing, or whose hash is not the report's
   `meta.matrix.config_sha256`: each report is tied to the config beside it;
@@ -84,6 +94,11 @@ stdout (markdown), in `--out` (JSON) and on stderr. No title, path, code, messag
 name, commit or hash. An unexpected error prints its type and line, never its text;
 `--debug` shows the traceback, which may quote a report, for local reading.
 
+`--out` is written to a new file beside its destination and moved into place. The
+destination is never opened: a symlink there is replaced, not written through, and a write
+that fails or is interrupted leaves the file that was there as it was. The file is the
+user's alone to read (mode 0600).
+
 No pass/fail thresholds: those are the owner's to set from the numbers.
 """
 import argparse
@@ -93,6 +108,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import traceback
 if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
     import runpy
@@ -121,23 +137,26 @@ POPULATION_WORDS = {ALL_ACTIVE: "all active", GATE_ELIGIBLE: "gate-eligible"}
 WITHIN, BETWEEN, BETWEEN_DISTINCT = "within", "between", "between_distinct_matrices"
 # Schema places shown in a refusal; the rest are counted.
 PLACES_SHOWN = 5
-# What a repo's runs must share: (what the refusal calls it, where it is read).
+# `meta.parts_findings`, as `render.write_report` names it: {part: {origin: count}}.
+PARTS_FINDINGS = "parts_findings"
+# What a repo's runs must share: (what the refusal calls it, the keys to the field). Every
+# report must HOLD each field. Its value may be null where the schema lets it be (a run
+# with no `--fail-on` records a null one); a field that is not there is refused, because
+# two reports that both lack it would otherwise pass as agreeing.
 SHARED = (
-    ("the panopticon version", lambda r: r["meta"]["version"]),
-    ("the reviewed commit", lambda r: r["meta"]["target_commit"]),
-    ("the security mode", lambda r: r["meta"]["security_mode"]),
-    ("the gate policy", lambda r: r["summary"]["gate_policy"]),
-    ("--fail-on", lambda r: _dict(r["summary"].get("gate_severities")).get("fail_on")),
-    ("the profile", lambda r: r["summary"]["health"]["basis"].get("profile")),
+    ("the panopticon version", ("meta", "version")),
+    ("the reviewed commit", ("meta", "target_commit")),
+    ("the security mode", ("meta", "security_mode")),
+    # The mode the gate ran under: the controller's own flag, never the target's file.
+    ("the gate's security mode", ("meta", "gate_security_mode")),
+    ("the gate policy", ("summary", "gate_policy")),
+    ("--fail-on", ("summary", "gate_severities", "fail_on")),
+    ("the profile", ("summary", "health", "basis", "profile")),
 )
 
 
 class Refused(Exception):
     """The input cannot be scored; the message says why, and quotes no report."""
-
-
-def _dict(value):
-    return value if isinstance(value, dict) else {}
 
 
 def rules(bucket):
@@ -170,6 +189,16 @@ def rules(bucket):
 # ---------------------------------------------------------------------------
 # Reading: files as data, never through a symlink, never quoted in an error.
 # ---------------------------------------------------------------------------
+def _is_symlink(root):
+    """Is the ROOT argument a symlink? A trailing `/` or `/.` makes the system follow the
+    link before it can be looked at, so those are taken off first."""
+    while True:
+        stem, last = os.path.split(root)
+        if last not in ("", os.curdir) or stem == root:
+            return os.path.islink(root)
+        root = stem
+
+
 def _folders(path, where, level):
     """The label-named folders in `path`, sorted; `level` is what they are (repo, draft or
     run). Hidden entries and files are ignored. A name that is no label is refused by its
@@ -280,13 +309,32 @@ def _validate(validator, report, where):
             " (and %d more)" % more if more > 0 else ""))
 
 
+def origins(findings):
+    """{origin: count}, as `render.write_report` counts a part into `meta.parts_findings`:
+    a tool finding under its `tool:<name>` source, every other finding under "agent"."""
+    counts: dict = {}
+    for finding in findings:
+        source = finding.get("source") if isinstance(finding, dict) else None
+        origin = source if isinstance(source, str) and source.startswith("tool:") else "agent"
+        counts[origin] = counts.get(origin, 0) + 1
+    return counts
+
+
 def _with_parts(report, folder, where, report_name, seen):
     """`report` with the findings of its continuation parts added, or None when it has none.
     A part that is the report itself, or is listed twice, is refused: either would count
-    findings twice."""
+    findings twice. So is a part that does not hold the findings the report records for it
+    (`meta.parts_findings`): one cut short, or added to, would change every count."""
     parts = report["meta"].get("parts") or []
+    recorded = report["meta"].get(PARTS_FINDINGS)
     if not parts:
+        if recorded:                            # findings it holds no longer, in parts unnamed
+            raise Refused("%s: %s records findings for %d continuation part(s) and lists none"
+                          % (where, REPORT, len(recorded)))
         return None
+    if not isinstance(recorded, dict):
+        raise Refused("%s: %s names continuation parts and has no meta.%s to check them "
+                      "against" % (where, REPORT, PARTS_FINDINGS))
     findings = list(report["findings"])
     for number, name in enumerate(parts, 1):
         what = "continuation part %d of %d" % (number, len(parts))
@@ -301,8 +349,35 @@ def _with_parts(report, folder, where, report_name, seen):
                      what, where)
         if not isinstance(part, dict) or not isinstance(part.get("findings"), list):
             raise Refused("%s: %s has no findings list" % (where, what))
+        if name not in recorded:
+            raise Refused("%s: %s has no count in meta.%s" % (where, what, PARTS_FINDINGS))
+        held, wanted = origins(part["findings"]), recorded[name]
+        if held != wanted:
+            total, expected = sum(held.values()), sum(wanted.values())
+            if total != expected:
+                raise Refused("%s: %s holds %d finding(s) where meta.%s records %d"
+                              % (where, what, total, PARTS_FINDINGS, expected))
+            raise Refused("%s: %s holds the %d finding(s) meta.%s records, but not from the "
+                          "origins (which tool, or an agent) it records"
+                          % (where, what, total, PARTS_FINDINGS))
         findings.extend(part["findings"])
+    if len(recorded) != len(parts):             # every listed part is recorded, so: more
+        raise Refused("%s: %s records findings for %d continuation part(s) and lists %d"
+                      % (where, REPORT, len(recorded), len(parts)))
     return dict(report, findings=findings)
+
+
+def _shared(report, where):
+    """The value of each SHARED field, in order. A field that is not there is refused."""
+    values = []
+    for _what, keys in SHARED:
+        value = report
+        for key in keys:
+            if not isinstance(value, dict) or key not in value:
+                raise Refused("%s: %s has no %s" % (where, REPORT, ".".join(keys)))
+            value = value[key]
+        values.append(value)
+    return values
 
 
 def _need(mapping, key, field, where):
@@ -422,7 +497,7 @@ def read_run(folder, where, validator, bucket):
         raise Refused("%s scanned a dirty tree and its matrix is not a working-tree file, so "
                       "the code it reviewed may not be the commit's" % where)
     return {"gate": gate, "health": health["score"], "matrix": fingerprint, "dirty": dirty,
-            "shared": [read(report) for _label, read in SHARED],
+            "shared": _shared(report, where),
             "populations": populations(report["findings"], policy, bucket, where)}
 
 
@@ -489,7 +564,7 @@ def _headline(groups, between):
 def score_repo(name, drafts):
     """One repo's document. `drafts` is [(draft label, [(run label, run)])], every run read."""
     runs = [(draft, label, run) for draft, found in drafts for label, run in found]
-    for position, (what, _read_it) in enumerate(SHARED):
+    for position, (what, _keys) in enumerate(SHARED):
         if len({json.dumps(run["shared"][position]) for _d, _l, run in runs}) > 1:
             raise Refused("repo %s: its runs differ in %s, so they are not one measurement"
                           % (name, what))
@@ -550,6 +625,9 @@ def measure(root, bucket=DEFAULT_LINE_BUCKET):
     """The whole document for the folder `root`."""
     if bucket < 1:
         raise Refused("--line-bucket must be 1 or more, got %d" % bucket)
+    if _is_symlink(root):
+        raise Refused("ROOT is a symlink; symlinks are never followed, so name the folder "
+                      "itself")
     validator = schema_validator()
     repos = []
     for repo in _folders(root, "ROOT", "repo"):
@@ -702,6 +780,28 @@ def markdown(doc):
     return "\n".join(lines)
 
 
+def write_out(path, doc):
+    """Write `doc` as JSON at `path`: to a new file beside it (mode 0600, as `mkstemp` makes
+    it), then moved into place. `path` itself is never opened, so a symlink there is replaced
+    and not written through, and a write that fails or is interrupted leaves what was there
+    as it was."""
+    fd, staged = tempfile.mkstemp(prefix=".matrix_effect-", suffix=".tmp",
+                                  dir=os.path.dirname(path) or os.curdir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staged, path)
+    except BaseException:                       # an interrupt too: leave no staged file
+        try:
+            os.unlink(staged)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", help="the folder laid out <repo>/<draft>/<run>/, each run folder "
@@ -731,9 +831,7 @@ def main(argv=None):
         return INTERNAL_ERROR
     if args.out:
         try:
-            with open(args.out, "w", encoding="utf-8") as handle:
-                json.dump(doc, handle, indent=2, sort_keys=True)
-                handle.write("\n")
+            write_out(args.out, doc)
         except OSError as exc:
             print("matrix_effect: refused: cannot write --out (%s)" % (exc.strerror or "unwritable"),
                   file=sys.stderr)

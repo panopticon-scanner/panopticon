@@ -505,22 +505,32 @@ names printed.
   This differs on purpose from `matrix_stability.py`, which reads the evidence status alone. The
   output's header states the rule.
 - **Finding identity.** A tool finding is its `fingerprint`. An agent finding is its code, file
-  and line bucket (`(line_start - 1) // 20` by default). The output prints the rule.
+  and line bucket (`(line_start - 1) // 20` by default). The output prints the rule. The bucket's
+  edges do not cancel out of the headline: a draft whose runs cite a finding one line further on,
+  across an edge, scores as having found something else. Score again with another `--line-bucket`
+  to see how much of a number is edges.
 - **Missing, not scored.** A draft with fewer than 2 runs is listed as missing.
 - **Refused, exit 2.** A report that is not JSON, does not match `report-schema.json` or lacks a
   field the scoring reads; a run folder with two report files; a continuation part that is the
-  report itself or is listed twice; runs of one repo that differ in version, commit, security
-  mode, gate policy, `--fail-on` or profile; a draft whose runs used two matrices; and a
-  `panopticon.yml` whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the
-  run folder and the place in the schema, never the report's value. A folder whose name is not a
-  plain label is refused by its level and position, and the name is not printed.
+  report itself, is listed twice, or does not hold the findings `meta.parts_findings` records for
+  it; runs of one repo that differ in version, commit, security mode, the gate's own security
+  mode (`meta.gate_security_mode`), gate policy, `--fail-on` or profile, or a report that does not
+  hold one of those fields at all; a draft whose runs used two matrices; and a `panopticon.yml`
+  whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the run folder and
+  the place in the schema, never the report's value. A folder whose name is not a plain label is
+  refused by its level and position, and the name is not printed. A symlink is never followed:
+  `ROOT` itself, a folder under it, a report, a part or a config that is one is refused.
+- **Exit codes.** 0 scored, 2 refused, 3 an error of the tool's own.
 - **Same matrix.** Two drafts that realise one matrix are counted as between and named. A second
   headline leaves those pairs out.
 
 **Its output is aggregates only**: folder names, numbers, the four gate words and fixed text, on
-stdout, in `--out` and on stderr. It imports nothing from `ROOT` and runs nothing; `-I` also keeps
-the current directory and `PYTHONPATH` out of the import path. It imports no sibling dev tool, so
-it starts under `-I`, which the tools that do import one do not (#3826). It sets no thresholds.
+stdout, in `--out` and on stderr. `--out` is written to a new file beside its destination and
+moved into place, so a symlink there is replaced and not written through, and a failed or
+interrupted write leaves the earlier file as it was. It imports nothing from `ROOT` and runs
+nothing; `-I` also keeps the current directory and `PYTHONPATH` out of the import path. It imports
+no sibling dev tool, so it starts under `-I`, which the tools that do import one do not (#3826).
+It sets no thresholds.
 
 ### The Dockerfile PR build's disk
 `docker-build-pr.yml` builds the tools image with `load: true`, so at the import the runner holds the
