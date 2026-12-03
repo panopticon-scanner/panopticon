@@ -319,3 +319,400 @@ class TestVerdictQuality(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# #3754: test-quality, accessibility, CI-hygiene and code-quality findings rated
+# CRITICAL. The shipped catalog (0.6.0) has no severity ranges, so an agent's
+# claimed severity stood whatever its code. Until 0.7 ships, each of the four
+# domains has a ceiling, the highest of its codes' 0.7 ceilings; it applies to the
+# domain of a VALID code only. A claim with no code or an unknown one keeps its
+# severity (a clamp CRITICAL -> HIGH flips the default gate, and a real injection
+# must not be silenced by which cell wrote it up) and is flagged.
+
+def _real_bundle():
+    return ocrdb.load_bundle()
+
+
+def _claim(code=None, severity="CRITICAL", cell="TST", source=None, **more):
+    f = {"id": "F-1", "severity": severity, "title": "t", "description": "d",
+         "location": {"file": "a.py", "line_start": 1}, "category": "c",
+         evidence_mod.CELL_DOMAIN_FIELD: cell, "_group": "app"}
+    if code is not None:
+        f["code"] = code
+    if source is not None:
+        f["source"] = source
+    f.update(more)
+    return f
+
+
+class TestTheDomainCeiling(unittest.TestCase):
+    """The rule, on the shipped catalog."""
+
+    def apply(self, finding, verdict=None):
+        with contextlib.redirect_stderr(io.StringIO()):
+            codes_mod.apply_verdict_quality([finding], {id(finding): verdict} if verdict else {},
+                                            _real_bundle())
+        return finding
+
+    def test_the_table_is_the_0_7_catalogue_s_highest_ceiling_per_domain(self):
+        # The four domains the issue is about (test quality, accessibility, CI and
+        # operations hygiene, code quality), each at its 0.7 codes' highest ceiling.
+        top = {}
+        for domain, block in _bundle_07()["domains"].items():
+            ceilings = [entry["severity_range"]["ceiling"]
+                        for entry in block["entries"].values()
+                        if isinstance(entry, dict) and isinstance(entry.get("severity_range"), dict)]
+            top[domain] = max(ceilings, key=lambda s: codes_mod._SEV_ORDINAL[s])
+        self.assertEqual({"TST": "HIGH", "ACC": "HIGH", "OPS": "HIGH", "QAL": "MEDIUM"},
+                         ocrdb.DOMAIN_CEILINGS)
+        self.assertEqual({domain: top[domain] for domain in ocrdb.DOMAIN_CEILINGS},
+                         ocrdb.DOMAIN_CEILINGS)
+        # Only domains whose codes stop below CRITICAL can have a ceiling at all.
+        self.assertNotIn("CRITICAL", ocrdb.DOMAIN_CEILINGS.values())
+
+    def test_the_shipped_catalogue_has_no_ranges(self):
+        # Why the table exists. When this fails, 0.7 has shipped and the table goes.
+        bundle = _real_bundle()
+        self.assertEqual("0.6.0", ocrdb.BUNDLE_VERSION)
+        self.assertFalse([code for block in bundle["domains"].values()
+                          for code, entry in block["entries"].items()
+                          if ocrdb.severity_range(bundle, code)])
+
+    def test_a_coded_claim_above_its_domain_s_ceiling_is_lowered_and_says_so(self):
+        for code, claimed, ceiling in (("TST-A1B", "CRITICAL", "HIGH"),
+                                       ("TST-A1B", "HIGH", None),
+                                       (_first_code("ACC"), "CRITICAL", "HIGH"),
+                                       (_first_code("OPS"), "CRITICAL", "HIGH"),
+                                       (_first_code("QAL"), "HIGH", "MEDIUM"),
+                                       (_first_code("QAL"), "CRITICAL", "MEDIUM"),
+                                       (_first_code("QAL"), "MEDIUM", None)):
+            with self.subTest(code=code, claimed=claimed):
+                f = self.apply(_claim(code, claimed))
+                if ceiling is None:
+                    self.assertEqual(claimed, f["severity"])
+                    self.assertNotIn("severity_ceiling", f)
+                else:
+                    self.assertEqual(ceiling, f["severity"])
+                    self.assertEqual({"from": claimed, "domain": code[:3], "ceiling": ceiling},
+                                     f["severity_ceiling"])
+                self.assertNotIn("severity_outside_range", f)
+
+    def test_the_record_says_the_severity_the_discipline_left(self):
+        # A reasonless override resets a claim to its code's default; when that
+        # default is above the ceiling, the record's `from` is the default, not the
+        # claim. (No shipped code has such a default: a synthetic catalog.)
+        bundle = {"domains": {"TST": {"entries": {"TST-Z9Z": {"default_severity": "CRITICAL"}}}}}
+        f = _claim("TST-Z9Z", "LOW", severity_override={"from": "LOW", "to": "LOW"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            codes_mod.apply_verdict_quality([f], {}, bundle)
+        self.assertEqual("HIGH", f["severity"])
+        self.assertEqual({"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
+                         f["severity_ceiling"])
+
+    def test_a_ceiling_is_not_counted_as_a_missing_override(self):
+        f = _claim("TST-A1B", "CRITICAL")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            counts = codes_mod.apply_verdict_quality([f], {}, _real_bundle())
+        self.assertEqual(0, counts["overrides"]["missing"])
+        self.assertNotIn("without severity_override", err.getvalue())
+        self.assertIn("above the TST ceiling", err.getvalue())
+
+    def test_the_code_s_domain_decides_not_the_cell_s(self):
+        # A SEC code written up by a TST cell is a SEC claim, and the reverse.
+        f = self.apply(_claim("SEC-A2A", "CRITICAL", cell="TST"))
+        self.assertEqual("CRITICAL", f["severity"])
+        self.assertNotIn("severity_ceiling", f)
+        self.assertNotIn("severity_outside_range", f)
+        f = self.apply(_claim("TST-A1B", "CRITICAL", cell="SEC"))
+        self.assertEqual("HIGH", f["severity"])
+
+    def test_an_override_does_not_lift_a_claim_past_the_ceiling(self):
+        f = self.apply(_claim("TST-A1B", "CRITICAL", severity_override={
+            "from": "MEDIUM", "to": "CRITICAL", "reason": "the suite guards payments"}))
+        self.assertEqual("HIGH", f["severity"])
+        self.assertEqual("CRITICAL", f["severity_ceiling"]["from"])
+
+    def test_the_merge_ranks_by_the_same_answer(self):
+        # #3727: one decision, read by the merge before anything is applied.
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(
+            _claim("TST-A1B", "CRITICAL"), _real_bundle()))
+
+    def test_dedupe_keeps_the_claim_that_is_published_higher(self):
+        # Seat review of 38d42e88: the merge ranks by the ceilinged severity, for a code
+        # that is not `TST-A1*` (that family has a cap of its own). Ranked as claimed, the
+        # CERTAIN test-quality CRITICAL would win and then be published at HIGH, with
+        # the security CRITICAL under it.
+        import scripts.synth.corroborate as corroborate_mod
+        hygiene = sorted(c for c in _real_bundle()["domains"]["TST"]["entries"]
+                         if not c.startswith("TST-A1"))[0]
+        loud = dict(_claim(hygiene, "CRITICAL"), id="T", confidence="CERTAIN")
+        real = dict(_claim("SEC-A2A", "CRITICAL", cell="SEC"), id="S", confidence="POSSIBLE")
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(loud, _real_bundle()))
+        for order in ([loud, real], [real, loud]):
+            (kept,) = corroborate_mod.dedupe([dict(f) for f in order], _real_bundle())
+            self.assertEqual("S", kept["id"])
+            self.assertEqual(["T"], [m["id"] for m in kept[corroborate_mod.ABSORBED_FIELD]])
+
+    def test_an_uncoded_claim_keeps_its_severity_and_is_flagged(self):
+        for code in (None, "TST-ZZZ", "NOPE", 7):
+            with self.subTest(code=code):
+                f = self.apply(_claim(code, "CRITICAL", cell="TST"))
+                self.assertEqual("CRITICAL", f["severity"])
+                self.assertNotIn("severity_ceiling", f)
+                self.assertEqual({"domain": "TST", "ceiling": "HIGH"},
+                                 f["severity_outside_range"])
+        f = self.apply(_claim(None, "HIGH", cell="QAL"))
+        self.assertEqual(("HIGH", {"domain": "QAL", "ceiling": "MEDIUM"}),
+                         (f["severity"], f["severity_outside_range"]))
+
+    def test_nothing_is_flagged_at_or_under_the_ceiling_or_outside_the_four(self):
+        for cell, severity in (("TST", "HIGH"), ("QAL", "MEDIUM"), ("SEC", "CRITICAL"),
+                               ("COD", "CRITICAL"), (None, "CRITICAL"), ("ZZZ", "CRITICAL")):
+            with self.subTest(cell=cell, severity=severity):
+                f = self.apply(_claim(None, severity, cell=cell))
+                self.assertEqual(severity, f["severity"])
+                self.assertNotIn("severity_outside_range", f)
+
+    def test_a_scanner_finding_is_untouched(self):
+        for code in ("TST-A1B", None):
+            with self.subTest(code=code):
+                f = self.apply(_claim(code, "CRITICAL", source="tool:semgrep"))
+                self.assertEqual("CRITICAL", f["severity"])
+                self.assertNotIn("severity_ceiling", f)
+                self.assertNotIn("severity_outside_range", f)
+
+    def test_the_0_7_ranges_still_decide_where_they_exist(self):
+        # The ceiling never raises, and inside a range it is never lower than it.
+        b = _bundle_07()
+        f = _claim("TST-A1B", "CRITICAL")
+        with contextlib.redirect_stderr(io.StringIO()):
+            codes_mod.apply_verdict_quality([f], {}, b)
+        self.assertLessEqual(codes_mod._SEV_ORDINAL[f["severity"]],
+                             codes_mod._SEV_ORDINAL["HIGH"])
+
+
+def _first_code(domain):
+    return sorted(_real_bundle()["domains"][domain]["entries"])[0]
+
+
+class TestTheReportSaysSo(unittest.TestCase):
+    """End to end: the gate, the letter and what the operator reads."""
+
+    def run_synth(self, claims, cell="TST", extra=()):
+        import scripts.synthesize as syn
+        with tempfile.TemporaryDirectory() as d:
+            fp = os.path.join(d, "findings-app-%s.json" % cell)
+            with open(fp, "w", encoding="utf-8") as fh:
+                json.dump({"findings": claims}, fh)
+            out = os.path.join(d, "r.json")
+            self.stdout, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(err):
+                self.rc = syn.main(["--repo", "--target", "src", "--gate-unverified",
+                                    "--fail-on", "critical", "--out", out, *extra, fp])
+            with open(out, encoding="utf-8") as fh:
+                self.page = open(out + ".html", encoding="utf-8").read() \
+                    if os.path.exists(out + ".html") else ""
+                return json.load(fh)
+
+    @staticmethod
+    def claim(code=None, severity="CRITICAL", line=3):
+        c = {"severity": severity, "title": "copy-pasted docstring %d" % line,
+             "description": "the test name says one thing and asserts another",
+             "confidence": "CERTAIN", "category": "test_quality",
+             "location": {"file": "tests/test_a.py", "line_start": line}}
+        if code is not None:
+            c["code"] = code
+        return c
+
+    def test_a_coded_test_quality_critical_does_not_fail_the_default_gate(self):
+        report = self.run_synth([self.claim("TST-A1B")])
+        finding, = report["findings"]
+        self.assertEqual("HIGH", finding["severity"])
+        self.assertEqual({"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
+                         finding["severity_ceiling"])
+        self.assertEqual({"TST": [finding["id"]]}, report["meta"]["severity_ceiling"])
+        self.assertEqual(0, report["summary"]["stats"]["critical"])
+        self.assertNotEqual("FAIL", report["summary"]["gate"])
+        self.assertIn("**Lowered to the domain's ceiling:** 1", self.stdout.getvalue())
+        self.assertIn("above the TST ceiling", self.page)
+
+    def test_an_uncoded_critical_from_a_test_cell_stands_and_is_flagged(self):
+        report = self.run_synth([self.claim()])
+        finding, = report["findings"]
+        self.assertEqual("CRITICAL", finding["severity"])
+        self.assertEqual({"domain": "TST", "ceiling": "HIGH"}, finding["severity_outside_range"])
+        self.assertEqual([finding["id"]], report["meta"]["severity_outside_range"])
+        self.assertEqual("FAIL", report["summary"]["gate"])
+        self.assertEqual(1, self.rc)
+        self.assertIn("**Rated above the domain's range:** 1", self.stdout.getvalue())
+        self.assertIn("above the TST range", self.page)
+        self.assertNotIn("severity_ceiling", report["meta"])
+
+    def test_a_security_critical_is_as_it_was(self):
+        report = self.run_synth([self.claim("SEC-A2A")], cell="SEC")
+        finding, = report["findings"]
+        self.assertEqual("CRITICAL", finding["severity"])
+        for key in ("severity_ceiling", "severity_outside_range"):
+            self.assertNotIn(key, finding)
+            self.assertNotIn(key, report["meta"])
+        self.assertNotIn("domain's ceiling", self.stdout.getvalue())
+
+    def test_a_reviewer_cannot_write_the_three_records_itself(self):
+        # Seat review of 38d42e88, MEDIUM: none of the three was a forbidden field, so a
+        # forged record was published (meta, the terminal, the page), and a forged
+        # reason over the schema's bound ended the run rc 4.
+        forged = dict(self.claim("SEC-A2A", severity="MEDIUM"),
+                      severity_ceiling={"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
+                      severity_outside_range={"domain": "TST", "ceiling": "HIGH"},
+                      severity_assessed={"severity": "INFO", "reason": "x" * 900})
+        report = self.run_synth([forged], cell="SEC")
+        self.assertEqual(0, self.rc)
+        finding, = report["findings"]
+        for key in ("severity_ceiling", "severity_outside_range", "severity_assessed"):
+            self.assertNotIn(key, finding)
+            self.assertNotIn(key, report["meta"])
+        self.assertNotIn("domain's", self.stdout.getvalue())
+        self.assertNotIn("Advisor's severity", self.page)
+
+    def test_the_schema_describes_all_three(self):
+        import jsonschema
+        import scripts.synth.validate_schema as validate_schema_mod
+        schema = json.loads((Path(validate_schema_mod.REFERENCE_DIR)
+                             / validate_schema_mod.REPORT_SCHEMA).read_text(encoding="utf-8"))
+        jsonschema.validate(self.run_synth([self.claim("TST-A1B"), self.claim(line=9)]), schema)
+
+
+class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):
+    """#3754, record-only in 5.5: the domain advisor judges whether a CRITICAL or
+    HIGH claim's severity fits. Its assessment is shown beside the finding and
+    changes nothing."""
+
+    def bound(self, verdict, finding=None):
+        f = finding or _claim("SEC-A2A", "CRITICAL", cell="SEC")
+        evidence_mod.apply_verdict(f, dict({"verdict": "CONFIRMED", "reasoning": "r"}, **verdict))
+        with contextlib.redirect_stderr(io.StringIO()):
+            codes_mod.apply_verdict_quality([f], {id(f): verdict}, _real_bundle())
+        return f
+
+    def test_it_is_recorded_and_applies_nothing(self):
+        for word in ("CONFIRMED", "REJECTED", "NEEDS_MORE_INFO"):
+            with self.subTest(word=word):
+                f = self.bound({"verdict": word, "severity_assessed": {
+                    "severity": "MEDIUM", "reason": "reachable only from an admin CLI"}})
+                self.assertEqual("CRITICAL", f["severity"])
+                self.assertEqual({"severity": "MEDIUM",
+                                  "reason": "reachable only from an admin CLI"},
+                                 f["severity_assessed"])
+
+    def test_a_malformed_assessment_is_no_assessment(self):
+        for value in (None, "MEDIUM", {"severity": "MEDIUM"}, {"reason": "r"},
+                      {"severity": "medium", "reason": "r"}, {"severity": "SEVERE", "reason": "r"},
+                      {"severity": "MEDIUM", "reason": ""}, {"severity": "MEDIUM", "reason": 3},
+                      ["MEDIUM", "r"]):
+            with self.subTest(value=value):
+                self.assertNotIn("severity_assessed", self.bound({"severity_assessed": value}))
+        self.assertNotIn("severity_assessed", self.bound({}))
+
+    def test_the_reason_is_bounded_and_one_line(self):
+        f = self.bound({"severity_assessed": {"severity": "LOW",
+                                              "reason": "line one\nline two " + "x" * 900}})
+        reason = f["severity_assessed"]["reason"]
+        self.assertNotIn("\n", reason)
+        self.assertEqual(codes_mod.SEVERITY_ASSESSED_REASON_MAX, len(reason))
+        self.assertEqual(400, codes_mod.SEVERITY_ASSESSED_REASON_MAX)
+        self.assertTrue(reason.startswith("line one"))
+
+    def test_the_reason_is_inert_and_redacted(self):
+        # Seat review of 38d42e88: control characters survived the reason. This pins
+        # that they are escaped, and that a key straddling the bound, or opened and
+        # never closed, leaves no key text in the reason. It does not pin redact-then-
+        # cut: today's redactor also masks a token cut mid-way and drops an unclosed
+        # PEM, so cutting first passes here too (#3794 r2 L-1).
+        from tests._test_helpers import fake_pem, pem_begin
+        f = self.bound({"severity_assessed": {"severity": "LOW",
+                                              "reason": "admin\x1b[2J only\u202e here\x07"}})
+        reason = f["severity_assessed"]["reason"]
+        for raw in ("\x1b", "\u202e", "\x07"):
+            self.assertNotIn(raw, reason)
+        self.assertTrue(reason.startswith("admin"))
+        for text in ("y" * 350 + fake_pem(body="Qk3y" * 40), "see " + pem_begin() + " Qk3yQk3y"):
+            with self.subTest(text=text[:20]):
+                reason = self.bound({"severity_assessed": {"severity": "LOW", "reason": text}})[
+                    "severity_assessed"]["reason"]
+                self.assertNotIn("Qk3yQk3y", reason)
+                self.assertNotIn(pem_begin(), reason)
+
+    def test_the_page_escapes_the_three_records(self):
+        import scripts.html_report as html_report
+        hostile = "<img src=x onerror=alert(1)>"
+        notes = "".join(html_report._severity_notes({
+            "severity_ceiling": {"from": hostile, "domain": hostile, "ceiling": hostile},
+            "severity_outside_range": {"domain": hostile, "ceiling": hostile},
+            "severity_assessed": {"severity": hostile, "reason": hostile}}))
+        self.assertNotIn("<img", notes)
+        self.assertEqual(8, notes.count("&lt;img"))
+
+    def test_the_ceiling_note_says_held_to_not_published_at(self):
+        # #3794 r2 I-1: a claim held to HIGH by the ceiling, then capped at MEDIUM as
+        # unconfirmed, is not published at HIGH; the note says only what the ceiling did.
+        import scripts.html_report as html_report
+        notes = "".join(html_report._severity_notes({"severity_ceiling": {
+            "from": "CRITICAL", "domain": "test-quality", "ceiling": "HIGH"}}))
+        self.assertIn("held to HIGH", notes)
+        self.assertNotIn("published at", notes)
+
+    def test_a_scanner_finding_takes_no_assessment(self):
+        f = self.bound({"severity_assessed": {"severity": "LOW", "reason": "r"}},
+                       finding=_claim(None, "CRITICAL", source="tool:semgrep"))
+        self.assertNotIn("severity_assessed", f)
+
+    def test_the_page_shows_it_beside_the_finding(self):
+        import scripts.html_report as html_report
+        f = self.bound({"severity_assessed": {"severity": "MEDIUM", "reason": "admin only"}})
+        f["evidence"] = {"status": "advisor_confirmed"}
+        card = html_report._render_card(f)
+        self.assertIn("Advisor's severity", card)
+        self.assertIn("MEDIUM", card)
+        self.assertIn("admin only", card)
+
+    def test_the_prompt_asks_and_every_advisor_schema_carries_the_field(self):
+        root = Path(__file__).resolve().parents[1] / "skill"
+        prompt = (root / "agents" / "domain-advisor.md").read_text(encoding="utf-8")
+        self.assertIn("severity_assessed", prompt)
+        self.assertIn("is recorded beside the finding and changes nothing", prompt)
+        receipt = json.loads((root / "reference" / "advisor-verdict-schema.json")
+                             .read_text(encoding="utf-8"))
+        node = receipt["properties"]["severity_assessed"]
+        self.assertEqual(["null", "object"], sorted(node["type"]))
+        self.assertNotIn("required", node)
+        for name in ("verify-primary-generation-schema.json",
+                     "verify-backup-generation-schema.json"):
+            with self.subTest(schema=name):
+                strict = json.loads((root / "reference" / name).read_text(encoding="utf-8"))
+                shapes = [k for k in strict["$defs"] if k.startswith("verdict") and k != "verdict_value"]
+                self.assertIn("verdict", shapes)
+                for shape in shapes:
+                    items = strict["$defs"][shape]
+                    self.assertIn("severity_assessed", items["required"], shape)
+                    self.assertIn("null", json.dumps(items["properties"]["severity_assessed"]))
+        # A strict host writes null when it has nothing to say; the receipt takes it.
+        import jsonschema
+        verdict = {"finding_id": "F", "verdict": "CONFIRMED", "confidence": "CERTAIN",
+                   "reasoning": "r", "explored": [], "references": [], "citations": {}}
+        # Seat review of 38d42e88: a receipt refuses the whole bundle for one bad aside,
+        # so the receipts take any object or null and `severity_assessed` filters.
+        bundle = json.loads((root / "reference" / "verdict-bundle-schema.json")
+                            .read_text(encoding="utf-8"))
+        envelope = {"schema_version": 1, "verdicts": [], "_panopticon": {
+            "run_id": "R", "role": "domain_advisor", "domain": "COD", "group": "g",
+            "stage": "primary"}}
+        for value in (None, {"severity": "LOW", "reason": "r"}, {"severity": "LOW"},
+                      {"severity": "Medium", "reason": "r"}, {}):
+            with self.subTest(value=value):
+                jsonschema.validate(dict(verdict, severity_assessed=value), receipt)
+                jsonschema.validate(dict(envelope, verdicts=[
+                    dict(verdict, code="COD-X0X", severity_assessed=value)]), bundle)
+        for value in ("MEDIUM", ["MEDIUM", "r"], 3):
+            with self.subTest(value=value), self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(dict(verdict, severity_assessed=value), receipt)
