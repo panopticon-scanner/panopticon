@@ -5,8 +5,8 @@
 - **Each scanner advisory now says what it is, from the scanner's own output (#3773, PR A of
   3).** Advisory adapters set `tool_evidence.advisory_record`. It holds the advisory ids (the
   primary id and the aliases the scanner wrote), the ecosystem in OSV's names, the package, the
-  installed version, and the location where the scanner wrote one. Nothing reads it yet: grouping
-  and verdict binding (PR B) and the advisory count (PR C) come next.
+  installed version, and `scanner_location` where the scanner wrote one. Nothing reads it yet:
+  grouping and verdict binding (PR B) and the advisory count (PR C) come next.
   - Beside the fingerprint, not in it. Fingerprints, reconcile keys, first-party marking and the
     captures do not move.
   - Only what the scanner wrote. A missing field is absent, not defaulted. A value the display

@@ -306,7 +306,7 @@ class OsvScannerAdapter:
                             ADVISORY_RECORD: advisory_record(
                                 ids=[vuln_id, *(aliases if isinstance(aliases, list) else [])],
                                 ecosystem=pkg.get("ecosystem"), package=pkg.get("name"),
-                                version=pkg.get("version"), location=path),
+                                version=pkg.get("version"), scanner_location=path),
                         }),
                     ))
                     n += 1

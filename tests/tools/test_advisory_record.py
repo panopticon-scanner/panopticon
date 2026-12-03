@@ -2,7 +2,7 @@
 
 `tool_evidence.advisory_record` carries the ids (the primary id and the aliases the
 scanner wrote), the ecosystem in OSV's names, the package, the installed version and
-the scanner's own location. A field the scanner did not write is absent. A value the
+the scanner's own location (`scanner_location`). A field the scanner did not write is absent. A value the
 display neutralizer would change is dropped, not carried cut. The record sits beside
 the fingerprint, and only a tool-sourced finding's record is ever read.
 """
@@ -62,7 +62,7 @@ def test_osv_scanner_writes_everything_as_the_scanner_wrote_it():
     assert record == {"kind": "vulnerability",
                       "ids": ["CVE-2026-26958", "GHSA-fw7p-63qq-7hpr", "GO-2026-4503"],
                       "ecosystem": "Go", "package": "filippo.io/edwards25519",
-                      "version": "1.1.0", "location": "/src/go.mod"}
+                      "version": "1.1.0", "scanner_location": "/src/go.mod"}
     assert evidence_mod.has_release_identity(record)
 
 
@@ -106,7 +106,7 @@ def test_trivy_reads_package_and_version_from_the_raw_message_and_has_no_ecosyst
     record = _record(_by_rule(_golden("trivy"), "CVE-2021-23337"))
     assert record == {"kind": "vulnerability", "ids": ["CVE-2021-23337"],
                       "package": "lodash", "version": "4.17.20",
-                      "location": "file:///src/node/package-lock.json"}
+                      "scanner_location": "file:///src/node/package-lock.json"}
     assert not evidence_mod.has_release_identity(record)
 
 
@@ -260,15 +260,15 @@ def test_trivy_reads_the_raw_message_past_the_display_limit():
     assert finding["title"].endswith(base.INERT_CUT)
     assert _record(finding) == {"kind": "vulnerability", "ids": ["CVE-2099-6"],
                                 "package": "left-pad", "version": "1.0.0",
-                                "location": "file:///src/app/package-lock.json"}
+                                "scanner_location": "file:///src/app/package-lock.json"}
 
 
 def test_trivy_location_needs_its_base_resolved():
     unresolved = _record(only(_parse("trivy", _trivy(["vulnerability"], TRIVY_TEXT))))
-    assert "location" not in unresolved
+    assert "scanner_location" not in unresolved
     bare = _record(only(_parse("trivy", _trivy(["vulnerability"], TRIVY_TEXT,
                                           uri_base=None))))
-    assert bare["location"] == "app/package-lock.json"
+    assert bare["scanner_location"] == "app/package-lock.json"
 
 
 # -- the one writer ---------------------------------------------------------
@@ -281,7 +281,7 @@ def test_more_than_32_distinct_ids_are_counted_not_cut():
 
 
 @pytest.mark.parametrize("bad", ["1.0\x1b[2J", "1.0\n", "a" * (base.INERT_TEXT_MAX + 1),
-                                 " 1.0", "1.0‮", "", 1.0, None])
+                                 " 1.0", "1.0\u202e", "", 1.0, None])
 def test_a_value_the_neutralizer_would_change_is_dropped_not_cut(bad):
     record = base.advisory_record(ids=["CVE-2099-7", bad], ecosystem=bad, package=bad,
                                   version=bad)
@@ -291,12 +291,13 @@ def test_a_value_the_neutralizer_would_change_is_dropped_not_cut(bad):
 @pytest.mark.parametrize("bad", ["/src/go.mod\x1b[2J", "/src/a\nb", "/src/\u202ego.mod",
                                  "/" + "a" * base.INERT_TEXT_MAX, "", 7])
 def test_a_location_the_neutralizer_would_change_is_dropped(bad):
-    assert "location" not in base.advisory_record(ids=["CVE-2099-7"], location=bad)
+    assert "scanner_location" not in base.advisory_record(ids=["CVE-2099-7"],
+                                                         scanner_location=bad)
 
 
 def test_a_location_keeps_the_bytes_a_path_may_hold():
     for path in ("/src/my app/go.mod", " /src/go.mod"):
-        assert base.advisory_record(ids=["CVE-2099-8"], location=path)["location"] == path
+        assert base.advisory_record(ids=["CVE-2099-8"], scanner_location=path)["scanner_location"] == path
 
 
 # -- the one reader -----------------------------------------------------------

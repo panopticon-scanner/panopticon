@@ -334,7 +334,7 @@ def _kept_whole(value: Any, mode: str = "label") -> str | None:
 
 
 def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
-                    version: Any = None, location: Any = None) -> dict[str, Any]:
+                    version: Any = None, scanner_location: Any = None) -> dict[str, Any]:
     """#3773: the record identity an advisory adapter sets from its scanner's RAW
     fields, carried as `tool_evidence.advisory_record` beside the fingerprint (which
     it never enters, so fingerprints and reconcile keys do not move).
@@ -344,7 +344,7 @@ def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
     primary id with the aliases the scanner itself wrote, sorted and distinct. A
     record naming more than `ADVISORY_IDS_MAX` carries `ids_over_bound` instead,
     decided on the whole set, so nothing is cut and the answer does not depend on
-    order. `location` is where the scanner said the record is, and only when it
+    order. `scanner_location` is where the scanner said the record is, and only when it
     said so: a manifest name an adapter picks from the tree is not the scanner's."""
     distinct = sorted({kept for one in (ids if isinstance(ids, (list, tuple)) else ())
                        if (kept := _kept_whole(one)) is not None})
@@ -356,7 +356,7 @@ def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
     for key, value, mode in (("ecosystem", ecosystem, "label"),
                              ("package", package, "label"),
                              ("version", version, "label"),
-                             ("location", location, "path")):
+                             ("scanner_location", scanner_location, "path")):
         kept = _kept_whole(value, mode)
         if kept is not None:
             record[key] = kept

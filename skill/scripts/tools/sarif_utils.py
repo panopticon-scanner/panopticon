@@ -428,7 +428,7 @@ def _trivy_record(run, res, rule_id, rule_tags):
     return advisory_record(ids=[rule_id],
                            package=package.group(1) if package else None,
                            version=version.group(1) if version else None,
-                           location=_trivy_location(run, res))
+                           scanner_location=_trivy_location(run, res))
 
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):

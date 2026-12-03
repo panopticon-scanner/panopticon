@@ -376,7 +376,7 @@ def artifact_term(finding):
 #: #3773: `tools.base.advisory_record` writes it; `advisory_record` below reads it.
 ADVISORY_RECORD = "advisory_record"
 ADVISORY_RECORD_KIND = "vulnerability"
-_ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "location")
+_ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
 #: What a record needs before two scanners' reports of it may be one release.
 _RELEASE_FIELDS = ("ecosystem", "package", "version")
 
