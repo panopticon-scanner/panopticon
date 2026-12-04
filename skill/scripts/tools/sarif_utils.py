@@ -390,6 +390,8 @@ _TRIVY_PACKAGE_LINE = re.compile(r"^Package:(.*)$", re.M)
 _TRIVY_VERSION_LINE = re.compile(r"^Installed Version:(.*)$", re.M)
 #: A URI that says where it is by itself: a scheme, an authority, or a rooted path.
 _URI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+#: Where a URI reference's path ends: at its query or its fragment.
+_URI_PATH = re.compile(r"[?#]")
 
 
 def _trivy_location(run, res):
@@ -397,11 +399,14 @@ def _trivy_location(run, res):
 
     No `uriBaseId`: the artifact URI as written. With one: the base this run
     resolves it to, joined to the artifact URI as a URI (#3825 gates 1), which is
-    one text after the other only when the base ends in `/` (SARIF 2.1.0 §3.14.14
-    requires that of a base) and the artifact URI is relative to it. An artifact
-    URI that is already absolute (a scheme, `//host` or a rooted `/path`) does
-    not sit under the base, and a base without the `/` does not say where its
-    last segment ends: each gives None, as does a base the run does not resolve.
+    one text after the other only when the base is a path that ends in `/` (SARIF
+    2.1.0 §3.14.14 requires that of a base) and the artifact URI is a plain path
+    under it. Anything else is refused, not resolved (#3825 gates 2), and gives
+    None: an artifact URI that is already absolute (a scheme, `//host` or a rooted
+    `/path`) or has a `.` or `..` segment, which does not sit where the text
+    says; a base without the final `/`, which does not say where its last segment
+    ends; a base with a query or a fragment, which a join would discard; and a
+    base the run does not resolve.
     Never raises: the result this is read from is still a finding."""
     locs = res.get("locations")
     first = locs[0] if isinstance(locs, list) and locs and isinstance(locs[0], dict) else {}
@@ -418,9 +423,11 @@ def _trivy_location(run, res):
     bases = run.get("originalUriBaseIds")
     resolved = bases.get(base) if isinstance(bases, dict) and isinstance(base, str) else None
     prefix = resolved.get("uri") if isinstance(resolved, dict) else None
-    if not isinstance(prefix, str) or not prefix.endswith("/"):
+    if (not isinstance(prefix, str) or not prefix.endswith("/")
+            or "?" in prefix or "#" in prefix):
         return None
-    if uri.startswith("/") or _URI_SCHEME.match(uri):
+    if (uri.startswith("/") or _URI_SCHEME.match(uri)
+            or any(segment in (".", "..") for segment in _URI_PATH.split(uri)[0].split("/"))):
         return None
     return prefix + uri
 

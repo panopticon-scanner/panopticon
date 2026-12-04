@@ -566,6 +566,8 @@ def test_a_trivy_artifact_uri_that_is_not_text_is_kept_with_no_location(uri, bas
 
 @pytest.mark.parametrize("res", [
     {}, {"locations": None}, {"locations": []}, {"locations": "x"}, {"locations": [7]},
+    {"locations": 7}, {"locations": True}, {"locations": 7.5},     # gates 2: not a list
+    {"locations": {"0": {"physicalLocation": {"artifactLocation": {"uri": "a"}}}}},
     {"locations": [{}]}, {"locations": [{"physicalLocation": 7}]},
     {"locations": [{"physicalLocation": {}}]},
     {"locations": [{"physicalLocation": {"artifactLocation": "app/a.lock"}}]},
@@ -573,6 +575,44 @@ def test_a_trivy_artifact_uri_that_is_not_text_is_kept_with_no_location(uri, bas
 ])
 def test_the_trivy_location_reader_never_raises(res):
     assert sarif_utils._trivy_location({"originalUriBaseIds": BASES}, res) is None
+
+
+# The message (gates 2): the record reads it, and a message that is not an object
+# with text must cost the finding nothing.
+
+def _trivy_saying(message):
+    sarif = _trivy(["vulnerability"], TRIVY_TEXT, BASES)
+    result = only(only(sarif["runs"])["results"])
+    if message == _ABSENT:
+        del result["message"]
+    else:
+        result["message"] = message
+    return sarif
+
+
+_ABSENT = "<no message key>"
+NO_TEXT = {"kind": "vulnerability", "ids": ["CVE-2099-6"],
+           "scanner_location": "file:///src/app/package-lock.json"}
+
+
+@pytest.mark.parametrize("message", [None, {"text": None}, {}, {"markdown": "Package: a"},
+                                     _ABSENT], ids=repr)
+def test_a_trivy_result_with_no_message_text_is_kept_through_ingestion(message):
+    assert _kept(_trivy_saying(message)) == NO_TEXT
+
+
+@pytest.mark.parametrize("message", [
+    None, {"text": None}, {}, "Package: a", ["Package: a"], 7, True,
+    {"text": 7}, {"text": ["Package: a"]}, {"text": {"a": 1}}, {"text": True},
+    {"text": b"Package: a"},
+], ids=repr)
+def test_the_trivy_record_reads_no_package_from_a_message_that_is_not_text(message):
+    """Asked of the record builder: what the converter does with such a message for
+    its own title is not this record's."""
+    run = only(_trivy_saying(None)["runs"])
+    result = dict(only(run["results"]), message=message)
+    record = sarif_utils._trivy_record(run, result, "CVE-2099-6", ["vulnerability"])
+    assert record == NO_TEXT
 
 
 # The join (gates 1, fix 4): a URI join, never one text after the other.
@@ -592,6 +632,30 @@ def test_the_trivy_location_reader_never_raises(res):
     ("/src/", "app.lock", "/src/app.lock"),
     ("file:///src/", "1:a/app.lock", "file:///src/1:a/app.lock"),   # no scheme starts with a digit
     ("file:///src/", "a/b:c.lock", "file:///src/a/b:c.lock"),       # a colon after the first segment
+    # gates 2: a base with a query or a fragment, which a join would discard.
+    ("file:///src/?q=/", "app.lock", None),
+    ("file:///src/?q", "app.lock", None),
+    ("file:///src/#frag/", "app.lock", None),
+    ("file:///src/#/", "app.lock", None),
+    # gates 2: a dot segment does not sit where the text says.
+    ("file:///src/", "../outside/app.lock", None),
+    ("file:///src/", "..", None),
+    ("file:///src/", "a/../../app.lock", None),
+    ("file:///src/", "a/..", None),
+    ("file:///src/", "./app.lock", None),
+    ("file:///src/", "a/./app.lock", None),
+    ("file:///src/", "a/.", None),
+    ("file:///src/", "../x?y", None),
+    ("file:///src/", "a/..#f", None),
+    # ... and what only looks like one is a plain name.
+    ("file:///src/", "a/...", "file:///src/a/..."),
+    ("file:///src/", ".a/..b/c..", "file:///src/.a/..b/c.."),
+    ("file:///src/", "a.lock?x=../y", "file:///src/a.lock?x=../y"),
+    ("file:///src/", "a.lock#./y", "file:///src/a.lock#./y"),
+    ("file:///src/", "a.lock?x=/../y", "file:///src/a.lock?x=/../y"),
+    ("file:///src/", "a.lock#/./y", "file:///src/a.lock#/./y"),
+    ("file:///src/", "a/..?x", None),
+    ("file:///src/", "a/.#f", None),
 ])
 def test_trivy_joins_the_base_and_the_artifact_uri_as_uris(base, uri, expected):
     record = _kept(_trivy_at({"uri": uri, "uriBaseId": "ROOTPATH"}, {"ROOTPATH": {"uri": base}}))

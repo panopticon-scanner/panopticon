@@ -22,7 +22,8 @@
     limit, each from one whole line; a line the message holds twice is left out, an empty second line
     included. Only rules tagged `vulnerability` (and not `secret`) get a record.
   - Trivy's `scanner_location` is its base joined to the artifact URI as a URI. An artifact URI
-    that is already absolute, or a base that does not end in `/`, gives no location.
+    that is already absolute or has a `.` or `..` segment, or a base that does not end in `/` or
+    has a query or a fragment, gives no location.
   - A record the reader would refuse never fails the report. Just before the report is written,
     such a record is dropped and its finding kept: redaction can mask two distinct ids alike,
     and a reviewer's finding can carry a malformed record. Before, either ended the run on a
