@@ -324,7 +324,7 @@ class TheDeliveredPromptsTest(unittest.TestCase):
             with self.subTest(host=host):
                 root = self._root(host)
                 queue = runio._pano(root, "verify-queue.json")
-                runio._write_json(queue, {"run_id": "R", "entries": [{
+                runio._write_json(queue, {"schema_version": 2, "run_id": "R", "entries": [{
                     "queue_id": "0123456789abcdef",
                     "finding": {"id": "F1", "title": HOSTILE, "description": HOSTILE,
                                 "location": {"file": "src/pay.py", "line": 1}}}]})

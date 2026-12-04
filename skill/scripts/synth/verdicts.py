@@ -7,6 +7,7 @@ import copy
 import os
 import sys
 
+import scripts.advisory_groups as advisory_groups
 import scripts.citations as citations
 from scripts.citations import load_cwe_catalog
 import scripts.evidence as evidence_mod
@@ -33,7 +34,7 @@ def emit_verify_queue(findings, run_dir, max_verify):
     if queue:
         evidence_mod.write_verify_queue(queue, cut, qpath)
         print("verify queue: %d entries (%d cut by --max-verify) -> %s"
-              % (len(queue), cut, qpath))
+              % (len(evidence_mod.slots(queue)), cut, qpath))
         return True
     # Nothing to verify this run. Post-P2 EVERY finding queues -- tool
     # findings included -- so an empty queue means this run produced no
@@ -187,12 +188,24 @@ def claim_verdict(finding, by_fid, run_id, holders):
     return decided if _confirmed(decided) else None
 
 
-def _own_verdict(fs, finding, queue_id, holders):
+def _group_slots(queue):
+    """queue id -> an entry of the advisory group asked about under it (#3773)."""
+    return {entry["queue_id"]: entry for entry in queue if "covers" in entry}
+
+
+def _own_verdict(fs, finding, queue_id, holders, group_slots=None):
     """`finding`'s verdict on its OWN identity -- its queue id, then its own id --
-    never through a dedupe alias, and with no side effects (#2991)."""
+    never through a dedupe alias, and with no side effects (#2991).
+
+    #3773: an advisory group's answer is every member's own. Its advisor was handed
+    one of them and echoes that one's id (`asks`) and the findings the answer is for
+    (`covers`), so that is the echo read here, by `evidence.match_verdict`'s rule."""
     v = (fs.verdicts or {}).get(queue_id) if queue_id else None
-    if (isinstance(v, dict) and str(v.get("finding_id")) == str(finding.get("id"))
-            and (fs.verdict_run_id is None or v.get("run_id") == fs.verdict_run_id)):
+    slot = (group_slots or {}).get(queue_id) if queue_id else None
+    echo = slot["asks"] if slot else finding.get("id")
+    if (isinstance(v, dict) and str(v.get("finding_id")) == str(echo)
+            and (fs.verdict_run_id is None or v.get("run_id") == fs.verdict_run_id)
+            and not (slot and evidence_mod.covers_defect(slot["covers"], v))):
         return v
     if fs.verdict_bundles:
         return claim_verdict(finding, fs.verdict_bundles, fs.verdict_run_id, holders)
@@ -362,17 +375,20 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
     bundle = published.bundle if published is not None else corroborate_mod.LOAD
     queue_ids = {id(e["finding"]): e["queue_id"] for e in queue}
     taken = {e["queue_id"] for e in queue}
+    slots = _group_slots(queue)
     for survivor in list(findings):
         absorbed = survivor.pop(corroborate_mod.ABSORBED_FIELD, [])
         if not absorbed:
             continue
-        theirs = _own_verdict(fs, survivor, queue_ids.get(id(survivor)), holders)
+        theirs = _own_verdict(fs, survivor, queue_ids.get(id(survivor)), holders, slots)
         waiting = theirs is None and owed(survivor)
         returning = []  # (member, its queue id-to-be, the claim it is, under a lower row?)
         levels: dict[int, int] = {}     # id(member) -> the rank it is published at
         weights: dict[int, int] = {}    # id(finding) -> what it weighs as its own row
-        prints = [(member, evidence_mod.finding_fingerprint(member)) for member in absorbed]
-        owns = [(member, fp, _own_verdict(fs, member, fp, holders)) for member, fp in prints]
+        # (#3773: an advisory's queue id is its group's, never its fingerprint.)
+        prints = [(member, evidence_mod.queue_key(member)) for member in absorbed]
+        owns = [(member, fp, _own_verdict(fs, member, fp, holders, slots))
+                for member, fp in prints]
         # The CONFIRMED verdict of a finding in this group, if one has one.
         confirmed = next((verdict for verdict in [theirs] + [own for _m, _fp, own in owns]
                           if _confirmed(verdict)), None)
@@ -411,15 +427,9 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             if claim is not None and ((claim == shown and not under)
                                       or kept[claim] is not member):
                 continue        # this claim is in the report on this verdict already
-            qid, n = fp, 0
-            while qid in taken:
-                n += 1
-                qid = "%s-%d" % (fp, n)
-            taken.add(qid)
             findings.append(member)
             back.append(member)
-            queue.append({"queue_id": qid, "priority": evidence_mod.triage_priority(member),
-                          "finding": member})
+            queue.append(_returning_entry(member, fp, queue, taken))
         _part_the_pair(survivor, absorbed, back)
         # #3786: a member that comes back brings its own lines, so whoever carried
         # them for it gives them up and one hit is not shown on two rows.
@@ -430,6 +440,29 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             stands_for = {id(member): kept[claim] for member, _fp, claim, _under in returning
                           if claim is not None and any(kept[claim] is row for row in back)}
             _weigh_the_group(survivor, absorbed, back, weights, stands_for)
+
+
+def _returning_entry(member, key, queue, taken):
+    """The queue entry of a member that comes back as its own finding.
+
+    #3773: an advisory comes back under its GROUP's id, the one its survivor was
+    asked about under: it is answered by that entry's answer, and gets no ordinal. Any
+    other finding gets its fingerprint, with the first free ordinal."""
+    entry = {"priority": evidence_mod.triage_priority(member), "finding": member}
+    if advisory_groups.group_of(member) is not None:
+        slot = next((e for e in queue if e["queue_id"] == key and "covers" in e), None)
+        own = str(member.get("id"))
+        entry.update({"queue_id": key, "asks": slot["asks"] if slot else own,
+                      "covers": list(slot["covers"]) if slot else [own]})
+        taken.add(key)
+        return entry
+    qid, n = key, 0
+    while qid in taken:
+        n += 1
+        qid = "%s-%d" % (key, n)
+    taken.add(qid)
+    entry["queue_id"] = qid
+    return entry
 
 
 def _weigh_the_group(survivor, absorbed, back, weights, stands_for=None):
@@ -511,6 +544,7 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
       one issue. It is owed again when it comes back (`_comes_back`).
     - One claim is counted once, however many cells hold its id."""
     queued = {id(e["finding"]) for e in queue}
+    slots = _group_slots(queue)
     asked = [(e["finding"], matched.get(id(e["finding"])), e["queue_id"]) for e in queue]
     for member, survivor in merged:
         if id(survivor) in queued and not evidence_mod.is_tool_sourced(member):
@@ -520,7 +554,7 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
     for finding, shown, queue_id in asked:
         if not owed(finding):
             continue
-        if shown is None or _own_verdict(fs, finding, queue_id, {}) is None:
+        if shown is None or _own_verdict(fs, finding, queue_id, {}, slots) is None:
             claims[str(finding["id"]) if finding.get("id") else id(finding)] = (
                 evidence_mod.is_tool_sourced(finding))
     return len(claims), sum(claims.values())
@@ -561,7 +595,9 @@ def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
         v = matched[id(entry["finding"])]
         if v is not None:
             evidence_mod.apply_verdict(entry["finding"], v)
-            matched_n += 1
+            # One answer, however many findings it covers (#3773): `supplied` counts
+            # verdict files, and `matched` is compared with it.
+            matched_n += evidence_mod.is_lead(entry)
     return _Matches(matched, matched_n, unanswered, engaged_cells, verdict_misrouted,
                     unanswered_tools)
 
@@ -656,7 +692,7 @@ def _verdict_stats(fs, findings, queue, cut, matches, holders):
             print("synthesize: %d bundle verdict(s) not counted: each %s"
                   % (count, why), file=sys.stderr)
     return {
-        "queued": len(queue),
+        "queued": len(evidence_mod.slots(queue)),
         "cut": cut.total,
         # #3733: of `cut`, the findings at or above the `--fail-on` level: verify
         # work that could have changed the gate and was not done. 0 with the gate
@@ -690,7 +726,8 @@ def _verdict_stats(fs, findings, queue, cut, matches, holders):
         # run with no verify phase would read as "nothing went unanswered",
         # which is the opposite of the truth; null means "not measured", the
         # same convention as tool_axis.rejection_rate.
-        "unanswered": unanswered if fs.verdicts_supplied else None,
+        # #3773: and when this run's own emit pass wrote a queue (`_verify_owed`).
+        "unanswered": unanswered if _verify_owed(fs) else None,
     }
 
 
@@ -894,6 +931,19 @@ def _unknown_severity_ids(findings):
                    if isinstance(f, dict) and findings_mod.SEVERITY_AS_WRITTEN in f})
 
 
+def _verify_owed(fs):
+    """Whether this run owed its queued findings an advisor's answer: `--verdicts-dir`
+    was passed, or (#3773) the run's own emit pass wrote a verify queue.
+
+    A direct `synthesize` over hand-collected findings has no verify phase, and what
+    it did not ask is not measured: `unanswered` is null there. A run that EMITTED a
+    queue asked for one. Finished with no verdict directory, it used to read the
+    same way, null and certified, with every entry of its queue unanswered. The
+    queue's `run_id` is what says a queue was written (`synthesize.main` reads it
+    off the file)."""
+    return bool(fs.verdicts_supplied or fs.verdict_run_id is not None)
+
+
 def _judged_hits_only(fs, queue):
     """`fs` with each REJECTED of an aggregated scanner finding held to the lines it
     judged (#3756, `evidence.judged_only`).
@@ -1007,9 +1057,9 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
                     tool_advisor_pending_ids=tool_advisor_pending_ids,
                     tool_names=tool_names,
                     doc_policy=fs.doc_policy, verdict_unloadable=fs.verdict_unloadable or [],
-                    # Measured only when --verdicts-dir was passed at all.
-                    unanswered_gate=matches.unanswered if fs.verdicts_supplied else 0,
-                    unanswered_tools=matches.unanswered_tools if fs.verdicts_supplied else 0,
+                    # Measured only when a verify round was owed (`_verify_owed`).
+                    unanswered_gate=matches.unanswered if _verify_owed(fs) else 0,
+                    unanswered_tools=matches.unanswered_tools if _verify_owed(fs) else 0,
                     gated_suppressed=gated, suppressed_not_gated=suppressed_not_gated,
                     context_not_gated=context_not_gated,
                     unknown_severity_ids=unknown_severity)

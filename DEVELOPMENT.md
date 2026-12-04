@@ -93,6 +93,9 @@ summary + JSON artifact) with standards citations and CI gating.
   `tools_manifest.py`; `ingest_tools.py` shares its shape predicate and marker token.
 - `skill/scripts/ingest_tools.py` — SARIF → normalized findings (source `tool:<name>`, CWE/CVE citations).
 - `skill/scripts/evidence.py` — evidence axis: status derivation, verify-queue triage, verdict ingestion.
+- `skill/scripts/advisory_groups.py` — which scanner advisories are one (#3773): the only place
+  that builds a key from `tool_evidence.advisory_record`. The collapse stages and the verify queue
+  read the group it assigns.
 - `skill/scripts/group_runner.py` — fan-out resume + coverage primitives: `entry_is_done`/
   `pending_entries` (the done-predicate and resume set) and `fan_out_coverage` (planned-vs-executed,
   derived from the dispatch plan + the findings files on disk).

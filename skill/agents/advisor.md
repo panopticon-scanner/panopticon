@@ -55,7 +55,8 @@ and lose your verdict, so emit the object alone:
   "references": ["..."],
   "citations": {"cwe": ["CWE-89"], "owasp": ["A03:2021"], "cve": []},
   "missing_evidence": ["a/file/you/needed/and/could/not/read.py"],
-  "judged_loci": [12, 40]
+  "judged_loci": [12, 40],
+  "covers": []
 }
 ```
 
@@ -71,6 +72,10 @@ and lose your verdict, so emit the object alone:
   REQUIRED and lists those files. On CONFIRMED and REJECTED, and whenever nothing
   was out of reach, omit it, or leave it empty if your output schema requires it.
 - `explored` MUST list every file you read or grepped; it is the audit trail.
+- `covers` is `[]` unless the text above this prompt gave you a `covers` list
+  ("One answer for N findings"). When it did, copy that list exactly: your one
+  verdict answers every finding it names, and an answer that echoes any other list
+  is refused whole.
 - `judged_loci` is for a tool claim that carries `additional_loci` (see below):
   the line numbers you examined. Leave it empty otherwise.
 

@@ -53,7 +53,15 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   rather than silent — every rejected claim's full advisor prose lands in `discarded_claims`.
   Tool-sourced findings follow the same rule with no backup round at all: one advisor per finding,
   the first parseable verdict is terminal, and it lands as a single-verdict file under
-  `verdicts/<queue_id>.json`. A verdict that lands unloadable (a parse/schema failure surfaced at
+  `verdicts/<queue_id>.json`. One scanner advisory against one release of one package is asked
+  about once, however many rows it has (#3773): reported at two files, or by two scanners under a
+  common advisory id, it is one advisor and one verdict file. The advisor is handed one of the
+  rows, and its answer lists the finding ids it is for (`covers`), exactly as the request gave
+  them. An answer that lists any other set is refused whole and counted in
+  `meta.coverage.verdicts.misrouted`; it is never applied to part of the set. Two reports are one
+  release only when ecosystem, package and version are equal as written (PyPI names and versions
+  are compared as PyPI compares them), so `1.2` and `1.2.0` of an npm package are asked about
+  twice. A verdict that lands unloadable (a parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
   loadable bundle (not an object, no known verdict, or no `finding_id` echo; #2990), counted per

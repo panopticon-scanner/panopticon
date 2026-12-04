@@ -265,7 +265,7 @@ def _write_queue(root, queue, name="verify-queue.json", run_tag="claude-redteam-
 
 class TestRenderAdvisor(unittest.TestCase):
     def test_invalid_queue_shapes_refuse_without_writing_any_prompts(self):
-        valid = {"run_id": "run-test", "entries": [
+        valid = {"schema_version": 2, "run_id": "run-test", "entries": [
             {"queue_id": "a1b2c3d4e5f60001", "finding": {"id": "F-1"}}]}
         cases = [({"entries": valid["entries"]}, "has no run_id"),
                  ({"run_id": "run-test"}, "has no entries list")]
@@ -311,7 +311,7 @@ class TestRenderAdvisor(unittest.TestCase):
 
     def _queue(self, tmp):
         queue = {"version": "4.2.0", "run_id": "run-test",
-             "cut_by_max_verify": 0, "entries": [
+             "schema_version": 2, "cut_by_max_verify": 0, "entries": [
             {"queue_id": self.QID_1, "priority": 1,
              "finding": {"id": "SEC-001", "title": "sqli", "severity": "HIGH",
                           "panel": "security", "category": "injection",
@@ -407,7 +407,7 @@ class TestRenderAdvisor(unittest.TestCase):
     def test_non_dict_entry_fails_fast(self):
         with tempfile.TemporaryDirectory() as tmp:
             queue = {"version": "4.0.0", "run_id": "run-test",
-                     "cut_by_max_verify": 0, "entries": [None]}
+                     "schema_version": 2, "cut_by_max_verify": 0, "entries": [None]}
             # Under the run folder, so the refusal pinned is the entry
             # shape, not the review root (#1767).
             qpath = _write_queue(tmp, queue, name="bad-entry.json")
@@ -424,7 +424,7 @@ class TestRenderAdvisor(unittest.TestCase):
         # traversal-shaped ones.
         with tempfile.TemporaryDirectory() as tmp:
             queue = {"version": "4.2.0", "run_id": "run-test",
-                     "cut_by_max_verify": 0, "entries": [
+                     "schema_version": 2, "cut_by_max_verify": 0, "entries": [
                 {"queue_id": "../escape", "priority": 1,
                  "finding": {"id": "SEC-001", "title": "x", "severity": "HIGH",
                               "panel": "security", "category": "injection",
@@ -457,7 +457,7 @@ class TestRenderAdvisorConfinement(unittest.TestCase):
         if location is not None:
             finding["location"] = location
         return _write_queue(root, {"version": "4.2.0", "run_id": "run-test",
-                                   "cut_by_max_verify": 0,
+                                   "schema_version": 2, "cut_by_max_verify": 0,
                                    "entries": [{"queue_id": self.QID,
                                                 "priority": 1,
                                                 "finding": finding}]})
@@ -537,7 +537,7 @@ class TestRenderAdvisorConfinement(unittest.TestCase):
                                  "location": {"file": "src/auth.py"}}}
             with open(qpath, "w", encoding="utf-8") as fh:
                 json.dump({"version": "4.2.0", "run_id": "run-test",
-                           "cut_by_max_verify": 0, "entries": [entry]}, fh)
+                           "schema_version": 2, "cut_by_max_verify": 0, "entries": [entry]}, fh)
             outdir = os.path.join(tmp, "out")
             with self.assertRaises(ValueError) as ctx:
                 dispatch.render_advisor_prompts(qpath, outdir)
@@ -577,7 +577,7 @@ class TestRenderAdvisorConfinement(unittest.TestCase):
             qpath = os.path.join(tmp, "verify-queue.json")
             with open(qpath, "w", encoding="utf-8") as fh:
                 json.dump({"version": "4.2.0", "run_id": "run-test",
-                           "cut_by_max_verify": 0, "entries": []}, fh)
+                           "schema_version": 2, "cut_by_max_verify": 0, "entries": []}, fh)
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 rc = dispatch.main(["--render-advisor", qpath,
                                     "--out", os.path.join(tmp, "out")])
@@ -608,7 +608,7 @@ class TestQueueIdResiduals(unittest.TestCase):
 
     def _queue(self, tmp, entries):
         return _write_queue(tmp, {"version": "4.2.0", "run_id": "run-test",
-                                  "cut_by_max_verify": 0, "entries": entries},
+                                  "schema_version": 2, "cut_by_max_verify": 0, "entries": entries},
                             name="q.json")
 
     def test_multi_digit_collision_suffix_accepted(self):

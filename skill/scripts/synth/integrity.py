@@ -8,6 +8,7 @@ import os
 import sys
 
 import scripts.group_runner as group_runner
+import scripts.evidence as evidence_mod
 import scripts.findings_contract as findings_contract
 import scripts.integrity_messages as integrity_messages
 import scripts.tools.base as tool_base
@@ -290,9 +291,17 @@ def load_verify_queue(run_dir):
         loaded = artifacts_mod.read_json(path)
     except (OSError, ValueError) as exc:
         return None, "cannot read verify queue: %s" % exc
-    if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-        return loaded, None
-    return None, "verify queue has no entries list"
+    if not (isinstance(loaded, dict) and isinstance(loaded.get("entries"), list)):
+        return None, "verify queue has no entries list"
+    # #3773: a queue written before `schema_version` 2 is refused, never read as one.
+    # Its advisory ids are not this version's, and nothing in it says which findings
+    # an entry covers. The emit pass writes a new one.
+    version = loaded.get("schema_version")
+    if type(version) is not int or version != evidence_mod.QUEUE_SCHEMA_VERSION:
+        return None, ("verify queue is not schema_version %d (it was written by another "
+                      "version); run --emit-verify-queue again"
+                      % evidence_mod.QUEUE_SCHEMA_VERSION)
+    return loaded, None
 
 
 def _discovery_disclosures(discovery):

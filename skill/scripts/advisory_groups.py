@@ -69,8 +69,13 @@ def release_key(record):
 
 def _whole(finding, record):
     """The digest of one scanner's whole record."""
-    return _digest(str(evidence.tool_name(finding) or ""),
+    return _digest(RECORD_PREFIX, str(evidence.tool_name(finding) or ""),
                    json.dumps(record, sort_keys=True, ensure_ascii=True))
+
+
+def release_digest(ecosystem, package, version, common):
+    """The digest of one release (as compared) and the lowest id common to a group."""
+    return _digest(RELEASE_PREFIX, ecosystem, package, version, common)
 
 
 def connected(records):
@@ -140,7 +145,7 @@ def _plan(findings):
             # record taken with it, and no lower id is.
             common = min(held, key=lambda one: (-held[one], one))
             taken = {index for index in left if common in carrying[index][1]["ids"]}
-            group = own + RELEASE_PREFIX + _digest(ecosystem, package, version, common)
+            group = own + RELEASE_PREFIX + release_digest(ecosystem, package, version, common)
             for index in taken:
                 plan.groups[id(carrying[index][0])] = group
             left -= taken
@@ -174,6 +179,17 @@ def group_of(finding):
     if isinstance(stamped, str) and stamped:
         return stamped
     return _plan([finding]).groups[id(finding)]
+
+
+def queue_id(group):
+    """The verify-queue id of a group: its digest, 16 hex characters and nothing else.
+
+    A queue id is a file name, and three guards hold it to the fingerprint's own
+    grammar (`dispatch.render_advisor_prompts`, `write_guard_hook`, `synth.cost`). The
+    kind of group is inside the digest, so a release's id and a whole record's never
+    agree, and neither is a fingerprint: an answer saved under a fingerprint binds to
+    no advisory."""
+    return group.rsplit("-", 1)[-1]
 
 
 def is_queued_group(group):

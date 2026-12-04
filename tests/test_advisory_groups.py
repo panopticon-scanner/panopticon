@@ -94,6 +94,16 @@ def test_the_id_held_by_the_most_records_is_taken_first():
     assert _partition([a, b, c, d]) == [["A", "B", "C"], ["D"]]
 
 
+def test_what_is_left_after_the_first_group_is_grouped_among_itself():
+    """Not each left alone: C would then be asked about under CVE-2 and D under CVE-3."""
+    a, b = _f("t1", ["CVE-1"], fid="A"), _f("t2", ["CVE-1"], fid="B")
+    c = _f("t3", ["CVE-2", "CVE-3"], fid="C")
+    d, e = _f("t4", ["CVE-3"], fid="D"), _f("t5", ["CVE-3"], fid="E")
+    f = _f("t6", ["CVE-1"], fid="F")
+    assert _partition([a, b, c, d, e, f]) == [["A", "B", "F"], ["C", "D", "E"]]
+    assert groups.group_of(c) == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-3")
+
+
 def test_every_member_of_a_group_holds_one_common_id():
     rng = random.Random(3773)
     ids = ["CVE-%d" % n for n in range(6)]
@@ -122,7 +132,7 @@ def test_a_group_id_is_a_digest_of_the_release_and_the_lowest_common_id():
     a = _f("t1", ["CVE-2", "CVE-1"], fid="A")
     b = _f("t2", ["CVE-1", "CVE-2", "CVE-3"], fid="B")
     group = only(sorted(set(_groups([a, b]))))
-    assert group == "adv-" + groups._digest("npm", "left-pad", "1.0.0", "CVE-1")
+    assert group == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-1")
     # ... and not of who reported it, where, or in what order.
     c = _f("t9", ["CVE-1", "CVE-2"], file="other/package-lock.json", line=40, fid="C")
     assert only(sorted(set(_groups([c])))) == group
@@ -314,22 +324,48 @@ def test_a_finding_with_no_readable_record_has_no_group_and_keeps_no_stamp():
 def test_a_finding_never_stamped_is_grouped_as_if_alone():
     a = _f("osv-scanner", ["CVE-2", "CVE-1"])
     assert groups.GROUP_FIELD not in a
-    assert groups.group_of(a) == "adv-" + groups._digest("npm", "left-pad", "1.0.0", "CVE-1")
+    assert groups.group_of(a) == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-1")
     assert groups.GROUP_FIELD not in a
 
 
 # ---- the three collapse stages read it ---------------------------------------------------
 
+def _one_release_two_scanners(file_b="Cargo.lock"):
+    """Two scanners that name one advisory by two rule ids, under a common alias."""
+    return [_f("osv-scanner", ["GHSA-1", "CVE-1"], ecosystem="crates.io", file="Cargo.lock",
+               rule="GHSA-1", fid="A"),
+            _f("cargo-audit", ["RUSTSEC-1", "CVE-1"], ecosystem="crates.io", file=file_b,
+               rule="RUSTSEC-1", fid="B")]
+
+
 def test_two_scanners_at_one_file_are_one_row_and_at_two_files_two_rows():
-    same = [_f("osv-scanner", ["GHSA-1", "CVE-1"], ecosystem="crates.io", file="Cargo.lock", fid="A"),
-            _f("cargo-audit", ["RUSTSEC-1", "CVE-1"], ecosystem="crates.io", file="Cargo.lock",
-               fid="B")]
+    same = _one_release_two_scanners()
+    assert evidence.tool_rule_id(same[0]) != evidence.tool_rule_id(same[1])
     rows, _ = corroborate.prepare_for_queue(same, None)
     assert len(rows) == 1
-    apart = [_f("osv-scanner", ["GHSA-1", "CVE-1"], ecosystem="crates.io", file="svc/Cargo.lock",
-                fid="A"),
-             _f("cargo-audit", ["RUSTSEC-1", "CVE-1"], ecosystem="crates.io", file="Cargo.lock",
-                fid="B")]
+
+
+def test_each_collapse_stage_joins_one_group_by_itself():
+    """Two rule ids, and for PyPI two spellings of one name: neither splits a group at
+    the aggregation stage, nor at dedupe when it is handed the findings directly."""
+    spelled = [_f("pip-audit", ["PYSEC-1"], ecosystem="PyPI", package="Left_Pad", version="1.2.0",
+                  file="requirements.txt", rule="PYSEC-1", fid="A"),
+               _f("osv-scanner", ["GHSA-1", "PYSEC-1"], ecosystem="PyPI", package="left-pad",
+                  version="1.2", file="requirements.txt", rule="GHSA-1", fid="B")]
+    assert evidence.artifact_term(spelled[0]) != evidence.artifact_term(spelled[1])
+    for pair in (_one_release_two_scanners, lambda: [dict(f) for f in spelled]):
+        assert len(findings_mod.aggregate_tool_findings(pair())) == 1
+        stamped = pair()
+        groups.assign(stamped)
+        assert len(corroborate.dedupe(stamped, None)) == 1
+
+
+def test_the_collapse_stages_use_the_whole_runs_groups_not_each_findings_own():
+    """C alone would be grouped under CVE-2; in this run it is one with D and E, CVE-3."""
+    run = [_f("t3", ["CVE-2", "CVE-3"], rule="CVE-2", fid="C"),
+           _f("t4", ["CVE-3"], rule="CVE-3", fid="D"), _f("t5", ["CVE-3"], rule="CVE-3", fid="E")]
+    assert len(findings_mod.aggregate_tool_findings(run)) == 1
+    apart = _one_release_two_scanners(file_b="svc/Cargo.lock")
     rows, _ = corroborate.prepare_for_queue(apart, None)
     assert sorted(row["id"] for row in rows) == ["A", "B"]
     assert len({groups.group_of(row) for row in rows}) == 1
