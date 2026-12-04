@@ -484,6 +484,71 @@ correlation between that and the findings' similarity. It reads finished reports
 with no finding title, path, target name or commit, so the summary can be shared when the runs
 cannot. It sets no thresholds.
 
+### Scoring the draft-effect measurement
+`python3 -I devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]
+[--dirt-is-state-folder]` scores the
+#3729 measurement: a few repos, a few frozen setup drafts of each, and two or more full reviews
+under each draft. `ROOT` is laid out `<repo>/<draft>/<run>/`. Each run folder holds the run's
+report as exactly one file, `report.json` or a single `<tag>-report.json` (with any continuation
+parts beside it), and the `panopticon.yml` it used. Folder names are plain labels and are the only
+names printed.
+
+- **What it compares.** A within pair is two runs of one draft, which is the review's own noise.
+  A between pair is two runs of different drafts. For each it gives the Jaccard similarity of the
+  HIGH+CRITICAL sets, how often the gate verdict differs, and the difference in health score,
+  CRITICAL count and HIGH count. The headline is the between mean minus the within mean.
+- **Two populations.** All active is every HIGH or CRITICAL finding in the report, less any
+  marked rejected. Gate-eligible is the ones the gate and the health score count.
+- **The gate-eligible rule is the gate's own** (`verdicts.counts_on_its_own`), read off the
+  report: a confirmed evidence status (`tool_confirmed`, `advisor_confirmed` or
+  `backup_scope_limited`), or any status but rejected when the run's `summary.gate_policy` is
+  `include_unverified`; and never a finding its path took out of the gate (`gate.eligible: false`).
+  This differs on purpose from `matrix_stability.py`, which reads the evidence status alone. The
+  output's header states the rule.
+- **Finding identity.** A tool finding is its `fingerprint`. An agent finding is its code, file
+  and line bucket (`(line_start - 1) // 20` by default). The output prints the rule. The bucket's
+  edges do not cancel out of the headline: a draft whose runs cite a finding one line further on,
+  across an edge, scores as having found something else. Score again with another `--line-bucket`
+  to see how much of a number is edges.
+- **Missing, not scored.** A draft with fewer than 2 runs is listed as missing.
+- **Refused, exit 2.** A report that is not JSON, does not match `report-schema.json` or lacks a
+  field the scoring reads; a run folder with two report files; a continuation part that is the
+  report itself, is listed twice, or does not hold the findings `meta.parts_findings` records for
+  it; a report whose gate counted findings it does not hold (a positive count in
+  `meta.coverage.tools_suppressed_gated`, which a redteam run writes); runs of one repo that
+  differ in version, security mode, the gate's own security mode (`meta.gate_security_mode`),
+  gate policy, `--fail-on` or profile, or a report that does not hold one of those fields at
+  all; a draft whose runs used two matrices or name two commits; a `panopticon.yml` whose hash
+  is not the report's `meta.matrix.config_sha256`; and an output that cannot be written, `--out`
+  or stdout. A refusal names the run folder and the place in the schema, never the report's
+  value. A folder whose name is not a plain label is refused by its level and position, and the
+  name is not printed.
+- **Symlinks.** A symlink at `ROOT` or beneath it is never followed: the last name of `ROOT`
+  itself, a folder under it, a report, a part or a config that is one is refused. The folders
+  above `ROOT` are not looked at; a link among them is followed as the system follows it.
+- **Commits.** A draft's runs must name one commit. Two drafts may name two, because a
+  measurement that commits each draft's config has one commit per draft; the output counts
+  them. A report names its commit and holds no digest of the tree it reviewed, so the tool
+  cannot check that two drafts' commits differ only in the config. The measurement's own setup
+  has to guarantee that.
+- **Dirty trees.** A report says that its tree was dirty (`meta.target_dirty`) and never what
+  was dirty. A dirty run is refused, with two exceptions, both counted in the output. One: the
+  report says its matrix is a working-tree file, so the uncommitted config is itself the dirt.
+  Two: the operator passes `--dirt-is-state-folder`, which says the only dirt in every tree was
+  panopticon's own state folder (a run writes it inside the tree it reviews). The tool cannot
+  check that; it takes the operator's word, and both outputs say that it did.
+- **Exit codes.** 0 scored, 2 refused, 3 an error of the tool's own.
+- **Same matrix.** Two drafts that realise one matrix are counted as between and named. A second
+  headline leaves those pairs out.
+
+**Its output is aggregates only**: folder names, numbers, the four gate words and fixed text, on
+stdout, in `--out` and on stderr. `--out` is written to a new file beside its destination and
+moved into place, so a symlink there is replaced and not written through, and a failed or
+interrupted write leaves the earlier file as it was. It imports nothing from `ROOT` and runs
+nothing; `-I` also keeps the current directory and `PYTHONPATH` out of the import path. It imports
+no sibling dev tool, so it starts under `-I`, which the tools that do import one do not (#3826).
+It sets no thresholds.
+
 ### The Dockerfile PR build's disk
 `docker-build-pr.yml` builds the tools image with `load: true`, so at the import the runner holds the
 gha cache blobs, BuildKit's unpacked copy and the daemon's unpacked copy at once. Measured on the

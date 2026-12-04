@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`devtools/matrix_effect.py` scores what a different setup draft does to a review (#3729).**
+  It reads a folder of finished reports laid out `<repo>/<draft>/<run>/` and compares pairs of
+  runs of one draft (the review's own noise) with pairs of runs of different drafts. Per repo it
+  gives the Jaccard similarity of the HIGH+CRITICAL sets, gate changes, and the differences in
+  health score, CRITICAL count and HIGH count, with the between mean minus the within mean as the
+  headline. Its output is aggregates only: no finding title, path, code, target name or commit.
+  A report that does not match the schema, or a `panopticon.yml` that is not the one its report
+  ran under, is refused. So are runs that do not share one version, security mode, gate
+  security mode, gate policy, `--fail-on` and profile, a continuation part that does not hold
+  the findings its report records for it, and a report whose gate counted findings it does not
+  hold (a redteam run's suppressed ones). A draft's runs must name one commit; two drafts may
+  name two, and the output says it cannot check that they differ only in the config. A report
+  records that its tree was dirty and not what was dirty, so a dirty tree under a committed
+  config is refused unless the operator passes `--dirt-is-state-folder`; the output then says
+  the runs were scored on the operator's word. `--out` is written beside its destination and
+  moved into place, so a symlink there is never written through. Dev tooling only; no scan
+  behaviour changes.
 - **Each scanner advisory now says what it is, from the scanner's own output (#3773, PR A of
   3).** Advisory adapters set `tool_evidence.advisory_record`. It holds the advisory ids (the
   primary id and the aliases the scanner wrote), the ecosystem in OSV's names, the package, the
