@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **Each scanner advisory now says what it is, from the scanner's own output (#3773, PR A of
+  3).** Advisory adapters set `tool_evidence.advisory_record`. It holds the advisory ids (the
+  primary id and the aliases the scanner wrote), the ecosystem in OSV's names, the package, the
+  installed version, and `scanner_location` where the scanner wrote one. Nothing reads it yet:
+  grouping and verdict binding (PR B) and the advisory count (PR C) come next.
+  - Beside the fingerprint, not in it. Fingerprints, reconcile keys, first-party marking and the
+    captures do not move.
+  - Only what the scanner wrote. A missing field is absent, not defaulted. A value the display
+    neutralizer would change (a control character, over 2,000 characters) is dropped, not cut. A
+    record with more than 32 distinct ids carries their number (`ids_over_bound`) and no ids.
+  - The ecosystem: as written by osv-scanner. A constant for the one-ecosystem tools: `PyPI`
+    (pip-audit), `RubyGems` (bundler-audit), `npm` (npm-audit), and `crates.io` (cargo-audit,
+    only for the crates.io registry source). For dependency-check, from its one purl at the
+    highest confidence, through a fixed type table. Maven is written `namespace:name`, as OSV
+    does, and a purl with `%`, `?`, `#`, no version or no Maven namespace is refused, not decoded.
+    Its ecosystem, package and version come together or not at all. Trivy's SARIF names none.
+  - Trivy's package and installed version are read from its raw message before the display
+    limit, each from one whole line; a line the message holds twice is left out, an empty second line
+    included. Only rules tagged `vulnerability` (and not `secret`) get a record.
+  - Trivy's `scanner_location` is its base joined to the artifact URI as a URI. An artifact URI
+    that is already absolute or has a `.` or `..` segment, or a base that does not end in `/` or
+    has a query or a fragment, gives no location.
+  - A record the reader would refuse never fails the report. Just before the report is written,
+    such a record is dropped and its finding kept: redaction can mask two distinct ids alike,
+    and a reviewer's finding can carry a malformed record. Before, either ended the run on a
+    schema error (exit 4).
+  - bundler-audit's `cve` and `ghsa` get their prefixes back only in their exact shape
+    (`2026-33168`, `v55j-83pf-r9cq`); any other value is dropped.
+  - No record: npm-audit v1 and bundler-audit's text fallback and `insecure_source` (none has a
+    capture here), Trivy secrets and misconfigurations, and osv-scanner's informational
+    advisories (`unmaintained`, `unsound`), as cargo-audit's warnings have none. A `MAL-`
+    advisory is a vulnerability. npm-audit v2 has ids and no version
+    (it writes ranges), so it is never one release with another scanner's report.
+  - `evidence.advisory_record` reads it from tool-sourced findings only, refuses any record the
+    report schema would refuse, and returns a copy. It also refuses the two things a schema
+    cannot state: unsorted ids, and a bound written as a float. An agent's finding
+    carrying one reads as none, through `agent_finding` and the loader alike.
 - **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
   - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
     match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->

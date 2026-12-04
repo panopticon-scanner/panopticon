@@ -12,7 +12,7 @@ import tomllib
 from scripts.claim_scope import confined_to_root
 import scripts.redact as redact
 import scripts.safe_glob as safe_glob
-from .base import (cve_ids, make_finding, normalize_severity, omit_none, parse_json_bytes, scratch_cwd, target_root_cv)
+from .base import (ADVISORY_RECORD, advisory_record, cve_ids, make_finding, normalize_severity, omit_none, parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import run_tool
 
 # The manifest THIS invocation audited, TARGET-RELATIVE (ARC-2852754506, and
@@ -25,6 +25,14 @@ _manifest_path_cv: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 # one: ingest through `target_root_cv`, the in-process one through `invoke`.
 DEFAULT_MANIFEST = "requirements.txt"
 
+
+#: #3773: the OSV name of the one ecosystem pip-audit audits.
+PYPI = "PyPI"
+
+
+def _listed(value):
+    """`value` when it is a list, else an empty one."""
+    return value if isinstance(value, list) else []
 
 class PyprojectInputError(Exception):
     """A bounded, target-independent reason pyproject.toml cannot be audited. `skip` (#3235): a
@@ -861,6 +869,14 @@ class PipAuditAdapter:
                         "package_name": dep_name,
                         "vulnerable_versions": dep_version,
                         "fixed_version": (vuln.get("fix_versions") or [None])[0],
+                        # #3773: PyPI is the tool's one ecosystem, declared here. An
+                        # assumption the output cannot check: pip-audit writes nothing
+                        # that tells a private index from PyPI. Name and version as
+                        # written -- not the "unknown" the title falls back to.
+                        ADVISORY_RECORD: advisory_record(
+                            ids=[vuln.get("id"), *_listed(vuln.get("aliases"))],
+                            ecosystem=PYPI, package=dep.get("name"),
+                            version=dep.get("version")),
                     }),
                 ))
                 n += 1

@@ -3,9 +3,9 @@ from __future__ import annotations
 import re
 import math
 import os
-from .base import (cve_ids, cvss_bucket, has_any_file, make_finding,
-                   omit_none, parse_json_bytes, scratch_cwd,
-                   _cvss_v3_score)
+from .base import (ADVISORY_RECORD, advisory_record, cve_ids, cvss_bucket,
+                   has_any_file, make_finding, omit_none, parse_json_bytes,
+                   scratch_cwd, _cvss_v3_score)
 from .exec import run_tool
 from .sarif_utils import CaptureCoverage, _norm_uri
 
@@ -127,6 +127,15 @@ def every_range_ends(vuln: dict, package: dict) -> bool:
             if is_open or not introduced:
                 return False
     return ours > 0
+
+
+def _informational(vuln: dict) -> bool:
+    """#3825 r1 F6: a notice, not a vulnerability -- `database_specific.informational`
+    set (RustSec's `unmaintained`, `unsound`). It gets no advisory record, as
+    cargo-audit leaves its `warnings` unparsed, so the two scanners agree and the
+    count is of vulnerabilities. A `MAL-` advisory is not informational."""
+    metadata = vuln.get("database_specific")
+    return isinstance(metadata, dict) and bool(metadata.get("informational"))
 
 
 def _database_severity(vuln: dict) -> str | None:
@@ -301,6 +310,12 @@ class OsvScannerAdapter:
                             # #3749: read once here, where the advisory's ranges are;
                             # ingest takes it off again (`_without_unpinned`).
                             "ranges_end": every_range_ends(vuln, pkg) or None,
+                            # #3773: as written -- the ecosystem suffix (`Debian:12`)
+                            # kept, the source path with its mount prefix.
+                            ADVISORY_RECORD: None if _informational(vuln) else advisory_record(
+                                ids=[vuln_id, *(aliases if isinstance(aliases, list) else [])],
+                                ecosystem=pkg.get("ecosystem"), package=pkg.get("name"),
+                                version=pkg.get("version"), scanner_location=path),
                         }),
                     ))
                     n += 1

@@ -373,6 +373,97 @@ def artifact_term(finding):
     return pkg if isinstance(pkg, str) and pkg else None
 
 
+#: #3773: `tools.base.advisory_record` writes it; `advisory_record` below reads it.
+ADVISORY_RECORD = "advisory_record"
+ADVISORY_RECORD_KIND = "vulnerability"
+_ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
+_ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound") + _ADVISORY_RECORD_TEXT)
+#: The most ids a record carries; `tools.base.ADVISORY_IDS_MAX` writes to it.
+ADVISORY_IDS_MAX = 32
+#: What a record needs before two scanners' reports of it may be one release.
+_RELEASE_FIELDS = ("ecosystem", "package", "version")
+
+
+def advisory_record(finding):
+    """A COPY of the advisory record a scanner's adapter set on this finding, or None
+    (#3773).
+
+    None unless the finding is tool-sourced -- an agent's `tool_evidence` never
+    reaches an identity, as for `artifact_term` -- and the record is one the report
+    schema accepts, which is what the one writer gives (#3825 r1 F5): only its own
+    keys; kind `vulnerability`; `ids` a sorted, distinct list of 1 to
+    `ADVISORY_IDS_MAX` non-empty strings; `ids_over_bound` an int above that bound
+    and never beside `ids`; each text field a non-empty string. A record in any
+    other shape is unreadable, not partly read. Two of those rules a draft-07 schema
+    cannot state, and are the reader's alone: the order of `ids`, and a bound written
+    as a float (#3825 r2 N1). A copy, so no reader can change what the next one
+    reads."""
+    if not is_tool_sourced(finding):
+        return None
+    record = _tool_evidence(finding).get(ADVISORY_RECORD)
+    if not _is_advisory_record(record):
+        return None
+    copy = dict(record)
+    if "ids" in copy:
+        copy["ids"] = list(copy["ids"])
+    return copy
+
+
+def _is_advisory_record(record):
+    """Whether `record` has the one shape `advisory_record` reads."""
+    if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS
+            or record.get("kind") != ADVISORY_RECORD_KIND):
+        return False
+    if "ids" in record:
+        ids = record["ids"]
+        if not (isinstance(ids, list) and 1 <= len(ids) <= ADVISORY_IDS_MAX
+                and all(isinstance(one, str) and one for one in ids)
+                and ids == sorted(set(ids))):
+            return False
+    if "ids_over_bound" in record:
+        over = record["ids_over_bound"]
+        if ("ids" in record or isinstance(over, bool) or not isinstance(over, int)
+                or over <= ADVISORY_IDS_MAX):
+            return False
+    if any(key in record and not (isinstance(record[key], str) and record[key])
+           for key in _ADVISORY_RECORD_TEXT):
+        return False
+    return True
+
+
+def drop_unreadable_advisory_records(findings):
+    """Take off each finding the advisory record that `advisory_record` would not
+    read, and keep the finding (#3825 gates 1). Returns how many were taken off.
+
+    The report schema pins the record's shape, and a schema error ends the run. So
+    the record must have that shape at the point the report is written, whoever
+    set it and whatever changed it since: a reviewer's finding can carry one with
+    no ids, and redaction can turn two distinct ids into the same mask. Neither is
+    the scanner's record any more, and neither may cost the run its report. A
+    record on a finding that is not tool-sourced is one nothing reads, and goes
+    too. Never raises."""
+    dropped = 0
+    for finding in findings if isinstance(findings, list) else ():
+        if not isinstance(finding, dict):
+            continue
+        carried = _tool_evidence(finding)
+        if ADVISORY_RECORD in carried and advisory_record(finding) is None:
+            del carried[ADVISORY_RECORD]
+            dropped += 1
+    return dropped
+
+
+def has_release_identity(record):
+    """Whether a record read by `advisory_record` may be joined with another
+    scanner's report of the same release (#3773): it names at least one advisory id,
+    an ecosystem, a package and an installed version. Trivy (no ecosystem), npm-audit
+    v2 (ranges, no version), and a record missing an id or a package never may."""
+    return (isinstance(record, dict) and record.get("kind") == ADVISORY_RECORD_KIND
+            and bool(record.get("ids"))
+            and all(isinstance(record.get(key), str) and record.get(key)
+                    for key in _RELEASE_FIELDS))
+
+
 # #3368: on a finding whose `category` the report filled in from the catalog. Ours, never an agent's.
 CATEGORY_SOURCE = "category_source"
 
