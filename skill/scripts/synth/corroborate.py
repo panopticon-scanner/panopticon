@@ -13,6 +13,7 @@ It reads three names back out of `findings` (`_sev_rank`, `_norm_line`,
 way, so neither module needs the other to be fully imported first.
 """
 from typing import Any
+import scripts.advisory_groups as advisory_groups
 import scripts.evidence as evidence_mod
 import scripts.ocrdb as ocrdb
 from . import codes as codes_mod
@@ -210,14 +211,18 @@ def _by_package(members):
     a package name, and an unnamed member must not be folded into an artifact it
     was never reported against.
     """
-    buckets: dict[tuple[str | None, bool], list[dict[str, Any]]] = {}
+    buckets: dict[tuple[str | None, bool, str | None], list[dict[str, Any]]] = {}
     order = []
     for m in members:
         # `evidence.artifact_term` is the one reading of the term, shared with
         # both identity functions and `findings.aggregate_tool_findings` (#2352).
         # #3655 review: so is the first-party mark -- the project's own package and
         # a registry copy of the same name are two artifacts, never one bucket.
-        key = (evidence_mod.artifact_term(m), evidence_mod.is_first_party_advisory(m))
+        # #3773: a member that carries an advisory record is bucketed by its group
+        # (`advisory_groups`) and by nothing else.
+        group = advisory_groups.group_of(m)
+        key = ((evidence_mod.artifact_term(m), evidence_mod.is_first_party_advisory(m), None)
+               if group is None else (None, False, group))
         if key not in buckets:
             buckets[key] = []
             order.append(key)
@@ -292,7 +297,11 @@ def dedupe(findings, bundle=LOAD):
         # claim lost its own standing when it was not.
         if (len(group) == 2 and len(tool_srcd) == 1 and len(agent_srcd) == 1
                 and not evidence_mod.is_first_party_advisory(tool_srcd[0])
-                and evidence_mod.path_context(tool_srcd[0]) is None):
+                and evidence_mod.path_context(tool_srcd[0]) is None
+                # #3773 (decision E): nor for a scanner advisory. A reviewer's claim is
+                # not merged onto an advisory by sitting at its file and line; it
+                # stays its own row beside it.
+                and advisory_groups.group_of(tool_srcd[0]) is None):
             best = min(group, key=rank)
             other = agent_srcd[0] if _is_tool_sourced(best) else tool_srcd[0]
             best["reinforced"] = True
@@ -319,10 +328,16 @@ def dedupe(findings, bundle=LOAD):
                 # silently discarded real CVEs (calibration 2026-08-03: 22
                 # osv findings -> 3 survivors). Distinct rule_ids are distinct
                 # issues; agent findings (no rule_id) share one bucket as before.
-                by_rule: dict[str | None, list[dict[str, Any]]] = {}
+                by_rule: dict[Any, list[dict[str, Any]]] = {}
                 rorder = []
                 for m in members:
                     rk = evidence_mod.tool_rule_id(m) if _is_tool_sourced(m) else None
+                    # #3773: an advisory's bucket is its group, never its rule id: two
+                    # scanners name one advisory by two ids. A tuple, so that no rule
+                    # id can spell one.
+                    group = advisory_groups.group_of(m)
+                    if group is not None:
+                        rk = (advisory_groups.GROUP_FIELD, group)
                     if rk not in by_rule:
                         by_rule[rk] = []
                         rorder.append(rk)

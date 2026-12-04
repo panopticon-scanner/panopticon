@@ -2137,11 +2137,39 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
                 entries, _ = evidence.build_verify_queue(prepared)
                 self.assertEqual(["AG-1"], [e["finding"]["id"] for e in entries])
 
+    def _one_release(self):
+        """The cargo-audit and osv-scanner reports of the workspace advisory, as ONE
+        release (#3773). cargo-audit names an ecosystem only for the crates.io registry
+        source, and this lock entry has none, so as ingested the two are not joined
+        (`test_a_sourceless_cross_tool_duplicate_is_two_rows`). The collapse rules
+        below are about two reports that are joined, so the record is given the
+        ecosystem osv-scanner stated."""
+        base = [copy.deepcopy(f) for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
+                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        for finding in base:
+            if finding["source"] == "tool:cargo-audit":
+                finding["tool_evidence"]["advisory_record"]["ecosystem"] = "crates.io"
+        return base
+
+    def test_a_sourceless_cross_tool_duplicate_is_two_rows(self):
+        # #3773: a record with no ecosystem is never joined with another scanner's. The
+        # two rows are both first-party, so neither is queued, and the more severe one
+        # still decides the gate (`test_the_more_severe_duplicate_gates_by_owner_ruling`).
+        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
+                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        records = {f["source"]: f["tool_evidence"]["advisory_record"] for f in base}
+        self.assertNotIn("ecosystem", records["tool:cargo-audit"])
+        self.assertEqual("crates.io", records["tool:osv-scanner"]["ecosystem"])
+        for members in (base, base[::-1]):
+            out = findings_mod.aggregate_tool_findings([copy.deepcopy(f) for f in members])
+            self.assertEqual([("tool:cargo-audit", "LOW", 1), ("tool:osv-scanner", "CRITICAL", 1)],
+                             sorted((f["source"], f["severity"], f["occurrences"]) for f in out))
+            self.assertEqual([], evidence.build_verify_queue(out)[0])
+
     def test_a_cross_tool_duplicate_keeps_the_most_severe_then_the_source(self):
         # osv-scanner (CRITICAL) and cargo-audit (LOW, no CVSS) report one advisory on one
         # package at Cargo.lock:1: the most severe survives, in either input order.
-        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
-                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        base = self._one_release()
         for members in (base, base[::-1]):
             out = findings_mod.aggregate_tool_findings([dict(f) for f in members])
             self.assertEqual([("tool:osv-scanner", "CRITICAL", 2)],
@@ -2174,8 +2202,7 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
         # longer by a locus an agent flagged): the LOW at line 1, in either input order. Its severity is the
         # group's worst (#3732): it read LOW, and the CRITICAL at line 5 was only an
         # additional locus. `severity_from` names the hit that gave it.
-        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
-                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        base = self._one_release()
         low, critical = sorted(base, key=lambda f: f["severity"] != "LOW")
         self.assertEqual(("LOW", "CRITICAL"), (low["severity"], critical["severity"]))
         critical = dict(critical, location={"file": "Cargo.lock", "line_start": 5})
@@ -2204,16 +2231,19 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
                 self.assertEqual([expected], [(f["tool_evidence"]["vulnerable_versions"],
                                                f["title"]) for f in out])
 
-    def test_an_ordinary_tool_agent_pair_still_collapses(self):
-        # The exemption is the first-party mark and nothing else: a registry advisory
-        # alone at a locus with one agent finding still collapses to one survivor.
+    def test_a_registry_advisory_and_an_agent_claim_are_two_rows_too(self):
+        # #3773 decision E: no scanner advisory is merged with a reviewer's claim at its
+        # line, first-party or not. (Before, the exemption was the mark and nothing
+        # else, and this pair collapsed to one survivor. A code scanner's finding
+        # still does: tests/test_advisory_groups.py.)
         base = [f for f in self._ingest(["osv-scanner.json"])
                 if not evidence.is_first_party_advisory(f)]
+        self.assertEqual(1, len(base))
         for f in base:
             f["location"] = {"file": "Cargo.lock", "line_start": 9}
         prepared, _ = corroborate.prepare_for_queue(
             [dict(f) for f in base + [self._agent(9, "CRITICAL")]])
-        self.assertEqual(1, len(prepared))
+        self.assertEqual(["AG-1", base[0]["id"]], sorted(f["id"] for f in prepared))
 
 
 class TestFirstPartyAdvisoryBesideARegistryCopy(unittest.TestCase):
