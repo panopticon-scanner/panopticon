@@ -4,7 +4,9 @@ Every report here is synthetic and built in the test: no setup or review runs, a
 run data is read. Each report a test lays down is checked against the published schema
 first, so a refusal a test expects is the tool's and not a slip in the builder.
 """
+import contextlib
 import errno
+import io
 import json
 import os
 import subprocess
@@ -15,12 +17,16 @@ import pytest
 
 import matrix_effect as me
 import scripts.matrix_provenance as matrix_provenance
+import scripts.synth.findings as findings_mod
+import scripts.synth.plan as plan_mod
 import scripts.synth.render as render
+import scripts.synth.report as report_mod
+import scripts.synth.tool_axis as tool_axis_mod
 import scripts.synth.validate_schema as validate_schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CANARY = "CANARY-7f3a"
-SHA, OTHER_SHA = "0123456789abcdef0123456789abcdef01234567", "f" * 40
+SHA, OTHER_SHA, THIRD_SHA = "0123456789abcdef0123456789abcdef01234567", "f" * 40, "a" * 40
 FA, FB, FC = ("sha256:" + letter * 64 for letter in "abc")
 DROP = object()         # a value that means: leave the key out
 W, B, D = me.WITHIN, me.BETWEEN, me.BETWEEN_DISTINCT
@@ -187,6 +193,36 @@ def test_the_gate_changes_within_and_between(tmp_path):
     assert (within["changed"], within["pairs"], within["mean"]) == (1, 3, 0.3333)
     assert (between["changed"], between["pairs"], between["mean"]) == (4, 12, 0.3333)
     assert repo["headline"]["gate"] == 0.0
+
+
+def test_a_draft_of_three_runs_gives_three_within_pairs(tmp_path):
+    """Every run of a draft is paired with every other: three runs are three pairs, and
+    each of them is paired with each run of another draft."""
+    tree = {"repo1": {
+        "d1": {"r1": run([agent(**A)], ONE, FA, score=90.0),
+               "r2": run([agent(**A)], ONE, FA, score=80.0),
+               "r3": run([agent(**A), agent(**BB)], ONE, FA, gate="FAIL", score=60.0)},
+        "d2": {"r1": run([agent(**A)], TWO, FB, score=90.0),
+               "r2": run([agent(**A)], TWO, FB, score=90.0)}}}
+    repo = me.measure(lay(tmp_path, tree))["repos"][0]
+    first = repo["drafts"][0]["runs"]
+    assert [(run_["run"], run_["gate"]) for run_ in first] == [
+        ("r1", "PASS"), ("r2", "PASS"), ("r3", "FAIL")]
+    assert repo["pairs"] == {W: 4, B: 6, D: 6}             # 3 in d1 and 1 in d2; 3 x 2
+    within, between = repo["measures"][W], repo["measures"][B]
+    # d1: PASS/PASS, PASS/FAIL, PASS/FAIL; d2: PASS/PASS
+    assert (within["gate"]["changed"], within["gate"]["pairs"], within["gate"]["mean"]) == (
+        2, 4, 0.5)
+    assert (between["gate"]["changed"], between["gate"]["pairs"]) == (2, 6)    # r3 with d2's two
+    assert within["all_active.jaccard"] == {"pairs": 4, "mean": 0.75, "min": 0.5, "max": 1.0}
+    assert within["health"] == {"pairs": 4, "mean": 15.0, "min": 0.0, "max": 30.0}   # 10 30 20 0
+    assert repo["health_range"]["per_draft"] == {"d1": 30.0, "d2": 0.0}
+    # One draft alone: its three runs are its three pairs.
+    del tree["repo1"]["d2"]
+    alone = me.measure(lay(tmp_path / "alone", tree))["repos"][0]
+    assert alone["pairs"] == {W: 3, B: 0, D: 0}
+    gate = alone["measures"][W]["gate"]
+    assert (gate["changed"], gate["pairs"], gate["mean"]) == (2, 3, 0.6667)
 
 
 def test_the_health_differences_and_ranges_within_and_between(tmp_path):
@@ -548,6 +584,28 @@ def test_a_report_that_is_not_utf8_or_not_a_regular_file_is_refused(tmp_path, ca
     assert "repo1/d1/r1: the report is not a regular file" in refusal(capsys, tmp_path)
 
 
+@pytest.mark.parametrize("which", ["the report", "panopticon.yml", "continuation part 1 of 1"])
+def test_a_fifo_where_a_file_is_expected_is_refused_and_never_waited_on(tmp_path, which):
+    """Opening a FIFO to read waits for a writer that never comes. The tool opens without
+    waiting and then refuses what is not a regular file; a real process, so a wait would
+    show as a timeout here and not as a hung test run."""
+    root = lay(tmp_path / "root", worked())
+    folder = tmp_path / "root" / "repo1" / "d1" / "r1"
+    part = "%s_part2.json" % CANARY
+    if which.startswith("continuation"):
+        split(tmp_path / "root", "repo1/d1/r1", part)
+    path = folder / {"the report": me.REPORT_NAME, "panopticon.yml": me.CONFIG_NAME}.get(which, part)
+    path.unlink()
+    os.mkfifo(path)
+    done = subprocess.run(
+        ["/usr/bin/env", os.path.abspath(sys.executable), "-I",
+         os.path.join(ROOT, "devtools", "matrix_effect.py"), root],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2, done.stderr
+    assert done.stdout == ""
+    assert done.stderr == "matrix_effect: refused: repo1/d1/r1: %s is not a regular file\n" % which
+
+
 def test_a_file_over_its_size_bound_is_refused(tmp_path, capsys, monkeypatch):
     lay(tmp_path, worked())
     monkeypatch.setattr(me, "MAX_REPORT_BYTES", 64)
@@ -747,7 +805,6 @@ def test_a_report_the_real_writer_split_is_read_whole(tmp_path):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("change, what", [
     (lambda d: d["meta"].update(version="5.4.0"), "the panopticon version"),
-    (lambda d: d["meta"].update(target_commit=OTHER_SHA), "the reviewed commit"),
     (lambda d: d["meta"].update(security_mode="redteam"), "the security mode"),
     (lambda d: d["meta"].update(gate_security_mode="redteam"), "the gate's security mode"),
     (lambda d: d["summary"].update(gate_policy="include_unverified"), "the gate policy"),
@@ -882,6 +939,222 @@ def test_a_dirty_tree_is_accepted_only_for_a_working_tree_matrix_and_counted(tmp
 
 
 # ---------------------------------------------------------------------------
+# Reports as the pipeline writes them: made by its own report builder, from what the
+# driver hands it (the commit and the dirty flag off the run manifest, and where the
+# config came from). Still synthetic: nothing is reviewed, and no real run is read.
+# ---------------------------------------------------------------------------
+WHOLE = [{"name": "g1", "files": ["src/a.py", "src/b.py"]}]
+HALVES = [{"name": "g1", "files": ["src/a.py"]}, {"name": "g2", "files": ["src/b.py"]}]
+
+
+def filed(number, file="src/a.py", line=5, severity="HIGH"):
+    """A finding as a review cell files it, under a code the catalog knows (the builder
+    rewrites any other). The builder gives it its evidence status."""
+    return {"id": "COD-%03d" % number, "title": "%s title" % CANARY, "severity": severity,
+            "confidence": "POSSIBLE", "panel": "code", "category": "%s category" % CANARY,
+            "code": "COD-X0X", "location": {"file": file, "line_start": line}}
+
+
+@pytest.fixture
+def built(tmp_path, monkeypatch):
+    """`built(cfg, groups, ...)`: (report, config text) for one run folder, the report from
+    `synth.report.build_report`. The defaults are the measurement's own shape: the draft's
+    config committed, and the tree dirty with the run's own state folder."""
+    monkeypatch.chdir(tmp_path)         # the builder looks for run artifacts from the cwd
+    reviewed = tmp_path / "reviewed"
+
+    def build(cfg, groups, findings=(), commit=SHA, dirty=True, origin="committed",
+              mode="standard", suppressed=()):
+        for group in groups:
+            for name in group["files"]:
+                (reviewed / name).parent.mkdir(parents=True, exist_ok=True)
+                (reviewed / name).write_text("x = 1\n" * 200)
+        inputs = report_mod.ReportInputs(
+            run=report_mod.RunConfig(
+                target=CANARY, root=str(reviewed), fail_on="high",
+                timestamp="2026-12-04T00:00:00Z", security_mode=mode, gate_security_mode=mode,
+                target_commit=commit, target_dirty=dirty, matrix_origin=origin,
+                matrix_config_sha256=matrix_provenance.text_digest(cfg)),
+            findings=findings_mod.FindingSet(findings=[dict(finding) for finding in findings]),
+            tools=tool_axis_mod.ToolAxis(gated_suppressed=[dict(row) for row in suppressed]),
+            plan=plan_mod.PlanInputs(groups_meta=groups))
+        with contextlib.redirect_stderr(io.StringIO()):     # the builder's own progress notes
+            report = report_mod.build_report(inputs)
+        return json.loads(json.dumps(report)), cfg
+    return build
+
+
+def measured(built, **over):
+    """Two drafts of two runs, as the measurement leaves them: each draft's config committed
+    in its own single-commit copy, so one commit per draft; every tree dirty."""
+    return {"repo1": {
+        "d1": {"r1": built(ONE, WHOLE, [filed(1), filed(2, "src/b.py")], **over),
+               "r2": built(ONE, WHOLE, [filed(1)], **over)},
+        "d2": {"r1": built(TWO, HALVES, [filed(1)], **dict(over, commit=OTHER_SHA)),
+               "r2": built(TWO, HALVES, [filed(1)], **dict(over, commit=OTHER_SHA))}}}
+
+
+def test_the_pipelines_own_reports_have_the_shape_these_tests_stand_on(built):
+    doc, _cfg = built(ONE, WHOLE, [filed(1)])
+    meta = doc["meta"]
+    assert (meta["target_commit"], meta["target_dirty"]) == (SHA, True)
+    assert meta["matrix"]["origin"] == "committed"
+    assert meta["matrix"]["config_sha256"] == matrix_provenance.text_digest(ONE)
+    assert meta["coverage"][me.SUPPRESSED_GATED] == {}
+    assert doc["summary"]["health"]["basis"]["review_type"] == "full"
+    assert [finding["evidence"]["status"] for finding in doc["findings"]] == ["unverified"]
+    # Two drafts cut one tree two ways: two matrices.
+    assert meta["matrix"]["matrix_fingerprint"] != (
+        built(TWO, HALVES)[0]["meta"]["matrix"]["matrix_fingerprint"])
+    # What says a tree was dirty is one true-or-false: nothing names what was dirty.
+    assert sorted(key for key in meta if "dirty" in key) == ["target_dirty"]
+    # And nothing in a report is a digest of the reviewed tree: with the commit left out,
+    # two reports of two commits are the same report.
+    other = built(ONE, WHOLE, [filed(1)], commit=OTHER_SHA)[0]
+    assert other["meta"].pop("target_commit") == OTHER_SHA and meta.pop("target_commit") == SHA
+    assert other == doc
+
+
+def test_a_tree_dirty_under_a_committed_config_is_scored_only_on_the_operators_word(
+        tmp_path, capsys, built):
+    """Every run of the measurement reports a dirty tree: the run's own state folder is in
+    it. The report does not say what was dirty, so the tool cannot tell that from real
+    edits. It refuses, says why, and names the flag by which the operator says so."""
+    root = lay(tmp_path / "root", measured(built))
+    err = refusal(capsys, root)
+    assert err == (
+        "matrix_effect: refused: repo1/d1/r1 scanned a dirty tree and its matrix is not a "
+        "working-tree file, so the code it reviewed may not be the commit's. The report does "
+        "not record what was dirty: if it was only panopticon's own state folder, say so with "
+        "--dirt-is-state-folder\n")
+    assert me.main([root, "--dirt-is-state-folder", "--out", str(tmp_path / "effect.json")]) == 0
+    out, err = capsys.readouterr()
+    doc = json.loads((tmp_path / "effect.json").read_text())
+    assert err == "" and doc == me.measure(root, dirt_is_state=True)
+    assert doc["dirt_is_state_folder"] is True
+    notes = doc["repos"][0]["notes"]
+    assert notes["dirty_tree_on_operator_word_runs"] == 4
+    assert notes["dirty_tree_fresh_matrix_runs"] == 0 and notes["dirty_not_recorded_runs"] == 0
+    assert ("- DIRTY, ON THE OPERATOR'S WORD: 4 run(s) scanned a dirty tree whose matrix is not "
+            "a working-tree file. A report does not record what was dirty; "
+            "--dirt-is-state-folder says it was only panopticon's own state folder, and that "
+            "is not checked.") in out
+    assert doc["repos"][0]["pairs"] == {W: 2, B: 4, D: 4}
+    assert doc["repos"][0]["measures"][W]["all_active.jaccard"]["mean"] == 0.75    # 1/2 and 1
+
+
+def test_the_operators_word_covers_dirt_and_nothing_else(tmp_path, capsys, built):
+    # Clean trees: nothing to take on anyone's word, with the flag or without.
+    root = lay(tmp_path / "clean", measured(built, dirty=False))
+    for flags in ([], ["--dirt-is-state-folder"]):
+        assert me.main([root, *flags]) == 0
+        assert "DIRTY" not in capsys.readouterr().out
+    assert me.measure(root)["dirt_is_state_folder"] is False
+    notes = me.measure(root, dirt_is_state=True)["repos"][0]["notes"]
+    assert notes["dirty_tree_on_operator_word_runs"] == 0
+    # A dirty tree under an uncommitted config is counted as that, flag or no flag.
+    root = lay(tmp_path / "fresh", measured(built, origin="working_tree"))
+    for word in (False, True):
+        notes = me.measure(root, dirt_is_state=word)["repos"][0]["notes"]
+        assert (notes["dirty_tree_fresh_matrix_runs"],
+                notes["dirty_tree_on_operator_word_runs"]) == (4, 0)
+    # A tree whose dirtiness was not recorded stays "not recorded".
+    root = lay(tmp_path / "unknown", measured(built, dirty=None))
+    notes = me.measure(root, dirt_is_state=True)["repos"][0]["notes"]
+    assert (notes["dirty_not_recorded_runs"], notes["dirty_tree_on_operator_word_runs"]) == (4, 0)
+    # And the flag lets nothing else through: a config that is not the report's is refused.
+    root = lay(tmp_path / "root", measured(built))
+    (tmp_path / "root/repo1/d1/r1" / me.CONFIG_NAME).write_text(TWO)
+    assert "is not the config its report ran under" in refusal(
+        capsys, root, "--dirt-is-state-folder")
+
+
+def test_two_drafts_may_name_two_commits_and_the_output_says_what_it_cannot_check(
+        tmp_path, capsys, built):
+    """The measurement commits each draft in its own copy: one commit per draft."""
+    root = lay(tmp_path / "root", measured(built))
+    assert me.main([root, "--dirt-is-state-folder"]) == 0
+    out, err = capsys.readouterr()
+    assert err == "" and SHA not in out and OTHER_SHA not in out
+    assert ("- COMMITS: the scored drafts were reviewed at 2 commits. A report names its commit "
+            "and holds no digest of the tree, so nothing here checks that the commits differ "
+            "only in the config.") in out
+    repo = me.measure(root, dirt_is_state=True)["repos"][0]
+    assert repo["notes"]["commits"] == 2 and repo["pairs"] == {W: 2, B: 4, D: 4}
+    # d1 x d2: {A, B} and {A} against {A} twice
+    assert repo["measures"][B]["all_active.jaccard"] == {"pairs": 4, "mean": 0.75, "min": 0.5,
+                                                         "max": 1.0}
+    # One commit under every draft: counted as one, and nothing is said.
+    one = lay(tmp_path / "one", {"repo1": {
+        draft: {label: built(cfg, groups, dirty=False) for label in ("r1", "r2")}
+        for draft, cfg, groups in (("d1", ONE, WHOLE), ("d2", TWO, HALVES))}})
+    assert me.measure(one)["repos"][0]["notes"]["commits"] == 1
+    assert me.main([one]) == 0
+    assert "COMMITS" not in capsys.readouterr().out
+
+
+def test_a_drafts_runs_must_name_one_commit(tmp_path, capsys, built):
+    tree = measured(built)
+    tree["repo1"]["d2"]["r2"] = built(TWO, HALVES, [filed(1)], commit=THIRD_SHA)
+    root = lay(tmp_path / "root", tree)
+    err = refusal(capsys, root, "--dirt-is-state-folder")
+    assert err == ("matrix_effect: refused: repo repo1, draft d2: its runs name more than one "
+                   "commit, so they did not review one tree\n")
+    # A draft with one run is not scored: its commit is compared with nothing, and is not
+    # one of the commits the output counts.
+    del tree["repo1"]["d2"]["r1"]
+    tree["repo1"]["d3"] = {label: built(THREE, HALVES, commit=OTHER_SHA) for label in ("r1", "r2")}
+    repo = me.measure(lay(tmp_path / "again", tree), dirt_is_state=True)["repos"][0]
+    assert repo["missing"] == [{"draft": "d2", "runs_found": 1}] and repo["notes"]["commits"] == 2
+
+
+def vendored_critical():
+    """A scanner's CRITICAL under a vendored path, as ingest hands the gate a finding it
+    kept out of the report body."""
+    return dict(filed(9, "vendor/lib/x.py", severity="CRITICAL"), source="tool:bandit",
+                suppressed="vendor", fingerprint="%s-vendored" % CANARY)
+
+
+def test_a_report_whose_gate_counted_findings_it_does_not_hold_is_refused(
+        tmp_path, capsys, built):
+    """Under redteam the gate and the health score count a CRITICAL the report keeps out of
+    its findings. Scored from the findings alone, that run would look quieter than the run
+    its own gate failed."""
+    quiet = dict(mode="redteam", dirty=False)
+    tree = {"repo1": {"d1": {"r1": built(ONE, WHOLE, **quiet),
+                             "r2": built(ONE, WHOLE, suppressed=[vendored_critical()], **quiet)}}}
+    held, counted = (tree["repo1"]["d1"][label][0] for label in ("r1", "r2"))
+    assert held["meta"]["coverage"][me.SUPPRESSED_GATED] == {}
+    assert counted["meta"]["coverage"][me.SUPPRESSED_GATED] == {"vendor": 1}
+    assert counted["findings"] == [] and (held["summary"]["gate"], counted["summary"]["gate"]) == (
+        "PASS", "FAIL")
+    assert counted["summary"]["health"]["score"] < held["summary"]["health"]["score"] == 100.0
+    root = lay(tmp_path / "root", tree)
+    err = refusal(capsys, root)
+    assert err == ("matrix_effect: refused: repo1/d1/r2: the gate of the report counted 1 "
+                   "finding(s) the report does not hold (meta.coverage.tools_suppressed_gated), "
+                   "so its findings are not the set the run was graded on\n")
+    assert "vendor" not in err                              # the reason is the target's word
+
+
+def test_a_zero_count_of_suppressed_gated_findings_is_scored(tmp_path, capsys, built):
+    quiet = dict(mode="redteam", dirty=False)
+    root = lay(tmp_path / "root", {"repo1": {"d1": {
+        label: built(ONE, WHOLE, [filed(1)], **quiet) for label in ("r1", "r2")}}})
+    assert me.measure(root)["repos"][0]["pairs"][W] == 1                # {} on both
+
+    def counts(value):
+        return lambda d: d["meta"]["coverage"].update({me.SUPPRESSED_GATED: value})
+    rewrite(tmp_path / "root", "repo1/d1/r1", counts({"%s-vendor" % CANARY: 0, "venv": 0}))
+    assert me.measure(root)["repos"][0]["pairs"][W] == 1                # reasons, counting none
+    rewrite(tmp_path / "root", "repo1/d1/r1",
+            lambda d: d["meta"]["coverage"].pop(me.SUPPRESSED_GATED))
+    assert me.measure(root)["repos"][0]["pairs"][W] == 1                # an older report: no map
+    rewrite(tmp_path / "root", "repo1/d1/r1", counts({"%s-vendor" % CANARY: 2, "venv": 1}))
+    assert "repo1/d1/r1: the gate of the report counted 3 finding(s)" in refusal(capsys, root)
+
+
+# ---------------------------------------------------------------------------
 # The folders.
 # ---------------------------------------------------------------------------
 def test_files_and_hidden_entries_are_ignored_where_a_folder_is_expected(tmp_path):
@@ -923,7 +1196,8 @@ def test_a_symlinked_folder_is_refused_never_followed(tmp_path, capsys):
     lay(tmp_path / "root", worked())
     lay(tmp_path / "elsewhere", {"repo9": {"d1": {"r1": run([], ONE), "r2": run([], ONE)}}})
     (tmp_path / "root" / "linked").symlink_to(tmp_path / "elsewhere" / "repo9")
-    assert "ROOT holds a symlinked repo folder" in refusal(capsys, tmp_path / "root")
+    assert ("ROOT holds a symlinked repo folder; a symlink under ROOT is never followed, so "
+            "copy the folder in") in refusal(capsys, tmp_path / "root")
     (tmp_path / "root" / "linked").unlink()
     (tmp_path / "root" / "notes").symlink_to(tmp_path / "elsewhere" / "nothing-there")
     assert me.main([str(tmp_path / "root")]) == 0       # a dangling link is no folder
@@ -935,7 +1209,7 @@ def test_a_root_that_is_a_symlink_is_refused_never_followed(tmp_path, capsys, mo
     the system follow the link, so it is looked at without one."""
     lay(tmp_path / "real", worked())
     (tmp_path / "link").symlink_to(tmp_path / "real")
-    said = "ROOT is a symlink; symlinks are never followed, so name the folder itself"
+    said = "ROOT is a symlink; it is never followed, so name the folder itself"
     assert said in refusal(capsys, str(tmp_path / "link") + tail)
     monkeypatch.chdir(tmp_path)
     assert said in refusal(capsys, "link" + tail)           # by a relative name too
@@ -1024,6 +1298,7 @@ def test_the_markdown_and_the_json_say_the_same(tmp_path, capsys):
     widths = [line.count("|") for line in table]
     assert widths and all(line.endswith("|") for line in table)
     assert sorted(set(widths)) == [6, 10, 13]
+    assert out.isascii()                # so no terminal's encoding can refuse it
 
 
 def test_an_out_file_that_cannot_be_written_is_said_plainly(tmp_path, capsys):
@@ -1132,6 +1407,82 @@ def test_an_interrupted_write_leaves_the_previous_out_file_as_it_was(
     assert capsys.readouterr().out == ""
     assert out_path.read_text() == "the last good output\n"
     assert sorted(os.listdir(tmp_path)) == ["effect.json", "root"]
+
+
+class NoRoom:
+    """A stdout on a full disk: the write fails, or (buffered) the flush after it does."""
+
+    def __init__(self, fails_at):
+        self.fails_at = fails_at
+
+    def write(self, _text):
+        if self.fails_at == "write":
+            no_space()
+
+    def flush(self):
+        no_space()
+
+
+@pytest.mark.parametrize("fails_at", ["write", "flush"])
+def test_a_stdout_that_cannot_be_written_is_refused_like_any_other_output(
+        tmp_path, capsys, monkeypatch, fails_at):
+    """The markdown is the last thing written. A disk that fills under it is a refusal in
+    one line, as for `--out`: no traceback, and the exit code a script reads."""
+    root = lay(tmp_path / "root", worked())
+    out_path = tmp_path / "effect.json"
+    for flags, tail in (([], ""), (["--out", str(out_path)], "; --out was written")):
+        monkeypatch.setattr(sys, "stdout", NoRoom(fails_at))
+        assert me.main([root, *flags]) == 2
+        monkeypatch.undo()
+        out, err = capsys.readouterr()
+        assert out == "" and err == ("matrix_effect: refused: cannot write the report to stdout "
+                                     "(No space left on device)%s\n" % tail)
+    assert json.loads(out_path.read_text()) == me.measure(root)     # as the refusal said
+
+
+def test_an_unexpected_error_while_writing_is_the_tools_own_error(tmp_path, capsys, monkeypatch):
+    """Not an OSError: nothing the system refused. Exit 3 and no text of the error."""
+    root = lay(tmp_path / "root", worked())
+
+    def broken(_doc, _handle, **_how):
+        raise TypeError("%s title" % CANARY)
+    monkeypatch.setattr(json, "dump", broken)
+    assert me.main([root, "--out", str(tmp_path / "effect.json")]) == 3
+    monkeypatch.undo()
+    out, err = capsys.readouterr()
+    assert out == "" and CANARY not in err
+    assert err.startswith("matrix_effect: internal error (TypeError at test_matrix_effect.py:")
+    assert os.listdir(tmp_path) == ["root"]                 # no --out, and no staged file
+
+
+def sink(kind):
+    """A file descriptor no write can succeed on."""
+    if kind == "a full disk":
+        if not os.path.exists("/dev/full"):
+            pytest.skip("this system has no /dev/full")
+        return os.open("/dev/full", os.O_WRONLY)
+    reader, writer = os.pipe()
+    os.close(reader)                                        # nobody is reading
+    return writer
+
+
+@pytest.mark.parametrize("kind, said", [("a full disk", "No space left on device"),
+                                        ("a closed pipe", "Broken pipe")])
+def test_a_real_stdout_that_fails_gives_exit_2_and_one_line(tmp_path, kind, said):
+    """On a real process: the interpreter flushes stdout once more as it exits, and a
+    second failure there would print an error of its own and exit 120."""
+    root = lay(tmp_path / "root", worked())
+    stdout = sink(kind)
+    try:
+        done = subprocess.run(
+            ["/usr/bin/env", os.path.abspath(sys.executable), "-I",
+             os.path.join(ROOT, "devtools", "matrix_effect.py"), root],
+            cwd=tmp_path, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=120)
+    finally:
+        os.close(stdout)
+    assert done.returncode == 2, done.stderr
+    assert done.stderr == ("matrix_effect: refused: cannot write the report to stdout (%s)\n"
+                           % said)
 
 
 def free_strings(value):

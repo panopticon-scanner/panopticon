@@ -6,6 +6,7 @@ reviews under each draft. This turns the saved reports into aggregates. It runs 
 imports nothing from the folder it reads, and prints no text a report holds.
 
     python3 devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]
+                                      [--dirt-is-state-folder]
 
 INPUT. `ROOT/<repo>/<draft>/<run>/`, each run folder holding:
 
@@ -20,9 +21,13 @@ INPUT. `ROOT/<repo>/<draft>/<run>/`, each run folder holding:
 
 Folder names are the only names printed, so each must be a plain label: letters, digits,
 `.`, `_` and `-`, at most 64, starting with a letter or digit. A hidden entry (a leading
-`.`) and a file where a folder is expected are ignored. A symlink is never followed: not
-ROOT itself, not a folder under it, not a report, a part or a config. A name that is no
-label is refused by its level and position, and is not printed.
+`.`) and a file where a folder is expected are ignored. A name that is no label is refused
+by its level and position, and is not printed.
+
+SYMLINKS. A symlink at ROOT or beneath it is never followed: not the last name of ROOT
+itself, not a folder under it, not a report, a part or a config. The folders ABOVE ROOT
+are not looked at: a link among them is followed as the system follows it, because that
+path is the operator's own.
 
 WHAT IT REPORTS, per repo. A WITHIN pair is two runs of one draft: the review's own noise.
 A BETWEEN pair is two runs of different drafts.
@@ -74,20 +79,41 @@ REFUSED, exit 2, nothing scored:
   a field the scoring reads: `meta.matrix` with its `matrix_fingerprint` and
   `config_sha256`, `meta.target_commit`, `summary.gate_policy`, `summary.health` with its
   `score` and `basis.review_type`, and `fingerprint` on a HIGH or CRITICAL tool finding;
-- within a repo: runs that differ in version, commit, security mode, the gate's own
-  security mode (`meta.gate_security_mode`), gate policy, `--fail-on` or profile, or a run
-  that is not a full review. A report that does not HOLD one of those fields is refused
-  too: two reports that both lack a field do not agree on it;
+- a report whose gate counted findings the report does not hold (a positive count in
+  `meta.coverage.tools_suppressed_gated`, which a redteam run writes for the vendored
+  findings it kept out of the body): its gate verdict and health score rest on findings
+  this tool cannot see, so its set would not be the one the run was graded on;
+- within a repo: runs that differ in version, security mode, the gate's own security mode
+  (`meta.gate_security_mode`), gate policy, `--fail-on` or profile, or a run that is not
+  a full review. A report that does not HOLD one of those fields is refused too: two
+  reports that both lack a field do not agree on it;
 - a continuation part that does not hold the findings `meta.parts_findings` records for
   it, or a report with parts and no such record;
-- within a draft: runs whose matrix differs (the draft was not frozen);
+- within a draft: runs whose matrix differs (the draft was not frozen), or whose commit
+  differs (they did not review one tree);
 - a config file that is missing, or whose hash is not the report's
   `meta.matrix.config_sha256`: each report is tied to the config beside it;
-- a dirty tree, unless the report says its matrix is a working-tree file (an uncommitted
-  config is itself the dirt; such runs are counted in the notes).
+- a dirty tree, with the two exceptions under DIRTY TREES;
+- an output that cannot be written, `--out` or stdout. `--out` is written first, so when
+  stdout fails the refusal says that `--out` was written.
 
 A refusal names the run folder and, for a schema mismatch, the place in the SCHEMA. It
 never quotes the report: jsonschema's own messages do, so they are not printed.
+
+COMMITS. A draft's runs must name one commit. Two drafts may name two: a measurement that
+commits each draft's config makes one commit per draft. The output then counts the
+commits and says what it cannot check. A report names its commit and holds no digest of
+the tree it reviewed, so nothing here shows that two drafts' commits differ only in the
+config. That is the measurement's own setup to guarantee.
+
+DIRTY TREES. A report says THAT its tree was dirty (`meta.target_dirty`), never what was
+dirty. A dirty run is scored in two cases, and counted in the notes in both:
+
+- the report says its matrix is a working-tree file: an uncommitted config is itself the
+  dirt, though other changes cannot be ruled out;
+- the operator passes `--dirt-is-state-folder`, which says: the only dirt in every tree
+  was panopticon's own state folder, which a run writes inside the tree it reviews. The
+  tool cannot check that. It takes the operator's word and prints that it did.
 
 OUTPUT IS AGGREGATES ONLY: folder names, numbers, the four gate words and fixed text, on
 stdout (markdown), in `--out` (JSON) and on stderr. No title, path, code, message, target
@@ -98,6 +124,8 @@ name, commit or hash. An unexpected error prints its type and line, never its te
 destination is never opened: a symlink there is replaced, not written through, and a write
 that fails or is interrupted leaves the file that was there as it was. The file is the
 user's alone to read (mode 0600).
+
+EXIT CODES. 0 scored, 2 refused, 3 an error of the tool's own.
 
 No pass/fail thresholds: those are the owner's to set from the numbers.
 """
@@ -139,19 +167,30 @@ WITHIN, BETWEEN, BETWEEN_DISTINCT = "within", "between", "between_distinct_matri
 PLACES_SHOWN = 5
 # `meta.parts_findings`, as `render.write_report` names it: {part: {origin: count}}.
 PARTS_FINDINGS = "parts_findings"
+# `meta.coverage.tools_suppressed_gated`: {reason: count} of the findings a redteam gate
+# counted and the report body does not hold. The reasons come from the target's paths, so
+# only their sum is ever printed.
+SUPPRESSED_GATED = "tools_suppressed_gated"
+DIRT_FLAG = "--dirt-is-state-folder"
 # What a repo's runs must share: (what the refusal calls it, the keys to the field). Every
 # report must HOLD each field. Its value may be null where the schema lets it be (a run
 # with no `--fail-on` records a null one); a field that is not there is refused, because
 # two reports that both lack it would otherwise pass as agreeing.
 SHARED = (
     ("the panopticon version", ("meta", "version")),
-    ("the reviewed commit", ("meta", "target_commit")),
     ("the security mode", ("meta", "security_mode")),
     # The mode the gate ran under: the controller's own flag, never the target's file.
     ("the gate's security mode", ("meta", "gate_security_mode")),
     ("the gate policy", ("summary", "gate_policy")),
     ("--fail-on", ("summary", "gate_severities", "fail_on")),
     ("the profile", ("summary", "health", "basis", "profile")),
+)
+# What a DRAFT's runs must share: (the key in a read run, what the refusal says). Two drafts
+# may differ in both: another matrix is what a draft is, and a measurement that commits each
+# draft's config has one commit per draft.
+FROZEN = (
+    ("matrix", "its runs did not use one matrix, so the draft was not frozen"),
+    ("commit", "its runs name more than one commit, so they did not review one tree"),
 )
 
 
@@ -187,7 +226,8 @@ def rules(bucket):
 
 
 # ---------------------------------------------------------------------------
-# Reading: files as data, never through a symlink, never quoted in an error.
+# Reading: files as data, never through a symlink at ROOT or beneath it, never quoted in
+# an error.
 # ---------------------------------------------------------------------------
 def _is_symlink(root):
     """Is the ROOT argument a symlink? A trailing `/` or `/.` makes the system follow the
@@ -213,8 +253,8 @@ def _folders(path, where, level):
             continue
         if entry.is_symlink():
             if os.path.isdir(entry.path):
-                raise Refused("%s holds a symlinked %s folder; symlinks are never followed, so "
-                              "copy the folder in" % (where, level))
+                raise Refused("%s holds a symlinked %s folder; a symlink under ROOT is never "
+                              "followed, so copy the folder in" % (where, level))
             continue
         if entry.is_dir(follow_symlinks=False):
             names.append(entry.name)
@@ -458,8 +498,10 @@ def populations(findings, policy, bucket, where="the report"):
                   "uncoded": len(row["uncoded"])} for pop, row in out.items()}
 
 
-def read_run(folder, where, validator, bucket):
-    """What one run folder says, or None when it holds no report (a missing run)."""
+def read_run(folder, where, validator, bucket, dirt_is_state=False):
+    """What one run folder says, or None when it holds no report (a missing run).
+    `dirt_is_state` is the operator's word that a dirty tree was dirty only with
+    panopticon's own state folder."""
     name = _report_name(folder, where)
     if name is None:
         return None
@@ -474,10 +516,15 @@ def read_run(folder, where, validator, bucket):
         _validate(validator, merged, where)
         report = merged
     meta, summary = report["meta"], report["summary"]
+    unseen = sum((meta["coverage"].get(SUPPRESSED_GATED) or {}).values())
+    if unseen:
+        raise Refused("%s: the gate of %s counted %d finding(s) the report does not hold "
+                      "(meta.coverage.%s), so its findings are not the set the run was "
+                      "graded on" % (where, REPORT, unseen, SUPPRESSED_GATED))
     matrix = _need(meta, "matrix", "meta.matrix", where)
     fingerprint = _need(matrix, "matrix_fingerprint", "meta.matrix.matrix_fingerprint", where)
     recorded = _need(matrix, "config_sha256", "meta.matrix.config_sha256", where)
-    _need(meta, "target_commit", "meta.target_commit", where)
+    commit = _need(meta, "target_commit", "meta.target_commit", where)
     policy = _need(summary, "gate_policy", "summary.gate_policy", where)
     health = _need(summary, "health", "summary.health", where)
     if "score" not in health:
@@ -493,11 +540,13 @@ def read_run(folder, where, validator, bucket):
                       "report's meta.matrix.config_sha256)" % (where, CONFIG_NAME))
     fresh = matrix["origin"] == "working_tree"
     dirty = meta.get("target_dirty")
-    if dirty and not fresh:
+    if dirty and not fresh and not dirt_is_state:
         raise Refused("%s scanned a dirty tree and its matrix is not a working-tree file, so "
-                      "the code it reviewed may not be the commit's" % where)
-    return {"gate": gate, "health": health["score"], "matrix": fingerprint, "dirty": dirty,
-            "shared": _shared(report, where),
+                      "the code it reviewed may not be the commit's. The report does not "
+                      "record what was dirty: if it was only panopticon's own state folder, "
+                      "say so with %s" % (where, DIRT_FLAG))
+    return {"gate": gate, "health": health["score"], "matrix": fingerprint, "commit": commit,
+            "dirty": dirty, "fresh": fresh, "shared": _shared(report, where),
             "populations": populations(report["findings"], policy, bucket, where)}
 
 
@@ -573,9 +622,9 @@ def score_repo(name, drafts):
         if len(found) < 2:
             missing.append({"draft": draft, "runs_found": len(found)})
             continue
-        if len({run["matrix"] for _label, run in found}) > 1:
-            raise Refused("repo %s, draft %s: its runs did not use one matrix, so the draft "
-                          "was not frozen" % (name, draft))
+        for key, said in FROZEN:
+            if len({run[key] for _label, run in found}) > 1:
+                raise Refused("repo %s, draft %s: %s" % (name, draft, said))
         scored.append((draft, found))
     groups: dict = {WITHIN: [], BETWEEN: [], BETWEEN_DISTINCT: []}
     for _draft, found in scored:
@@ -608,7 +657,11 @@ def score_repo(name, drafts):
         "notes": {
             "distinct_matrices": len(by_matrix),
             "same_matrix_drafts": sorted(names for names in by_matrix.values() if len(names) > 1),
-            "dirty_tree_fresh_matrix_runs": sum(run["dirty"] is True for run in scored_runs),
+            "commits": len({run["commit"] for run in scored_runs}),
+            "dirty_tree_fresh_matrix_runs": sum(run["dirty"] is True and run["fresh"]
+                                                for run in scored_runs),
+            "dirty_tree_on_operator_word_runs": sum(run["dirty"] is True and not run["fresh"]
+                                                    for run in scored_runs),
             "dirty_not_recorded_runs": sum(run["dirty"] is None for run in scored_runs),
             "health_none_runs": sum(run["health"] is None for run in scored_runs),
         },
@@ -621,13 +674,12 @@ def score_repo(name, drafts):
     }
 
 
-def measure(root, bucket=DEFAULT_LINE_BUCKET):
-    """The whole document for the folder `root`."""
+def measure(root, bucket=DEFAULT_LINE_BUCKET, dirt_is_state=False):
+    """The whole document for the folder `root`. `dirt_is_state` is `--dirt-is-state-folder`."""
     if bucket < 1:
         raise Refused("--line-bucket must be 1 or more, got %d" % bucket)
     if _is_symlink(root):
-        raise Refused("ROOT is a symlink; symlinks are never followed, so name the folder "
-                      "itself")
+        raise Refused("ROOT is a symlink; it is never followed, so name the folder itself")
     validator = schema_validator()
     repos = []
     for repo in _folders(root, "ROOT", "repo"):
@@ -637,7 +689,7 @@ def measure(root, bucket=DEFAULT_LINE_BUCKET):
             where = "%s/%s" % (repo, draft)
             for label in _folders(os.path.join(root, repo, draft), where, "run"):
                 run = read_run(os.path.join(root, repo, draft, label), "%s/%s" % (where, label),
-                               validator, bucket)
+                               validator, bucket, dirt_is_state)
                 if run is not None:
                     found.append((label, run))
             drafts.append((draft, found))
@@ -651,6 +703,7 @@ def measure(root, bucket=DEFAULT_LINE_BUCKET):
                   for key in ("headline", "headline_distinct_matrices")}
     return {
         "tool": "matrix_effect", "issue": 3729, "line_bucket": bucket, "rules": rules(bucket),
+        "dirt_is_state_folder": bool(dirt_is_state),
         "repos": repos,
         "all_repos": {key: {measure_: {"repos": len(values),
                                        "mean": round(_mean(values), 4) if values else None}
@@ -717,10 +770,19 @@ def _repo_lines(repo):
                      "between; the second headline leaves them out (%d of %d between pairs "
                      "remain)." % (", ".join("`%s`" % n for n in names),
                                    pairs[BETWEEN_DISTINCT], pairs[BETWEEN]))
+    if notes["commits"] > 1:
+        lines.append("- COMMITS: the scored drafts were reviewed at %d commits. A report names "
+                     "its commit and holds no digest of the tree, so nothing here checks that "
+                     "the commits differ only in the config." % notes["commits"])
     if notes["dirty_tree_fresh_matrix_runs"]:
         lines.append("- %d run(s) scanned a dirty tree whose matrix is a working-tree file; "
                      "other uncommitted changes cannot be ruled out."
                      % notes["dirty_tree_fresh_matrix_runs"])
+    if notes["dirty_tree_on_operator_word_runs"]:
+        lines.append("- DIRTY, ON THE OPERATOR'S WORD: %d run(s) scanned a dirty tree whose "
+                     "matrix is not a working-tree file. A report does not record what was "
+                     "dirty; %s says it was only panopticon's own state folder, and that is "
+                     "not checked." % (notes["dirty_tree_on_operator_word_runs"], DIRT_FLAG))
     if notes["dirty_not_recorded_runs"]:
         lines.append("- %d run(s) did not record whether the tree was dirty."
                      % notes["dirty_not_recorded_runs"])
@@ -802,6 +864,20 @@ def write_out(path, doc):
         raise
 
 
+def _silence_stdout():
+    """After a failed write the text is still in stdout's buffer, and the interpreter
+    writes it once more as it exits. That fails again, prints an error of its own and turns
+    the exit code into 120. Point stdout at the null device, so nothing is left to fail."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", help="the folder laid out <repo>/<draft>/<run>/, each run folder "
@@ -810,13 +886,29 @@ def main(argv=None):
     ap.add_argument("--out", help="write the JSON here")
     ap.add_argument("--line-bucket", type=int, default=DEFAULT_LINE_BUCKET,
                     help="lines per bucket in an agent finding's identity (default %(default)s)")
+    ap.add_argument(DIRT_FLAG, action="store_true",
+                    help="say that every dirty tree was dirty only with panopticon's own state "
+                         "folder, which a run writes inside the tree it reviews. A report "
+                         "records that its tree was dirty and not what was, so this is not "
+                         "checked: such runs are scored on your word, and the output says so")
     ap.add_argument("--debug", action="store_true",
                     help="on an unexpected error, show the traceback (it may quote a report: "
                          "for local reading, not for sharing)")
     args = ap.parse_args(argv)
     try:
-        doc = measure(args.root, args.line_bucket)
+        doc = measure(args.root, args.line_bucket, args.dirt_is_state_folder)
         text = markdown(doc)
+        if args.out:
+            try:
+                write_out(args.out, doc)
+            except OSError as exc:
+                raise Refused("cannot write --out (%s)" % (exc.strerror or "unwritable"))
+        try:
+            print(text, flush=True)             # flushed here, so a failure is met here
+        except OSError as exc:
+            _silence_stdout()
+            raise Refused("cannot write the report to stdout (%s)%s" % (
+                exc.strerror or "unwritable", "; --out was written" if args.out else ""))
     except Refused as exc:
         print("matrix_effect: refused: %s" % exc, file=sys.stderr)
         return REFUSED
@@ -829,14 +921,6 @@ def main(argv=None):
                   type(exc).__name__, os.path.basename(frame.filename), frame.lineno or 0),
               file=sys.stderr)
         return INTERNAL_ERROR
-    if args.out:
-        try:
-            write_out(args.out, doc)
-        except OSError as exc:
-            print("matrix_effect: refused: cannot write --out (%s)" % (exc.strerror or "unwritable"),
-                  file=sys.stderr)
-            return REFUSED
-    print(text)
     return 0
 
 

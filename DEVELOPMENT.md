@@ -485,7 +485,8 @@ with no finding title, path, target name or commit, so the summary can be shared
 cannot. It sets no thresholds.
 
 ### Scoring the draft-effect measurement
-`python3 -I devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]` scores the
+`python3 -I devtools/matrix_effect.py ROOT [--out effect.json] [--line-bucket 20]
+[--dirt-is-state-folder]` scores the
 #3729 measurement: a few repos, a few frozen setup drafts of each, and two or more full reviews
 under each draft. `ROOT` is laid out `<repo>/<draft>/<run>/`. Each run folder holds the run's
 report as exactly one file, `report.json` or a single `<tag>-report.json` (with any continuation
@@ -513,13 +514,29 @@ names printed.
 - **Refused, exit 2.** A report that is not JSON, does not match `report-schema.json` or lacks a
   field the scoring reads; a run folder with two report files; a continuation part that is the
   report itself, is listed twice, or does not hold the findings `meta.parts_findings` records for
-  it; runs of one repo that differ in version, commit, security mode, the gate's own security
-  mode (`meta.gate_security_mode`), gate policy, `--fail-on` or profile, or a report that does not
-  hold one of those fields at all; a draft whose runs used two matrices; and a `panopticon.yml`
-  whose hash is not the report's `meta.matrix.config_sha256`. A refusal names the run folder and
-  the place in the schema, never the report's value. A folder whose name is not a plain label is
-  refused by its level and position, and the name is not printed. A symlink is never followed:
-  `ROOT` itself, a folder under it, a report, a part or a config that is one is refused.
+  it; a report whose gate counted findings it does not hold (a positive count in
+  `meta.coverage.tools_suppressed_gated`, which a redteam run writes); runs of one repo that
+  differ in version, security mode, the gate's own security mode (`meta.gate_security_mode`),
+  gate policy, `--fail-on` or profile, or a report that does not hold one of those fields at
+  all; a draft whose runs used two matrices or name two commits; a `panopticon.yml` whose hash
+  is not the report's `meta.matrix.config_sha256`; and an output that cannot be written, `--out`
+  or stdout. A refusal names the run folder and the place in the schema, never the report's
+  value. A folder whose name is not a plain label is refused by its level and position, and the
+  name is not printed.
+- **Symlinks.** A symlink at `ROOT` or beneath it is never followed: the last name of `ROOT`
+  itself, a folder under it, a report, a part or a config that is one is refused. The folders
+  above `ROOT` are not looked at; a link among them is followed as the system follows it.
+- **Commits.** A draft's runs must name one commit. Two drafts may name two, because a
+  measurement that commits each draft's config has one commit per draft; the output counts
+  them. A report names its commit and holds no digest of the tree it reviewed, so the tool
+  cannot check that two drafts' commits differ only in the config. The measurement's own setup
+  has to guarantee that.
+- **Dirty trees.** A report says that its tree was dirty (`meta.target_dirty`) and never what
+  was dirty. A dirty run is refused, with two exceptions, both counted in the output. One: the
+  report says its matrix is a working-tree file, so the uncommitted config is itself the dirt.
+  Two: the operator passes `--dirt-is-state-folder`, which says the only dirt in every tree was
+  panopticon's own state folder (a run writes it inside the tree it reviews). The tool cannot
+  check that; it takes the operator's word, and both outputs say that it did.
 - **Exit codes.** 0 scored, 2 refused, 3 an error of the tool's own.
 - **Same matrix.** Two drafts that realise one matrix are counted as between and named. A second
   headline leaves those pairs out.
