@@ -102,6 +102,22 @@ def test_a_finding_with_no_record_is_queued_as_before():
     assert evidence.queue_key(claims[0]) == fingerprint
 
 
+def test_a_finding_with_no_record_keeps_its_ordinal_beside_an_advisory():
+    """#3835 r1: an advisory no longer takes an ordinal, and its fingerprint is still
+    counted, so a finding with no record that shares it is filed where it was."""
+    advisory = _f("osv-scanner", ["CVE-1"], severity="CRITICAL", fid="A")
+    bare = dict(_f("osv-scanner", ["CVE-1"], severity="LOW", line=9, fid="B"))
+    bare["tool_evidence"] = {key: value for key, value in bare["tool_evidence"].items()
+                             if key != "advisory_record"}
+    fingerprint = evidence.finding_fingerprint(advisory)
+    assert evidence.finding_fingerprint(bare) == fingerprint
+    with contextlib.redirect_stderr(io.StringIO()):
+        entries, _ = _queue([advisory, bare])
+    ids = {e["finding"]["id"]: e["queue_id"] for e in entries}
+    assert ids["B"] == fingerprint + "-1"
+    assert QUEUE_ID.match(ids["A"]) and ids["A"] != fingerprint
+
+
 def test_a_marked_finding_is_never_queued_and_never_covered():
     """Two scanners, one release, one marked: the unmarked one is queued alone."""
     marked = _f("osv-scanner", ["CVE-1"], ecosystem="crates.io", marked=True, fid="M")
@@ -387,6 +403,105 @@ def test_a_rejection_holds_only_when_every_covered_hit_was_judged():
     single = [lead, other[0]]
     report = _report(single, {_queue_id(single): answer})
     assert _statuses(report) == {"A": "rejected", "B3": "rejected"}
+
+
+def test_lines_an_advisor_names_are_lines_of_the_file_it_was_handed():
+    """#3835 r1 F3: a covered finding in another file with hits at the SAME line
+    numbers is not named by them."""
+    lead = [_f("trivy", ["CVE-1"], file="a.lock", line=line, severity="CRITICAL", fid="A%d" % line)
+            for line in (3, 9)]
+    other = [_f("trivy", ["CVE-1"], file="svc/a.lock", line=line, fid="B%d" % line)
+             for line in (3, 9)]
+    findings = lead + other
+    prepared = findings_mod.aggregate_tool_findings([dict(f) for f in findings])
+    entries, _ = _queue(prepared)
+    assert [(e["finding"]["id"], e["asks"]) for e in entries] == [("A3", "A3"), ("B3", "A3")]
+    answer = _answer(finding_id="A3", covers=["A3", "B3"], judged_loci=[3, 9])
+    report = _report(findings, {entries[0]["queue_id"]: answer})
+    assert _statuses(report) == {"A3": "needs_more_info", "B3": "needs_more_info"}
+    held = {row["id"]: row["evidence"].get("unjudged_loci") for row in report["findings"]}
+    assert held["B3"] == [3, 9]
+    # The lead alone, with every one of its lines named, is rejected.
+    report = _report(lead, {_queue_id(findings_mod.aggregate_tool_findings(
+        [dict(f) for f in lead])): _answer(finding_id="A3", judged_loci=[3, 9])})
+    assert _statuses(report) == {"A3": "rejected"}
+
+
+# ---- the resume disclosure ----------------------------------------------------------------
+
+def test_an_answer_for_another_set_is_still_pending_on_resume():
+    """#3835 r1 F2: `group_runner.pending_verdicts` reads `covers` as synthesis does."""
+    import scripts.group_runner as group_runner
+    entries, cut = _queue(_pair() + [_claim()])
+    with tempfile.TemporaryDirectory() as root:
+        adopt_panopticon(root)
+        path = os.path.join(root, ".panopticon", "verify-queue.json")
+        evidence.write_verify_queue(entries, len(cut), path, run_id="r1")
+        with open(path, encoding="utf-8") as fh:
+            queue = json.load(fh)
+    group = only([e for e in queue["entries"] if "covers" in e])
+    claim = only([e for e in queue["entries"] if "covers" not in e])
+    base = {"run_id": "r1", "verdict": "CONFIRMED", "reasoning": "r"}
+
+    def pending(answer, entry=group):
+        verdicts = {entry["queue_id"]: dict(base, **answer)}
+        return [e["queue_id"] for e in group_runner.pending_verdicts(queue, None, _verdicts=verdicts)
+                if e["queue_id"] == entry["queue_id"]]
+
+    assert pending({"finding_id": "A", "covers": ["A", "B"]}) == []
+    assert pending({"finding_id": "A", "covers": ["B", "A"]}) == []
+    for wrong in ({"finding_id": "A"}, {"finding_id": "A", "covers": []},
+                  {"finding_id": "A", "covers": ["A"]}, {"finding_id": "A", "covers": ["A", "B", "C"]},
+                  {"finding_id": "B", "covers": ["A", "B"]}):
+        assert pending(wrong) == [group["queue_id"]], wrong
+    assert pending({"finding_id": "SEC-001"}, claim) == []
+    assert pending({"finding_id": "SEC-001", "covers": ["X"]}, claim) == []
+    stats = group_runner.resume_stats([], queue, None, _verdicts={
+        group["queue_id"]: dict(base, finding_id="A", covers=["A"])})
+    assert stats["verify"] == {"total": 2, "done": 0, "pending": 2}
+
+
+@pytest.mark.parametrize("covers", [[], "A", ["A", 7], {"A": 1}, 7, None])
+def test_a_queue_entry_whose_covers_is_not_a_list_of_ids_is_never_done(covers):
+    import scripts.group_runner as group_runner
+    queue = {"run_id": "r1", "entries": [{"queue_id": "0123456789abcdef", "covers": covers,
+                                          "finding": {"id": "A"}}]}
+    answer = {"run_id": "r1", "finding_id": "A", "verdict": "CONFIRMED", "covers": covers}
+    assert len(group_runner.pending_verdicts(queue, None,
+                                             _verdicts={"0123456789abcdef": answer})) == 1
+
+
+# ---- a member that comes back -------------------------------------------------------------
+
+def test_an_advisory_that_comes_back_is_asked_under_its_groups_entry():
+    """#3835 r1 F5. A merged member that returns as its own finding is queued again. An
+    advisory returns under its group's id, answered by that entry's answer: no
+    ordinal, and the echo its slot's advisor was given."""
+    import scripts.synth.verdicts as verdicts_mod
+    pair = _pair()
+    entries, _ = _queue(pair)
+    queue_id = entries[0]["queue_id"]
+    member = _f("cargo-audit", ["GHSA-1", "CVE-1"], file="svc/package-lock.json", fid="M")
+    groups.assign(pair + [member])
+    assert evidence.queue_key(member) == queue_id
+    taken = {e["queue_id"] for e in entries}
+    entry = verdicts_mod._returning_entry(member, queue_id, entries, taken)
+    assert entry == {"queue_id": queue_id, "priority": evidence.triage_priority(member),
+                     "finding": member, "asks": "A", "covers": ["A", "B"]}
+    assert not evidence.is_lead(entry)
+    answer = _answer(covers=["A", "B"])
+    assert evidence.match_verdict(entry, {queue_id: answer}) is answer
+    # With no entry for its group in the queue (the slot was cut), it leads its own.
+    alone = verdicts_mod._returning_entry(member, queue_id, [], set())
+    assert (alone["queue_id"], alone["asks"], alone["covers"]) == (queue_id, "M", ["M"])
+    # A finding with no record still takes its fingerprint and the first free ordinal.
+    claim = _claim()
+    fingerprint = evidence.finding_fingerprint(claim)
+    taken = {fingerprint, fingerprint + "-1"}
+    back = verdicts_mod._returning_entry(claim, fingerprint, entries, taken)
+    assert back == {"queue_id": fingerprint + "-2", "priority": evidence.triage_priority(claim),
+                    "finding": claim}
+    assert fingerprint + "-2" in taken
 
 
 # ---- no verdict directory -----------------------------------------------------------------

@@ -944,6 +944,13 @@ def _verify_owed(fs):
     return bool(fs.verdicts_supplied or fs.verdict_run_id is not None)
 
 
+def _file_of(finding):
+    """The file a finding is at, as compared between findings, or None."""
+    if not isinstance(finding, dict):
+        return None
+    return evidence_mod.norm_path(evidence_mod.location_of(finding).get("file"))
+
+
 def _judged_hits_only(fs, queue):
     """`fs` with each REJECTED of an aggregated scanner finding held to the lines it
     judged (#3756, `evidence.judged_only`).
@@ -956,11 +963,23 @@ def _judged_hits_only(fs, queue):
     finding that came from none (`claim_verdict`)."""
     verdicts = dict(fs.verdicts or {})
     changed = False
+    leads = {entry["queue_id"]: entry["finding"] for entry in evidence_mod.slots(queue)}
     for entry in queue:
         own = verdicts.get(entry["queue_id"])
         if isinstance(own, dict):       # one that echoes another id binds to nothing, later
-            held = evidence_mod.judged_only(entry["finding"], own)
-            changed = changed or held is not own
+            # #3773: one answer for a group. Every covered finding with several hits
+            # holds the rejection unless its hits were judged, lead first. The lines
+            # an advisor names are lines of the file it was handed (#3835 r1 F3), so
+            # for a covered finding in ANOTHER file they name nothing.
+            said = own
+            if (evidence_mod.JUDGED_FIELD in own
+                    and _file_of(entry["finding"]) != _file_of(leads.get(entry["queue_id"]))):
+                said = {key: value for key, value in own.items()
+                        if key != evidence_mod.JUDGED_FIELD}
+            held = evidence_mod.judged_only(entry["finding"], said)
+            if held is said:
+                continue
+            changed = True
             verdicts[entry["queue_id"]] = held
     return dataclasses.replace(fs, verdicts=verdicts) if changed else fs
 

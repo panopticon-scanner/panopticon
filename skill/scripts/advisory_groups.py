@@ -18,8 +18,10 @@ Three rules, all over the WHOLE run so that input order cannot matter:
   records is taken first (the lowest on a tie), its holders are one group, and the
   rest are asked again.
 * **Everything else stands alone**: a record with no release identity (no ecosystem,
-  no version, no package or no id), and one in a group over the bound. Two findings
-  with the same whole record from the same scanner are still one.
+  no version, no package or no id), and one in a group over the bound. Such a record
+  is told apart as it was before it existed, by its rule id and its artifact too, so
+  two hits of one rule on one artifact with the same whole record are still one, and
+  nothing else is.
 
 The first-party mark is not part of what a record is, and it is not compared here.
 It decides only which pool a finding is grouped in: a marked finding is never
@@ -67,15 +69,27 @@ def release_key(record):
     return ecosystem, package, version
 
 
-def _whole(finding, record):
-    """The digest of one scanner's whole record."""
-    return _digest(RECORD_PREFIX, str(evidence.tool_name(finding) or ""),
+def _whole(finding, record, own=""):
+    """The digest of one scanner's whole record, WITH the rule id and the artifact the
+    finding was keyed by before it carried a record (#3835 r1 F1).
+
+    A record that is not one release has lost what tells two findings apart:
+    dependency-check with no purl says `{ids: [CVE-1]}` of `a-1.0.jar` and of
+    `b-2.0.jar` alike, and two advisories with 40 aliases each are both "more than
+    32 ids". Grouped by the record alone, those were one row and one advisor
+    answer. The rule id and `evidence.artifact_term` kept them apart before
+    (#2225, #2352), and they still do."""
+    return _digest(own + RECORD_PREFIX, str(evidence.tool_name(finding) or ""),
+                   str(evidence.tool_rule_id(finding) or ""),
+                   json.dumps(evidence.artifact_term(finding)),
                    json.dumps(record, sort_keys=True, ensure_ascii=True))
 
 
-def release_digest(ecosystem, package, version, common):
-    """The digest of one release (as compared) and the lowest id common to a group."""
-    return _digest(RELEASE_PREFIX, ecosystem, package, version, common)
+def release_digest(ecosystem, package, version, common, own=""):
+    """The digest of one release (as compared) and the lowest id common to a group.
+    `own` is the first-party pool's prefix: a marked group and an unmarked one of the
+    same release are two groups, so they are two digests (#3835 r1 F4)."""
+    return _digest(own + RELEASE_PREFIX, ecosystem, package, version, common)
 
 
 def connected(records):
@@ -131,7 +145,7 @@ def _plan(findings):
             plan.counted_records += 1
         release = None if index in alone else release_key(record)
         if release is None:
-            plan.groups[id(finding)] = own + RECORD_PREFIX + _whole(finding, record)
+            plan.groups[id(finding)] = own + RECORD_PREFIX + _whole(finding, record, own)
         else:
             pools.setdefault((own,) + release, []).append(index)
     for (own, ecosystem, package, version), members in pools.items():
@@ -145,7 +159,8 @@ def _plan(findings):
             # record taken with it, and no lower id is.
             common = min(held, key=lambda one: (-held[one], one))
             taken = {index for index in left if common in carrying[index][1]["ids"]}
-            group = own + RELEASE_PREFIX + release_digest(ecosystem, package, version, common)
+            group = own + RELEASE_PREFIX + release_digest(ecosystem, package, version, common,
+                                                          own)
             for index in taken:
                 plan.groups[id(carrying[index][0])] = group
             left -= taken
@@ -190,8 +205,3 @@ def queue_id(group):
     agree, and neither is a fingerprint: an answer saved under a fingerprint binds to
     no advisory."""
     return group.rsplit("-", 1)[-1]
-
-
-def is_queued_group(group):
-    """Whether a group is one an advisor is asked about: any but a first-party one."""
-    return isinstance(group, str) and bool(group) and not group.startswith(OWN_PREFIX)

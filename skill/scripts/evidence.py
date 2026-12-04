@@ -719,6 +719,10 @@ def verify_queue_and_cut(findings, max_verify=None):
                 slots.append(slot)
             slot["members"].append(f)
             slot["covers"].append(str(f.get("id")))
+            # Its fingerprint is still counted (#3835 r1): a finding with no record
+            # that shares it keeps the ordinal it had before advisories left them.
+            fp = finding_fingerprint(f)
+            seen[fp] = seen.get(fp, 0) + 1
             continue
         fp = finding_fingerprint(f)
         n = seen.get(fp, 0)

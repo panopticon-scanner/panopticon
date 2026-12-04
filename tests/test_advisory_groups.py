@@ -183,6 +183,51 @@ def test_two_findings_with_one_whole_record_from_one_scanner_are_one_group():
     assert _partition([a, b, c, d]) == [["A", "B"], ["C"], ["D"]]
 
 
+# #3835 r1 F1: a record that is not one release has lost what told two findings apart.
+# The rule id and the artifact still do, as they did before the record (#2225, #2352).
+
+def _jar(name, cve="CVE-2020-1", fid=None):
+    """dependency-check with no purl: the record is the id and nothing else."""
+    finding = _f("dependency-check", [cve], ecosystem=None, package=None, version=None,
+                 file="pom.xml", fid=fid or name)
+    finding["tool_evidence"]["package_name"] = name
+    return finding
+
+
+def test_two_jars_with_no_purl_under_one_cve_are_two_groups_two_rows_and_two_slots():
+    a, b = _jar("a-1.0.jar"), _jar("b-2.0.jar")
+    assert a["tool_evidence"]["advisory_record"] == b["tool_evidence"]["advisory_record"] \
+        == {"kind": "vulnerability", "ids": ["CVE-2020-1"]}
+    assert _partition([a, b]) == [["a-1.0.jar"], ["b-2.0.jar"]]
+    rows, _ = corroborate.prepare_for_queue([a, b], None)
+    assert sorted(row["id"] for row in rows) == ["a-1.0.jar", "b-2.0.jar"]
+    entries, cut = evidence.build_verify_queue(rows)
+    assert cut == 0 and len({e["queue_id"] for e in entries}) == 2
+    assert sorted(e["covers"] for e in entries) == [["a-1.0.jar"], ["b-2.0.jar"]]
+
+
+def test_two_advisories_whose_ids_were_counted_are_two_groups_two_rows_and_two_slots():
+    """osv-scanner, GHSA-A and GHSA-B on one package, each with 40 aliases: both
+    records read `ids_over_bound: 41` and nothing else that differs."""
+    pair = []
+    for rule in ("GHSA-A", "GHSA-B"):
+        finding = _f("osv-scanner", [], rule=rule, fid=rule)
+        finding["tool_evidence"]["advisory_record"]["ids_over_bound"] = 41
+        pair.append(finding)
+    assert pair[0]["tool_evidence"]["advisory_record"] == pair[1]["tool_evidence"]["advisory_record"]
+    assert _partition(pair) == [["GHSA-A"], ["GHSA-B"]]
+    rows, _ = corroborate.prepare_for_queue(pair, None)
+    assert sorted(row["id"] for row in rows) == ["GHSA-A", "GHSA-B"]
+    entries, _cut = evidence.build_verify_queue(rows)
+    assert len({e["queue_id"] for e in entries}) == 2
+
+
+def test_one_rule_on_one_artifact_with_one_whole_record_is_still_one_group():
+    assert len(set(_groups([_jar("a-1.0.jar", fid="A"), _jar("a-1.0.jar", fid="B")]))) == 1
+    assert _partition([_jar("a-1.0.jar", fid="A"), _jar("a-1.0.jar", "CVE-2020-2", fid="B")]) \
+        == [["A"], ["B"]]
+
+
 def test_a_record_whose_adapter_counted_its_ids_stands_alone_and_is_counted():
     a = _f("osv-scanner", [], fid="A")
     a["tool_evidence"]["advisory_record"]["ids_over_bound"] = 40
@@ -245,9 +290,10 @@ def test_a_marked_finding_is_never_grouped_with_an_unmarked_one():
     plain = _f("cargo-audit", ["CVE-1"], ecosystem="crates.io", fid="P")
     first, second = _groups([marked, plain])
     assert first != second
-    assert first.startswith("own-") and not groups.is_queued_group(first)
-    assert second.startswith("adv-") and groups.is_queued_group(second)
+    assert first.startswith("own-adv-") and second.startswith("adv-")
     assert second == only(_groups([_f("cargo-audit", ["CVE-1"], ecosystem="crates.io")]))
+    # #3835 r1 F4: and they are two digests, so two queue ids, not one id in two pools.
+    assert groups.queue_id(first) != groups.queue_id(second)
 
 
 def test_two_marked_findings_of_one_release_are_one_group():
@@ -260,12 +306,8 @@ def test_a_marked_record_with_no_release_keeps_its_mark_in_its_group():
     marked = _f("trivy", ["CVE-1"], ecosystem=None, marked=True, fid="M")
     plain = _f("trivy", ["CVE-1"], ecosystem=None, fid="P")
     first, second = _groups([marked, plain])
-    assert first == "own-" + second and not groups.is_queued_group(first)
-
-
-@pytest.mark.parametrize("group", [None, "", 7, ["adv-1"]])
-def test_what_is_not_a_group_is_not_a_queued_one(group):
-    assert groups.is_queued_group(group) is False
+    assert first.startswith("own-rec-") and second.startswith("rec-")
+    assert groups.queue_id(first) != groups.queue_id(second)
 
 
 # ---- versions and names -----------------------------------------------------------------
