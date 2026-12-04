@@ -1,11 +1,16 @@
 """cargo-audit adapter for Rust dependency CVEs."""
 from __future__ import annotations
 import os
-from .base import (as_list, cve_ids, cvss_bucket, make_finding, normalize_severity,
+from .base import (ADVISORY_RECORD, advisory_record, as_list, cve_ids, cvss_bucket, make_finding, normalize_severity,
                    omit_none, parse_json_bytes, scratch_cwd,
                    _cvss_v3_score)
 from .exec import run_tool
 
+
+#: #3773: the one source cargo writes for a crate from the crates.io registry. The
+#: sparse protocol does not change it: the lock keeps the git index's id.
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+CRATES_IO = "crates.io"
 
 class CargoAuditAdapter:
     name = "cargo-audit"
@@ -92,6 +97,7 @@ class CargoAuditAdapter:
                     severity = cvss_bucket(score)
             severity = normalize_severity(severity)
             advisory_id = advisory.get("id", "")
+            aliases = advisory.get("aliases")
             out.append(make_finding(
                 self, n, group,
                 title=f"{package.get('name', 'crate')} {package.get('version', '')}: {advisory_id}",
@@ -111,6 +117,14 @@ class CargoAuditAdapter:
                     "package_name": package.get("name"),
                     "vulnerable_versions": package.get("version"),
                     "advisory_url": advisory.get("url"),
+                    # #3773: crates.io only when the lock says so; a git or path
+                    # source is not the registry. No location: `Cargo.lock` above
+                    # is ours, the report names no lockfile.
+                    ADVISORY_RECORD: advisory_record(
+                        ids=[advisory_id, *(aliases if isinstance(aliases, list) else [])],
+                        ecosystem=(CRATES_IO if package.get("source") == CRATES_IO_SOURCE
+                                   else None),
+                        package=package.get("name"), version=package.get("version")),
                 }),
             ))
             n += 1

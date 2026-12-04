@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from .base import (cve_ids, make_finding, normalize_severity, omit_none,
+from .base import (ADVISORY_RECORD, advisory_record, cve_ids, make_finding, normalize_severity, omit_none,
                    parse_json_bytes, scratch_cwd)
 from .exec import run_tool
 
@@ -19,6 +19,26 @@ _BLOCK_RE = re.compile(
     re.VERBOSE,
 )
 
+
+#: #3773: the OSV name of the one ecosystem bundler-audit audits (an assumption its
+#: output cannot check: nothing in it tells a private gem server from RubyGems), and
+#: the one result type that is an advisory against an installed gem.
+RUBYGEMS = "RubyGems"
+UNPATCHED_GEM = "unpatched_gem"
+
+
+_UNPREFIXED = {"CVE-": re.compile(r"\d{4}-\d+"),
+               "GHSA-": re.compile(r"[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")}
+
+
+def _prefixed(prefix, value):
+    """bundler-audit writes `cve` and `ghsa` without their prefixes (`2026-33168`,
+    `v55j-83pf-r9cq`). The prefix is put back on a value of exactly that shape;
+    anything else is dropped, so no id is written that the scanner did not write
+    (#3825 r1 F4)."""
+    if not isinstance(value, str) or not _UNPREFIXED[prefix].fullmatch(value):
+        return None
+    return prefix + value
 
 class BundlerAuditAdapter:
     name = "bundler-audit"
@@ -116,6 +136,15 @@ class BundlerAuditAdapter:
                     "package_name": package_name,
                     "vulnerable_versions": package_version or None,
                     "advisory_url": url,
+                    # #3773: only an advisory against an installed gem is a record.
+                    # `insecure_source` names a source, not a gem (and has no
+                    # capture); the text fallback has the CVE line alone.
+                    ADVISORY_RECORD: (advisory_record(
+                        ids=[advisory_id, _prefixed("CVE-", advisory.get("cve")),
+                             _prefixed("GHSA-", advisory.get("ghsa"))],
+                        ecosystem=RUBYGEMS, package=gem.get("name"),
+                        version=gem.get("version"))
+                        if vuln.get("type") == UNPATCHED_GEM else None),
                 }),
             ))
             n += 1
