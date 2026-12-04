@@ -12,6 +12,7 @@ import scripts.redact as redact
 import scripts.safe_write as safe_write
 import scripts.build_disclosure as build_disclosure
 import scripts.config_schema as config_schema
+import scripts.evidence as evidence_mod
 import scripts.tolerant_json as tolerant_json
 import scripts.tool_cleanup as tool_cleanup
 import scripts.tools.base as tool_base
@@ -798,6 +799,12 @@ def redact_report_secrets(report):
     redacted = redact.redact_tree(report)
     report.clear()
     report.update(redacted)
+    # #3825 gates 1: the schema pins an advisory record's shape, and a mask can make
+    # two distinct ids one, as a reviewer's finding can carry a record with none.
+    # Such a record is dropped here, the last step before any artifact and after
+    # the last thing that changes one, and the finding is kept.
+    for key in ("findings", "discarded_claims"):
+        evidence_mod.drop_unreadable_advisory_records(report.get(key))
     return report
 
 PARTS_FINDINGS = "parts_findings"

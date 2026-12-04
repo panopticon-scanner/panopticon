@@ -19,8 +19,14 @@
     does, and a purl with `%`, `?`, `#`, no version or no Maven namespace is refused, not decoded.
     Its ecosystem, package and version come together or not at all. Trivy's SARIF names none.
   - Trivy's package and installed version are read from its raw message before the display
-    limit, each from one whole line; a line the message holds twice is left out. Only rules
-    tagged `vulnerability` (and not `secret`) get a record.
+    limit, each from one whole line; a line the message holds twice is left out, an empty second line
+    included. Only rules tagged `vulnerability` (and not `secret`) get a record.
+  - Trivy's `scanner_location` is its base joined to the artifact URI as a URI. An artifact URI
+    that is already absolute, or a base that does not end in `/`, gives no location.
+  - A record the reader would refuse never fails the report. Just before the report is written,
+    such a record is dropped and its finding kept: redaction can mask two distinct ids alike,
+    and a reviewer's finding can carry a malformed record. Before, either ended the run on a
+    schema error (exit 4).
   - bundler-audit's `cve` and `ghsa` get their prefixes back only in their exact shape
     (`2026-33168`, `v55j-83pf-r9cq`); any other value is dropped.
   - No record: npm-audit v1 and bundler-audit's text fallback and `insecure_source` (none has a

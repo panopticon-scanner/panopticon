@@ -382,16 +382,27 @@ def is_suppressed_in_source(res):
 
 
 #: #3773: Trivy's tag on a vulnerability rule, and the two lines of its RAW result
-#: message that name the package and the installed version.
+#: message that name the package and the installed version. Each pattern takes
+#: EVERY line that starts with the label, an empty one included, so that a second
+#: line is seen as a second line whatever it holds (#3825 gates 1).
 TRIVY_VULNERABILITY_TAG = "vulnerability"
-_TRIVY_PACKAGE_LINE = re.compile(r"^Package: (.+)$", re.M)
-_TRIVY_VERSION_LINE = re.compile(r"^Installed Version: (.+)$", re.M)
+_TRIVY_PACKAGE_LINE = re.compile(r"^Package:(.*)$", re.M)
+_TRIVY_VERSION_LINE = re.compile(r"^Installed Version:(.*)$", re.M)
+#: A URI that says where it is by itself: a scheme, an authority, or a rooted path.
+_URI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def _trivy_location(run, res):
-    """Where Trivy said a result is, WITH its base: `originalUriBaseIds[base].uri`
-    followed by the artifact URI. None when it named a base this run does not
-    resolve, or no URI."""
+    """Where Trivy said a result is, WITH its base, or None.
+
+    No `uriBaseId`: the artifact URI as written. With one: the base this run
+    resolves it to, joined to the artifact URI as a URI (#3825 gates 1), which is
+    one text after the other only when the base ends in `/` (SARIF 2.1.0 §3.14.14
+    requires that of a base) and the artifact URI is relative to it. An artifact
+    URI that is already absolute (a scheme, `//host` or a rooted `/path`) does
+    not sit under the base, and a base without the `/` does not say where its
+    last segment ends: each gives None, as does a base the run does not resolve.
+    Never raises: the result this is read from is still a finding."""
     locs = res.get("locations")
     first = locs[0] if isinstance(locs, list) and locs and isinstance(locs[0], dict) else {}
     phys = first.get("physicalLocation")
@@ -407,7 +418,21 @@ def _trivy_location(run, res):
     bases = run.get("originalUriBaseIds")
     resolved = bases.get(base) if isinstance(bases, dict) and isinstance(base, str) else None
     prefix = resolved.get("uri") if isinstance(resolved, dict) else None
-    return prefix + uri if isinstance(prefix, str) and prefix else None
+    if not isinstance(prefix, str) or not prefix.endswith("/"):
+        return None
+    if uri.startswith("/") or _URI_SCHEME.match(uri):
+        return None
+    return prefix + uri
+
+
+def _trivy_line(pattern, text):
+    """The value of the ONE line of `text` that `pattern` labels, else None: no such
+    line, more than one (an empty one counts, #3825 gates 1), or one that is not
+    the label, a single space and a value."""
+    lines = pattern.findall(text)
+    if len(lines) != 1 or not lines[0].startswith(" "):
+        return None
+    return lines[0][1:] or None
 
 
 def _trivy_record(run, res, rule_id, rule_tags):
@@ -424,13 +449,12 @@ def _trivy_record(run, res, rule_id, rule_tags):
     message = res.get("message")
     text = message.get("text") if isinstance(message, dict) else None
     text = text if isinstance(text, str) else ""
-    packages = _TRIVY_PACKAGE_LINE.findall(text)
-    versions = _TRIVY_VERSION_LINE.findall(text)
     # A line that occurs twice is dropped, not guessed between (#3825 r1 F1).
     return advisory_record(ids=[rule_id],
-                           package=packages[0] if len(packages) == 1 else None,
-                           version=versions[0] if len(versions) == 1 else None,
+                           package=_trivy_line(_TRIVY_PACKAGE_LINE, text),
+                           version=_trivy_line(_TRIVY_VERSION_LINE, text),
                            scanner_location=_trivy_location(run, res))
+
 
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):

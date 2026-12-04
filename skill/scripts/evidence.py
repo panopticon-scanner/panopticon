@@ -401,27 +401,56 @@ def advisory_record(finding):
     if not is_tool_sourced(finding):
         return None
     record = _tool_evidence(finding).get(ADVISORY_RECORD)
-    if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS
-            or record.get("kind") != ADVISORY_RECORD_KIND):
-        return None
-    if "ids" in record:
-        ids = record["ids"]
-        if not (isinstance(ids, list) and 1 <= len(ids) <= ADVISORY_IDS_MAX
-                and all(isinstance(one, str) and one for one in ids)
-                and ids == sorted(set(ids))):
-            return None
-    if "ids_over_bound" in record:
-        over = record["ids_over_bound"]
-        if ("ids" in record or isinstance(over, bool) or not isinstance(over, int)
-                or over <= ADVISORY_IDS_MAX):
-            return None
-    if any(key in record and not (isinstance(record[key], str) and record[key])
-           for key in _ADVISORY_RECORD_TEXT):
+    if not _is_advisory_record(record):
         return None
     copy = dict(record)
     if "ids" in copy:
         copy["ids"] = list(copy["ids"])
     return copy
+
+
+def _is_advisory_record(record):
+    """Whether `record` has the one shape `advisory_record` reads."""
+    if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS
+            or record.get("kind") != ADVISORY_RECORD_KIND):
+        return False
+    if "ids" in record:
+        ids = record["ids"]
+        if not (isinstance(ids, list) and 1 <= len(ids) <= ADVISORY_IDS_MAX
+                and all(isinstance(one, str) and one for one in ids)
+                and ids == sorted(set(ids))):
+            return False
+    if "ids_over_bound" in record:
+        over = record["ids_over_bound"]
+        if ("ids" in record or isinstance(over, bool) or not isinstance(over, int)
+                or over <= ADVISORY_IDS_MAX):
+            return False
+    if any(key in record and not (isinstance(record[key], str) and record[key])
+           for key in _ADVISORY_RECORD_TEXT):
+        return False
+    return True
+
+
+def drop_unreadable_advisory_records(findings):
+    """Take off each finding the advisory record that `advisory_record` would not
+    read, and keep the finding (#3825 gates 1). Returns how many were taken off.
+
+    The report schema pins the record's shape, and a schema error ends the run. So
+    the record must have that shape at the point the report is written, whoever
+    set it and whatever changed it since: a reviewer's finding can carry one with
+    no ids, and redaction can turn two distinct ids into the same mask. Neither is
+    the scanner's record any more, and neither may cost the run its report. A
+    record on a finding that is not tool-sourced is one nothing reads, and goes
+    too. Never raises."""
+    dropped = 0
+    for finding in findings if isinstance(findings, list) else ():
+        if not isinstance(finding, dict):
+            continue
+        carried = _tool_evidence(finding)
+        if ADVISORY_RECORD in carried and advisory_record(finding) is None:
+            del carried[ADVISORY_RECORD]
+            dropped += 1
+    return dropped
 
 
 def has_release_identity(record):

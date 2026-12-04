@@ -496,3 +496,318 @@ def test_the_writer_and_the_reader_agree_on_the_names():
     assert base.ADVISORY_RECORD == evidence_mod.ADVISORY_RECORD
     assert base.ADVISORY_RECORD_KIND == evidence_mod.ADVISORY_RECORD_KIND
     assert base.ADVISORY_IDS_MAX == evidence_mod.ADVISORY_IDS_MAX
+
+
+# -- #3825 gates 1 ----------------------------------------------------------
+# Each guard below was right and unpinned: taking it out changed no test. For the
+# Trivy ones that was worse than a wrong record, because the converter drops a
+# result whose conversion raises -- a CRITICAL advisory would leave the run.
+
+BASES = {"ROOTPATH": {"uri": "file:///src/"}}
+WHOLE = {"kind": "vulnerability", "ids": ["CVE-2099-6"], "package": "left-pad",
+         "version": "1.0.0"}
+
+
+def _trivy_at(artifact, base_ids=BASES, locations=None):
+    """A Trivy vulnerability result whose `artifactLocation` is `artifact`, or whose
+    whole `locations` is `locations`."""
+    sarif = _trivy(["vulnerability"], TRIVY_TEXT, base_ids)
+    result = only(only(sarif["runs"])["results"])
+    if locations is not None:
+        result["locations"] = locations
+    else:
+        only(result["locations"])["physicalLocation"]["artifactLocation"] = artifact
+    return sarif
+
+
+def _kept(sarif):
+    """The ONE finding the result still is, and its record."""
+    finding = only(_parse("trivy", sarif))
+    assert finding["severity"] == "HIGH" and finding["tool_evidence"]["rule_id"] == "CVE-2099-6"
+    return _record(finding)
+
+
+def test_a_trivy_result_with_no_locations_is_kept_with_no_location():
+    assert _kept(_trivy_at(None, locations=[])) == WHOLE
+
+
+@pytest.mark.parametrize("base_id", [7, 7.5, True, [], ["ROOTPATH"], {}, {"a": 1}, ""])
+def test_a_trivy_base_id_that_is_not_a_name_is_kept_with_no_location(base_id):
+    assert _kept(_trivy_at({"uri": "app/a.lock", "uriBaseId": base_id})) == WHOLE
+
+
+@pytest.mark.parametrize("bases", [
+    {"ROOTPATH": {"uri": ["file:///src/"]}},          # a list-valued base URI
+    {"ROOTPATH": {"uri": {"a": "file:///src/"}}},
+    {"ROOTPATH": {"uri": 7}},
+    {"ROOTPATH": {"uri": None}},
+    {"ROOTPATH": {"uri": ""}},                        # an empty one
+    {"ROOTPATH": {}},
+    {"ROOTPATH": "file:///src/"},                     # the base is not an object
+    {"ROOTPATH": ["file:///src/"]},
+    {"OTHER": {"uri": "file:///src/"}},
+    ["ROOTPATH"], "ROOTPATH", 7, None,
+])
+def test_a_trivy_base_that_does_not_resolve_to_text_is_kept_with_no_location(bases):
+    assert _kept(_trivy_at({"uri": "app/a.lock", "uriBaseId": "ROOTPATH"}, bases)) == WHOLE
+
+
+@pytest.mark.parametrize("uri", ["", None])
+@pytest.mark.parametrize("base_id", ["ROOTPATH", None])
+def test_a_trivy_artifact_uri_that_is_empty_is_kept_with_no_location(uri, base_id):
+    assert _kept(_trivy_at({"uri": uri, "uriBaseId": base_id})) == WHOLE
+
+
+@pytest.mark.parametrize("uri", [7, ["app/a.lock"], {"a": 1}, True])
+@pytest.mark.parametrize("base_id", ["ROOTPATH", None])
+def test_a_trivy_artifact_uri_that_is_not_text_is_kept_with_no_location(uri, base_id):
+    assert _kept(_trivy_at({"uri": uri, "uriBaseId": base_id})) == WHOLE
+
+
+@pytest.mark.parametrize("res", [
+    {}, {"locations": None}, {"locations": []}, {"locations": "x"}, {"locations": [7]},
+    {"locations": [{}]}, {"locations": [{"physicalLocation": 7}]},
+    {"locations": [{"physicalLocation": {}}]},
+    {"locations": [{"physicalLocation": {"artifactLocation": "app/a.lock"}}]},
+    {"locations": [{"physicalLocation": {"artifactLocation": {}}}]},
+])
+def test_the_trivy_location_reader_never_raises(res):
+    assert sarif_utils._trivy_location({"originalUriBaseIds": BASES}, res) is None
+
+
+# The join (gates 1, fix 4): a URI join, never one text after the other.
+
+@pytest.mark.parametrize("base, uri, expected", [
+    ("file:///src/", "app/a.lock", "file:///src/app/a.lock"),
+    ("file:///src/", "a.lock", "file:///src/a.lock"),
+    ("file:///src/", "file:///outside/app.lock", None),   # already absolute
+    ("file:///src/", "FILE:///outside/app.lock", None),
+    ("file:///src/", "https://example.invalid/app.lock", None),
+    ("file:///src/", "x-a+b.c:app.lock", None),
+    ("file:///src/", "/outside/app.lock", None),          # a rooted path
+    ("file:///src/", "//host/app.lock", None),            # an authority
+    ("file:///src", "app.lock", None),                    # the base has no `/`
+    ("file:///src", "/app.lock", None),
+    ("file:///", "app.lock", "file:///app.lock"),
+    ("/src/", "app.lock", "/src/app.lock"),
+    ("file:///src/", "1:a/app.lock", "file:///src/1:a/app.lock"),   # no scheme starts with a digit
+    ("file:///src/", "a/b:c.lock", "file:///src/a/b:c.lock"),       # a colon after the first segment
+])
+def test_trivy_joins_the_base_and_the_artifact_uri_as_uris(base, uri, expected):
+    record = _kept(_trivy_at({"uri": uri, "uriBaseId": "ROOTPATH"}, {"ROOTPATH": {"uri": base}}))
+    assert record == (WHOLE if expected is None else dict(WHOLE, scanner_location=expected))
+
+
+def test_a_trivy_uri_with_no_base_is_as_written_even_when_absolute():
+    record = _kept(_trivy_at({"uri": "file:///outside/app.lock"}))
+    assert record == dict(WHOLE, scanner_location="file:///outside/app.lock")
+
+
+# An empty second line is a second line (gates 1, fix 5).
+
+@pytest.mark.parametrize("label, other", [("Package", "version"), ("Installed Version", "package")])
+@pytest.mark.parametrize("lines", [
+    "{0}: \n{0}: x", "{0}: x\n{0}: ", "{0}:\n{0}: x", "{0}: x\n{0}:", "{0}: \n{0}: ",
+    "{0}:x\n{0}: x", "{0}: x\n{0}:\t", "{0}:", "{0}: ", "{0}:x", "{0}:\tx",
+])
+def test_trivy_refuses_a_label_it_holds_twice_even_when_one_is_empty(label, other, lines):
+    rest = {"Package": "Installed Version: 1.0.0", "Installed Version": "Package: left-pad"}[label]
+    record = _kept(_trivy(["vulnerability"], lines.format(label) + "\n" + rest, BASES))
+    assert record == {"kind": "vulnerability", "ids": ["CVE-2099-6"], other: WHOLE[other],
+                      "scanner_location": "file:///src/app/package-lock.json"}
+
+
+@pytest.mark.parametrize("line", ["Package:  left-pad", "Package: left-pad ",
+                                  "Package: left-pad\t", "Package: \tleft-pad"])
+def test_trivy_does_not_trim_a_package_line(line):
+    """A value with space around it is not the value the scanner wrote without it."""
+    record = _kept(_trivy(["vulnerability"], line + "\nInstalled Version: 1.0.0", BASES))
+    assert "package" not in record and record["version"] == "1.0.0"
+
+
+def test_trivy_reads_a_value_with_spaces_and_colons_whole():
+    text = "Package: @scope/left pad: x\nInstalled Version: 1.0.0: beta 2"
+    record = _kept(_trivy(["vulnerability"], text, BASES))
+    assert (record["package"], record["version"]) == ("@scope/left pad: x", "1.0.0: beta 2")
+
+
+# dependency-check (gates 1, fix 2).
+
+@pytest.mark.parametrize("purl, ecosystem, package", [
+    ("pkg:maven/org.example/a@1.0", "Maven", "org.example:a"),
+    ("pkg:npm/a@1.0", "npm", "a"),
+    ("pkg:pypi/a@1.0", "PyPI", "a"),
+    ("pkg:gem/a@1.0", "RubyGems", "a"),
+    ("pkg:cargo/a@1.0", "crates.io", "a"),
+    ("pkg:golang/github.com/o/a@1.0", "Go", "github.com/o/a"),
+    ("pkg:nuget/a@1.0", "NuGet", "a"),
+])
+def test_dependency_check_names_each_ecosystem_as_osv_does(purl, ecosystem, package):
+    record = _record(only(_parse("dependency-check", _dc([{"id": purl, "confidence": "HIGH"}]))))
+    assert record == {"kind": "vulnerability", "ids": ["CVE-2099-5"], "ecosystem": ecosystem,
+                      "package": package, "version": "1.0"}
+
+
+def test_the_purl_table_is_the_seven_ruled():
+    import scripts.tools.dependency_check as dependency_check
+    assert dependency_check.PURL_ECOSYSTEMS == {
+        "maven": "Maven", "npm": "npm", "pypi": "PyPI", "gem": "RubyGems",
+        "cargo": "crates.io", "golang": "Go", "nuget": "NuGet"}
+    assert dependency_check.PURL_CONFIDENCE == ("LOW", "MEDIUM", "HIGH", "HIGHEST")
+
+
+@pytest.mark.parametrize("packages", [
+    7, True, "pkg:maven/o/a@1.0", {"id": "pkg:maven/o/a@1.0", "confidence": "HIGH"},   # not a list
+    [7], [None], ["pkg:maven/o/a@1.0"], [["pkg:maven/o/a@1.0", "HIGH"]],               # not objects
+    [{"id": "pkg:maven/o/a@1.0", "confidence": "HIGH"}, 7],
+    [{"id": 7, "confidence": "HIGH"}],                                                 # not text
+    [{"id": None, "confidence": "HIGH"}],
+    [{"id": ["pkg:maven/o/a@1.0"], "confidence": "HIGH"}],
+    [{"confidence": "HIGH"}],
+    [{"id": "pkg:maven/o/a@1.0"}],
+    [{"id": "pkg:maven/o/a@1.0", "confidence": ["HIGH"]}],
+    [{"id": "abc:maven/o/a@1.0", "confidence": "HIGH"}],                               # not `pkg:`
+    [{"id": "xpkg:maven/o/a@1.0", "confidence": "HIGH"}],
+    [{"id": "PKG:maven/o/a@1.0", "confidence": "HIGH"}],
+    [{"id": " pkg:maven/o/a@1.0", "confidence": "HIGH"}],
+    [{"id": "pkg:maven/o/a@1.0@2.0", "confidence": "HIGH"}],                           # a second `@`
+    [{"id": "pkg:maven/o/a@@1.0", "confidence": "HIGH"}],
+    [{"id": "pkg:maven/o/a@1.0@", "confidence": "HIGH"}],
+    [{"id": "pkg:maven/o/a@", "confidence": "HIGH"}],
+    [{"id": "pkg:maven/o/a/@1.0", "confidence": "HIGH"}],
+    [{"id": "pkg:npm/@1.0", "confidence": "HIGH"}],
+    [{"id": "pkg:npm@1.0", "confidence": "HIGH"}],
+    [{"id": "pkg:/a@1.0", "confidence": "HIGH"}],
+])
+def test_dependency_check_refuses_a_purl_entry_of_any_other_shape(packages):
+    """The finding is kept; it has no release."""
+    finding = only(_parse("dependency-check", _dc(packages)))
+    assert finding["severity"] == "HIGH"
+    assert _record(finding) == {"kind": "vulnerability", "ids": ["CVE-2099-5"]}
+
+
+@pytest.mark.parametrize("purl", ["pkg:maven/o/a@", "pkg:maven/o/a", "pkg:maven/o/a@1@2",
+                                  "pkg:maven/o/a@@", "@", "pkg:@1", "", None, 7])
+def test_the_purl_reader_itself_refuses_a_purl_with_no_one_version(purl):
+    import scripts.tools.dependency_check as dependency_check
+    assert dependency_check._purl_release(purl) is None
+    assert dependency_check._purl_release("pkg:maven/o/a@1") == ("Maven", "o:a", "1")
+
+
+@pytest.mark.parametrize("lower, higher", [("LOW", "MEDIUM"), ("MEDIUM", "HIGH"),
+                                           ("HIGH", "HIGHEST"), ("LOW", "HIGHEST")])
+@pytest.mark.parametrize("higher_first", [True, False])
+def test_dependency_check_ranks_confidence_low_to_highest(lower, higher, higher_first):
+    entries = [{"id": "pkg:npm/higher@2.0", "confidence": higher},
+               {"id": "pkg:npm/lower@1.0", "confidence": lower}]
+    record = _record(only(_parse("dependency-check",
+                                 _dc(entries if higher_first else entries[::-1]))))
+    assert (record["package"], record["version"]) == ("higher", "2.0")
+
+
+# bundler-audit's GHSA alphabet (gates 1, fix 2).
+
+GHSA_ALPHABET = "23456789cfghjmpqrvwx"
+
+
+@pytest.mark.parametrize("position", range(12))
+def test_bundler_audit_takes_exactly_the_ghsa_alphabet_at_every_position(position):
+    import string
+    for ch in string.digits + string.ascii_letters + "-_.":
+        body = list("cccccccccccc")
+        body[position] = ch
+        ghsa = "%s-%s-%s" % ("".join(body[:4]), "".join(body[4:8]), "".join(body[8:]))
+        raw = {"results": [{"type": "unpatched_gem", "gem": {"name": "a", "version": "1"},
+                            "advisory": {"id": "ADV-1", "ghsa": ghsa, "title": "t",
+                                         "criticality": "high"}}]}
+        ids = _record(only(_parse("bundler-audit", raw)))["ids"]
+        assert ids == (sorted(["ADV-1", "GHSA-" + ghsa]) if ch in GHSA_ALPHABET else ["ADV-1"]), ghsa
+
+
+# The reader's text fields and the release test (gates 1, fix 2).
+
+@pytest.mark.parametrize("field", ["ecosystem", "package", "version", "scanner_location"])
+@pytest.mark.parametrize("value", ["", None, 7, ["x"], {"a": 1}, True])
+def test_the_reader_refuses_a_text_field_that_is_empty_or_not_text(field, value):
+    record = dict(FORGED, scanner_location="/src/go.mod")
+    finding = {"source": "tool:osv-scanner", "tool_evidence": {base.ADVISORY_RECORD: record}}
+    assert evidence_mod.advisory_record(finding) == record
+    record[field] = value
+    assert evidence_mod.advisory_record(finding) is None
+
+
+@pytest.mark.parametrize("record", [
+    None, "x", 7, [], ["kind", "ids", "ecosystem", "package", "version"],
+    dict(FORGED, kind="secret"), {k: v for k, v in FORGED.items() if k != "kind"},
+    dict(FORGED, ids=[]), dict(FORGED, ids=None),
+    {k: v for k, v in dict(FORGED, ids_over_bound=40).items() if k != "ids"},
+    dict(FORGED, ecosystem=""), dict(FORGED, ecosystem=None), dict(FORGED, ecosystem=7),
+    dict(FORGED, package=""), dict(FORGED, package=["a"]), dict(FORGED, package=True),
+    dict(FORGED, version=""), dict(FORGED, version=1), dict(FORGED, version=None),
+])
+def test_what_is_not_a_whole_release_record_has_no_release_identity(record):
+    assert evidence_mod.has_release_identity(record) is False
+    assert evidence_mod.has_release_identity(FORGED) is True
+
+
+# The schema's own constraints (gates 1, fix 2): each is refused by the SCHEMA, said
+# of the schema, so that loosening one line of it fails here.
+
+def _record_schema():
+    with open(os.path.join(os.path.dirname(os.path.dirname(_HERE)), "skill", "reference",
+                           "report-schema.json"), encoding="utf-8") as fh:
+        return json.load(fh)["properties"]["findings"]["items"]["properties"][
+            "tool_evidence"]["properties"][base.ADVISORY_RECORD]
+
+
+SCHEMA_REFUSES = {
+    "an array record": [],
+    "a list of the keys": ["kind"],
+    "a text record": "vulnerability",
+    "a null record": None,
+    "no kind": {"ids": ["CVE-1"]},
+    "another kind": {"kind": "secret", "ids": ["CVE-1"]},
+    "a kind that is not text": {"kind": ["vulnerability"]},
+    "ids as text": {"kind": "vulnerability", "ids": "CVE-1"},
+    "ids as an object": {"kind": "vulnerability", "ids": {"CVE-1": True}},
+    "an id that is not text": {"kind": "vulnerability", "ids": [1]},
+    "an empty id": {"kind": "vulnerability", "ids": [""]},
+    "an empty id among others": {"kind": "vulnerability", "ids": ["", "CVE-1"]},
+    "no ids in the list": {"kind": "vulnerability", "ids": []},
+    "33 ids": {"kind": "vulnerability", "ids": ["CVE-%02d" % n for n in range(33)]},
+    "an id twice": {"kind": "vulnerability", "ids": ["CVE-1", "CVE-1"]},
+    "a bound as text": {"kind": "vulnerability", "ids_over_bound": "40"},
+    "a bound with a fraction": {"kind": "vulnerability", "ids_over_bound": 40.5},
+    "a bound of 32": {"kind": "vulnerability", "ids_over_bound": 32},
+    "a bound beside ids": {"kind": "vulnerability", "ids": ["CVE-1"], "ids_over_bound": 40},
+    "an empty ecosystem": {"kind": "vulnerability", "ecosystem": ""},
+    "an empty package": {"kind": "vulnerability", "package": ""},
+    "an empty version": {"kind": "vulnerability", "version": ""},
+    "an empty scanner_location": {"kind": "vulnerability", "scanner_location": ""},
+    "an ecosystem that is not text": {"kind": "vulnerability", "ecosystem": 7},
+    "a package that is not text": {"kind": "vulnerability", "package": ["a"]},
+    "a version that is not text": {"kind": "vulnerability", "version": 1},
+    "a scanner_location that is not text": {"kind": "vulnerability", "scanner_location": None},
+    "another key": {"kind": "vulnerability", "location": "/src/go.mod"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCHEMA_REFUSES))
+def test_the_schema_refuses_and_the_reader_does_too(name):
+    import jsonschema
+    record = SCHEMA_REFUSES[name]
+    assert list(jsonschema.Draft7Validator(_record_schema()).iter_errors(record)), name
+    finding = {"source": "tool:x", "tool_evidence": {base.ADVISORY_RECORD: record}}
+    assert evidence_mod.advisory_record(finding) is None
+
+
+@pytest.mark.parametrize("record", [
+    {"kind": "vulnerability"}, {"kind": "vulnerability", "ids": ["CVE-1"]},
+    {"kind": "vulnerability", "ids": ["CVE-%02d" % n for n in range(32)]},
+    {"kind": "vulnerability", "ids_over_bound": 33},
+    {"kind": "vulnerability", "ids": ["a"], "ecosystem": "e", "package": "p", "version": "v",
+     "scanner_location": "l"},
+])
+def test_the_schema_takes_what_the_writer_writes(record):
+    import jsonschema
+    assert not list(jsonschema.Draft7Validator(_record_schema()).iter_errors(record))

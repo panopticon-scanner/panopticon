@@ -125,8 +125,8 @@ def _purl_release(purl):
     if not isinstance(purl, str) or not purl.startswith("pkg:") or any(
             ch in purl for ch in "%?#"):
         return None
-    path, at, version = purl[len("pkg:"):].partition("@")
-    if not at or not version or "@" in version:
+    path, _, version = purl[len("pkg:"):].partition("@")
+    if not version or "@" in version:
         return None
     kind, _, rest = path.partition("/")
     segments = rest.split("/")
