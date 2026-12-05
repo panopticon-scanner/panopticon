@@ -399,7 +399,8 @@ class StrictGenerationTest(_Tree):
                     "reasoning": "r", "explored": [], "references": [],
                     "citations": {"cwe": [], "owasp": [], "cve": []},
                     "missing_evidence": missing,
-                    "judged_loci": []}         # #3756: the projection requires it
+                    "judged_loci": [],         # #3756: the projection requires it
+                    "covers": []}              # #3773: likewise
             jsonschema.validate(body, projection)
             return json.dumps(body)
 

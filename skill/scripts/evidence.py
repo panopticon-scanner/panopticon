@@ -693,17 +693,37 @@ def verify_queue_and_cut(findings, max_verify=None):
     `tool_reported` and cannot gate, whatever it is, so what was cut has to be known
     to the run's accounting: a count alone cannot say whether a finding that could
     have failed the gate was among them."""
+    # Here and not at the top: `advisory_groups` reads its records through this module.
+    from scripts import advisory_groups
     ordered = sorted((f for f in findings if not is_first_party_advisory(f)),
                      key=lambda f: (triage_priority(f), sev_rank(f),
                                     finding_fingerprint(f),
                                     str(f.get("id") or ""),
                                     _queue_tiebreak(f)))
-    cut: list = []
-    if max_verify is not None and max_verify >= 0 and len(ordered) > max_verify:
-        ordered, cut = ordered[:max_verify], ordered[max_verify:]
-    entries = []
+    # #3773: one SLOT per advisory group, whatever the number of findings (rows) the
+    # group has: the same release under one common id, at two files or from two
+    # scanners, is asked about once. The slot stands where its first finding sorts.
+    # Its id is the group's digest of what the records are, so it carries no ordinal
+    # and does not move with the order. Every other finding is a slot of its
+    # own under its fingerprint, as before.
+    slots: list[dict] = []
+    grouped: dict[str, dict] = {}
     seen: dict[str, int] = {}
     for f in ordered:
+        group = advisory_groups.group_of(f)
+        if group is not None:
+            slot = grouped.get(group)
+            if slot is None:
+                slot = grouped[group] = {"queue_id": advisory_groups.queue_id(group),
+                                         "members": [], "covers": []}
+                slots.append(slot)
+            slot["members"].append(f)
+            slot["covers"].append(str(f.get("id")))
+            # Its fingerprint is still counted (#3835 r1): a finding with no record
+            # that shares it keeps the ordinal it had before advisories left them.
+            fp = finding_fingerprint(f)
+            seen[fp] = seen.get(fp, 0) + 1
+            continue
         fp = finding_fingerprint(f)
         n = seen.get(fp, 0)
         seen[fp] = n + 1
@@ -725,22 +745,78 @@ def verify_queue_and_cut(findings, max_verify=None):
             # never appears as an exported identity at all.
             print("evidence: fingerprint collision %s (finding %r) -> %s"
                   % (fp, f.get("id"), qid), file=sys.stderr)
-        entries.append({"queue_id": qid, "priority": triage_priority(f),
-                        "finding": f})
+        slots.append({"queue_id": qid, "members": [f], "covers": None})
+    cut: list = []
+    if max_verify is not None and max_verify >= 0 and len(slots) > max_verify:
+        # A cut slot is cut whole: every finding it covers is one no advisor is asked
+        # about, and none of them reads as answered.
+        cut = [f for slot in slots[max_verify:] for f in slot["members"]]
+        slots = slots[:max_verify]
+    entries = []
+    for slot in slots:
+        lead = slot["members"][0]
+        for f in slot["members"]:
+            entry = {"queue_id": slot["queue_id"], "priority": triage_priority(lead),
+                     "finding": f}
+            if slot["covers"] is not None:
+                # `asks`: the finding the advisor is handed, whose id it echoes.
+                # `covers`: every finding its answer is for, the handed one included.
+                # ONE list, shared by every entry of the slot and never changed
+                # (#3835 gate 3): a copy each was the square of a group's size.
+                entry["asks"] = str(lead.get("id"))
+                entry["covers"] = slot["covers"]
+            entries.append(entry)
     return entries, cut
+
+
+def queue_key(finding):
+    """The queue id a finding is asked about under, before any ordinal: its advisory
+    group's (#3773), else its fingerprint."""
+    from scripts import advisory_groups
+    group = advisory_groups.group_of(finding)
+    return finding_fingerprint(finding) if group is None else advisory_groups.queue_id(group)
+
+
+def is_lead(entry):
+    """Whether a queue entry is the one its slot's advisor is handed: any entry that
+    covers only itself, and the first finding of one that covers several."""
+    asks = entry.get("asks")
+    return asks is None or str(entry["finding"].get("id")) == asks
+
+
+def slots(entries):
+    """One entry per advisor slot, in queue order: the lead of each (`is_lead`)."""
+    seen: set = set()
+    leads = []
+    for entry in entries:
+        if is_lead(entry) and entry["queue_id"] not in seen:
+            seen.add(entry["queue_id"])
+            leads.append(entry)
+    return leads
+
+
+#: #3773: the shape of verify-queue.json. 2: an entry may carry `covers`, the ids of
+#: every finding its one answer is for. A file with no `schema_version` is 1, written
+#: before that, and is refused (`synth.integrity.load_verify_queue`): its ids are not
+#: these ids, and nothing in it says what an entry covers.
+QUEUE_SCHEMA_VERSION = 2
 
 
 def write_verify_queue(entries, cut, path, run_id=None):
     """Serialize the queue for the orchestrating agent (pass 1 artifact)."""
     run_id = run_id or uuid.uuid4().hex
     payload = {
+        "schema_version": QUEUE_SCHEMA_VERSION,
         "version": __version__,
         "run_id": run_id,
         "cut_by_max_verify": cut,
-        "entries": [{"queue_id": e["queue_id"], "priority": e["priority"],
-                     "finding": {k: v for k, v in e["finding"].items()
-                                 if not k.startswith("_")}}
-                    for e in entries],
+        # One entry per advisor slot (`slots`): the finding the advisor is handed,
+        # and for an advisory group the ids of every finding the answer is for.
+        "entries": [dict({"queue_id": e["queue_id"], "priority": e["priority"],
+                          "finding": {k: v for k, v in e["finding"].items()
+                                      if not k.startswith("_")}},
+                         **({"covers": list(e["covers"])} if "covers" in e else {}))
+                    for e in slots(entries)],
     }
     # #1735: `<run_dir>/verify-queue.json` sits in the reviewed tree's
     # `.panopticon`. Confine first -- the makedirs below would otherwise walk a
@@ -889,6 +965,8 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
         return None
 
     def _reject(reason, **extra):
+        if not is_lead(entry):
+            return None             # said once, for the slot's lead
         print("evidence: verdict %s %s; ignoring" % (entry["queue_id"], reason),
               file=sys.stderr)
         if misrouted is not None:
@@ -897,7 +975,9 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
             misrouted.append(rec)
         return None
 
-    fid = entry["finding"].get("id")
+    # #3773: an entry that covers several findings is answered once, by the advisor
+    # handed its lead: `asks` is the id that advisor echoes, for every member.
+    fid = entry.get("asks", entry["finding"].get("id"))
     echoed = v.get("finding_id")
     if echoed is None:
         return _reject("has no finding_id echo", expected=fid, echoed=None)
@@ -907,7 +987,34 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
     if run_id is not None and v.get("run_id") != run_id:
         return _reject("has run_id %r, expected %r" % (v.get("run_id"), run_id),
                        expected_run_id=run_id, run_id=v.get("run_id"))
+    defect = covers_defect(entry.get("covers"), v)
+    if defect:
+        return _reject(defect, expected=fid, echoed=str(echoed))
     return v
+
+
+def covers_defect(covers, verdict):
+    """Why `verdict` is not an answer for exactly the findings `covers` names, or None
+    (#3773).
+
+    An answer for an advisory group is for every finding the group's entry covers and
+    no other, so the advisor echoes that list (`covers`) as it echoes the claim's id.
+    A list naming another set is refused whole, never applied to the findings the two
+    have in common. An entry that covers one finding names the same set as its
+    `finding_id` echo does, so there the list may be left out or empty. An entry with
+    no `covers` is not an advisory group's, and a list on its answer says nothing."""
+    if covers is None:
+        return None
+    said = verdict.get("covers") if isinstance(verdict, dict) else None
+    if said is None or said == []:
+        # (An empty list is "none given": a host whose reply schema has no optional
+        # field writes one.)
+        return (None if len(covers) == 1
+                else "has no covers echo for the %d findings it answers" % len(covers))
+    if (not isinstance(said, list) or not all(isinstance(one, str) for one in said)
+            or len(set(said)) != len(said) or set(said) != set(covers)):
+        return "echoes covers that are not the %d finding(s) it was asked about" % len(covers)
+    return None
 
 
 def _bundle_entry_defect(raw):

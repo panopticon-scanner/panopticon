@@ -693,6 +693,12 @@ def _pep440_key(version):
     return _pep440_keyed(version)[0]
 
 
+#: #3773: the same two normalisers, for `advisory_groups.release_key`: one rule for when
+#: two spellings are one PyPI release, here and there.
+pep503_name = _pep503
+pep440_keyed = _pep440_keyed
+
+
 def _pep508_name(name):
     """True for a PEP 508 project name: ASCII letters, digits, ``.``, ``_`` and ``-``,
     starting and ending with a letter or digit."""

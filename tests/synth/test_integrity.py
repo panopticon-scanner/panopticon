@@ -348,7 +348,7 @@ class LoadVerifyQueueTest(unittest.TestCase):
             self.assertEqual(integrity_mod.load_verify_queue(d), (None, None))
             qp = os.path.join(d, "verify-queue.json")
             with open(qp, "w") as fh:
-                json.dump({"run_id": "r1", "entries": []}, fh)
+                json.dump({"schema_version": 2, "run_id": "r1", "entries": []}, fh)
             queue, invalid = integrity_mod.load_verify_queue(d)
             self.assertEqual(queue["run_id"], "r1")
             self.assertIsNone(invalid)
@@ -361,6 +361,52 @@ class LoadVerifyQueueTest(unittest.TestCase):
             queue, invalid = integrity_mod.load_verify_queue(d)
             self.assertIsNone(queue)
             self.assertTrue(invalid.startswith("cannot read verify queue: "))
+
+
+class OldVerifyQueueTest(unittest.TestCase):
+    """#3773: verify-queue.json is `schema_version` 2 (an entry may cover several
+    findings, and an advisory's id is its group's). A queue written before that has
+    no version. It is refused by name, and never read as a queue."""
+
+    def _load(self, document):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "verify-queue.json"), "w", encoding="utf-8") as fh:
+                json.dump(document, fh)
+            return integrity_mod.load_verify_queue(d)
+
+    def test_a_queue_with_no_version_is_refused_and_named(self):
+        v1 = {"version": "5.4.0", "run_id": "r1", "cut_by_max_verify": 0,
+              "entries": [{"queue_id": "0123456789abcdef", "priority": 1,
+                           "finding": {"id": "OSV-001"}}]}
+        queue, invalid = self._load(v1)
+        self.assertIsNone(queue)                 # nothing of it is read: not its run_id
+        self.assertEqual("verify queue is not schema_version 2 (it was written by another "
+                         "version); run --emit-verify-queue again", invalid)
+
+    def test_any_version_but_this_one_is_refused(self):
+        for version in (1, 3, "2", 2.0, True, None, [2]):
+            with self.subTest(version=version):
+                queue, invalid = self._load({"schema_version": version, "run_id": "r1",
+                                             "entries": []})
+                self.assertIsNone(queue)
+                self.assertIn("is not schema_version 2", invalid)
+
+    def test_the_refusal_is_one_that_holds_certification_back(self):
+        import scripts.integrity_messages as integrity_messages
+        self.assertTrue(integrity_messages.INTEGRITY_KEYS["invalid_verify_queue"].sinks)
+
+    def test_the_queue_this_version_writes_is_read(self):
+        import scripts.evidence as evidence
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "verify-queue.json")
+            finding = {"id": "A-1", "title": "t", "severity": "HIGH", "panel": "security",
+                       "category": "auth", "location": {"file": "a.py", "line_start": 1}}
+            entries, cut = evidence.build_verify_queue([finding])
+            evidence.write_verify_queue(entries, cut, path, run_id="r1")
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(2, json.load(fh)["schema_version"])
+            queue, invalid = integrity_mod.load_verify_queue(d)
+            self.assertEqual(("r1", None), (queue["run_id"], invalid))
 
 
 class IntegritySectionTest(unittest.TestCase):

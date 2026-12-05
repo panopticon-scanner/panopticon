@@ -25,7 +25,7 @@ if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
 # SAME model_resolver every other importer holds -- one profile cache, one patch
 # target. The `from scripts import ...` line just below already requires
 # `scripts` to resolve, and the bootstrap above guarantees it when run by path.
-from scripts import claim_scope, codex_read_tools, hosts, model_resolver, plan_contract, toml_values
+from scripts import claim_scope, codex_read_tools, evidence, hosts, model_resolver, plan_contract, toml_values
 import scripts.runners.gemini_home as gemini_home
 
 
@@ -528,6 +528,25 @@ def _is_registered(reg_dir, role_file, host=None):
         os.path.join(reg_dir, registered_agent_filename(host, role_file)))
 
 
+# #3773: one advisory, one release, several findings: the advisor is handed one of
+# them and its one answer is for all, so it echoes the list as it echoes the id.
+_COVERS_BLOCK = (
+    "One answer for %d findings\n"
+    "The claim below is one advisory against one release of one package. A scanner "
+    "reported the same release under the same advisory at other files too, and your "
+    "one verdict is the answer for every one of them. Add this field to your JSON, "
+    "exactly as written here, so the answer can be bound to them:\n\n"
+    "  \"covers\": %s\n\n")
+
+
+def covers_paragraph(covers):
+    """What an advisor is told when its one answer is for several findings (#3773), or
+    "" when it is for the one it is handed."""
+    if not covers or len(covers) < 2:
+        return ""
+    return _COVERS_BLOCK % (len(covers), json.dumps(list(covers)))
+
+
 def render_advisor_prompts(queue_path, out_dir, host=None, review_root=None):
     """Render one advisor prompt per verify-queue entry to out_dir.
 
@@ -565,6 +584,13 @@ def render_advisor_prompts(queue_path, out_dir, host=None, review_root=None):
     run_id = queue.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("verify queue %s has no run_id" % queue_path)
+    # #3773: a queue written before `schema_version` 2 is refused, never rendered: its
+    # advisory ids are not this version's, and nothing in it says what an entry covers.
+    version = queue.get("schema_version")
+    if type(version) is not int or version != evidence.QUEUE_SCHEMA_VERSION:
+        raise ValueError("verify queue %s is not schema_version %d (it was written by "
+                         "another version); run --emit-verify-queue again"
+                         % (queue_path, evidence.QUEUE_SCHEMA_VERSION))
     if review_root is None:
         review_root = claim_scope.review_root_of_artifact_path(queue_path)
         if review_root is None:
@@ -598,7 +624,8 @@ def render_advisor_prompts(queue_path, out_dir, host=None, review_root=None):
             raise ValueError("verify queue %s: non-string queue_id %r"
                              % (queue_path, queue_id))
         # queue_id is a finding_fingerprint (16 hex chars; #443) plus an
-        # optional -<n> collision suffix from evidence.build_verify_queue.
+        # optional -<n> collision suffix from evidence.build_verify_queue, or an
+        # advisory group's digest, 16 hex chars too (#3773).
         # No separators, no dots, no traversal -- strictly tighter than the
         # old positional NNN-ID pattern it replaces.
         # \A...\Z, not ^...$: in Python `$` also matches just BEFORE a trailing
@@ -618,6 +645,13 @@ def render_advisor_prompts(queue_path, out_dir, host=None, review_root=None):
                 review_root, finding["location"])
         claim = json.dumps(safe_finding, indent=2, ensure_ascii=False)
         prompt = render_prompt("advisor.md", {"claim_json": claim}, host=host)
+        covers = entry.get("covers")
+        if covers is not None:
+            if not (isinstance(covers, list) and covers
+                    and all(isinstance(one, str) for one in covers)):
+                raise ValueError("verify queue %s: entry %s has a `covers` that is not a "
+                                 "list of finding ids" % (queue_path, queue_id))
+            prompt = covers_paragraph(covers) + prompt
         prompt = ("Verification run id: %s\nEcho it as the top-level JSON field "
               "`run_id` in your verdict.\n\n%s" % (run_id, prompt))
         # #975: pin the review root. Advisors inherit the session cwd, so a

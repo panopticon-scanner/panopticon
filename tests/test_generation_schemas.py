@@ -219,6 +219,7 @@ def _tool_reply(missing=()):
     verdict.pop("code")
     verdict["missing_evidence"] = list(missing)
     verdict["judged_loci"] = []        # #3756: required by the closed projection
+    verdict["covers"] = []             # #3773: and so is the list an answer is for
     if missing:
         verdict["verdict"] = "NEEDS_MORE_INFO"
     return _as_required("tool", verdict)

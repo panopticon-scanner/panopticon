@@ -82,6 +82,12 @@
       "items": {
         "type": "integer"
       }
+    },
+    "covers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -94,6 +100,7 @@
     "references",
     "citations",
     "missing_evidence",
-    "judged_loci"
+    "judged_loci",
+    "covers"
   ]
 }
