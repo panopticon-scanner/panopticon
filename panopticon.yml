@@ -709,6 +709,7 @@ groups:
       - devtools/replay_report.py
       - devtools/compare_runs.py
       - devtools/matrix_stability.py
+      - devtools/matrix_effect.py
       - skill/scripts/model_disclosure.py
       tests:
       - tests/synth/test_report*.py
@@ -722,6 +723,7 @@ groups:
       - tests/test_replay_report.py
       - tests/test_compare_runs.py
       - tests/test_matrix_stability.py
+      - tests/test_matrix_effect.py
       - tests/test_model_disclosure.py
       - tests/test_report_redaction_e2e.py
       - tests/test_lone_surrogates.py
