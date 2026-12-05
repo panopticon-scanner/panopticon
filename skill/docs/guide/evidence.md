@@ -61,7 +61,10 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   `meta.coverage.verdicts.misrouted`; it is never applied to part of the set. Two reports are one
   release only when ecosystem, package and version are equal as written (PyPI names and versions
   are compared as PyPI compares them), so `1.2` and `1.2.0` of an npm package are asked about
-  twice. A verdict that lands unloadable (a parse/schema failure surfaced at
+  twice. A report in which redaction masked the package, the version, an advisory id, the rule or
+  the file is joined with nothing: two versions that held different tokens read alike once
+  masked, so each is its own row and its own question. A verdict that lands unloadable (a
+  parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
   loadable bundle (not an object, no known verdict, or no `finding_id` echo; #2990), counted per

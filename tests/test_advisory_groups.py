@@ -101,7 +101,7 @@ def test_what_is_left_after_the_first_group_is_grouped_among_itself():
     d, e = _f("t4", ["CVE-3"], fid="D"), _f("t5", ["CVE-3"], fid="E")
     f = _f("t6", ["CVE-1"], fid="F")
     assert _partition([a, b, c, d, e, f]) == [["A", "B", "F"], ["C", "D", "E"]]
-    assert groups.group_of(c) == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-3")
+    assert groups.group_of(c) == "adv-" + groups.release_digest("npm", "left-pad", ("raw", "1.0.0"), "CVE-3")
 
 
 def test_every_member_of_a_group_holds_one_common_id():
@@ -132,7 +132,7 @@ def test_a_group_id_is_a_digest_of_the_release_and_the_lowest_common_id():
     a = _f("t1", ["CVE-2", "CVE-1"], fid="A")
     b = _f("t2", ["CVE-1", "CVE-2", "CVE-3"], fid="B")
     group = only(sorted(set(_groups([a, b]))))
-    assert group == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-1")
+    assert group == "adv-" + groups.release_digest("npm", "left-pad", ("raw", "1.0.0"), "CVE-1")
     # ... and not of who reported it, where, or in what order.
     c = _f("t9", ["CVE-1", "CVE-2"], file="other/package-lock.json", line=40, fid="C")
     assert only(sorted(set(_groups([c])))) == group
@@ -326,7 +326,7 @@ def test_a_pypi_version_that_is_not_pep_440_is_compared_as_written():
     a = _f("pip-audit", ["PYSEC-1"], ecosystem="PyPI", version="Banana", fid="A")
     b = _f("osv-scanner", ["PYSEC-1"], ecosystem="PyPI", version="banana", fid="B")
     assert _partition([a, b]) == [["A"], ["B"]]
-    assert groups.release_key(a["tool_evidence"]["advisory_record"]) == ("PyPI", "left-pad", "Banana")
+    assert groups.release_key(a["tool_evidence"]["advisory_record"]) == ("PyPI", "left-pad", ("raw", "Banana"))
 
 
 @pytest.mark.parametrize("ecosystem", ["npm", "crates.io", "RubyGems", "Maven", "Go", "NuGet",
@@ -366,7 +366,7 @@ def test_a_finding_with_no_readable_record_has_no_group_and_keeps_no_stamp():
 def test_a_finding_never_stamped_is_grouped_as_if_alone():
     a = _f("osv-scanner", ["CVE-2", "CVE-1"])
     assert groups.GROUP_FIELD not in a
-    assert groups.group_of(a) == "adv-" + groups.release_digest("npm", "left-pad", "1.0.0", "CVE-1")
+    assert groups.group_of(a) == "adv-" + groups.release_digest("npm", "left-pad", ("raw", "1.0.0"), "CVE-1")
     assert groups.GROUP_FIELD not in a
 
 
@@ -490,3 +490,204 @@ def test_only_the_grouping_module_reads_an_advisory_record():
     assert readers["evidence.py"] == {"advisory_record"}      # its own drop of an unreadable one
     for path in writers & set(readers):
         assert readers[path] == {"advisory_record"}, path
+
+
+# ---- #3835 gate run 1 -------------------------------------------------------------------
+
+def _pypi(version, fid):
+    return _f("pip-audit", ["PYSEC-1"], ecosystem="PyPI", version=version, fid=fid)
+
+
+def test_a_version_written_as_a_pep_440_key_is_not_that_version():
+    """`1.0` was compared as the repr of its key, beside versions kept as written."""
+    from scripts import first_party_advisory
+    spelled = repr(first_party_advisory.pep440_keyed("1.0")[0])
+    assert spelled == "(0, (1,), None, None, None, None)"
+    a, b = _pypi("1.0", "A"), _pypi(spelled, "B")
+    assert _partition([a, b]) == [["A"], ["B"]]
+    first, second = (groups.release_key(f["tool_evidence"]["advisory_record"]) for f in (a, b))
+    assert first == ("PyPI", "left-pad", (groups.PEP440, spelled))
+    assert second == ("PyPI", "left-pad", (groups.RAW, spelled))
+    assert groups.queue_id(groups.group_of(a)) != groups.queue_id(groups.group_of(b))
+    # ... and the queue asks about each.
+    queue, _cut = evidence.verify_queue_and_cut([a, b], None)
+    assert len(evidence.slots(queue)) == 2
+
+
+def test_the_kind_of_version_is_part_of_the_digest():
+    assert groups.release_digest("PyPI", "p", (groups.PEP440, "x"), "CVE-1") \
+        != groups.release_digest("PyPI", "p", (groups.RAW, "x"), "CVE-1")
+    # No two splits of the same text agree either.
+    assert groups.release_digest("PyPI", "p", (groups.RAW, "x1"), "CVE-1") \
+        != groups.release_digest("PyPI", "p", (groups.RAW, "x"), "1CVE-1")
+
+
+_TOKEN_A, _TOKEN_B = "ghp_" + "A" * 24, "ghp_" + "B" * 24
+
+
+def _masked_change(field, token):
+    """`_f` arguments that put `token` in one of the fields an advisory is told by."""
+    return {"version": {"version": "1.0+%s" % token},
+            "package": {"package": "pad-%s" % token},
+            "ids": {"ids": ["CVE-1", "X-%s" % token]},
+            "file": {"file": "%s/package-lock.json" % token},
+            "rule": {"rule": "R-%s" % token},
+            "scanner_location": {"location": "/src/%s/package-lock.json" % token}}[field]
+
+
+def _told_by(field, token, fid):
+    change = dict({"ids": ["CVE-1"]}, **_masked_change(field, token))
+    return _f("osv-scanner", change.pop("ids"), fid=fid, **change)
+
+
+@pytest.mark.parametrize("field", ["version", "package", "ids", "file", "rule",
+                                   "scanner_location"])
+def test_two_records_that_redaction_made_alike_are_two_groups(field):
+    """Synthesis redacts before it groups: two tokens are one mask by then."""
+    from scripts import redact
+    findings = redact.redact_tree([_told_by(field, _TOKEN_A, "A"), _told_by(field, _TOKEN_B, "B")])
+    assert "ghp_" not in repr(findings) and "[REDACTED_TOKEN]" in repr(findings)
+    without_ids = [dict(f, id="same") for f in findings]
+    assert without_ids[0] == without_ids[1]                # nothing left tells them apart
+    plan = groups.assign(findings)
+    first, second = (groups.group_of(f) for f in findings)
+    assert first != second
+    assert first.startswith("rec-") and second.startswith("rec-")
+    assert groups.queue_id(first) != groups.queue_id(second)
+    assert plan.masked_records == 2
+    # Each is a row of its own and a slot of its own.
+    rows = findings_mod.aggregate_tool_findings(findings)
+    assert [row.get("occurrences") for row in rows] == [1, 1]
+    queue, _cut = evidence.verify_queue_and_cut(rows, None)
+    assert [entry["covers"] for entry in queue] == [["A"], ["B"]]
+    assert len({entry["queue_id"] for entry in queue}) == 2
+
+
+def test_a_record_that_redaction_would_still_change_is_joined_with_nothing():
+    """The driver's list is not redacted: the same rule, read off the text."""
+    a, b = _told_by("version", _TOKEN_A, "A"), _told_by("version", _TOKEN_A, "B")
+    plan = groups.assign([a, b])
+    assert groups.group_of(a) != groups.group_of(b)
+    assert plan.masked_records == 2
+
+
+def test_a_masked_record_is_not_joined_to_an_unmasked_one_of_the_same_release():
+    from scripts import redact
+    masked = redact.redact_tree(_f("osv-scanner", ["CVE-1", "X-%s" % _TOKEN_A], fid="M"))
+    plain = _f("npm-audit", ["CVE-1"], fid="P")
+    twin = _f("trivy", ["CVE-1"], fid="T")
+    assert _partition([masked, plain, twin]) == [["M"], ["P", "T"]]
+
+
+def test_an_unmasked_record_is_grouped_as_before_and_none_is_counted_masked():
+    a = _f("osv-scanner", ["CVE-1"], fid="A")
+    b = _f("npm-audit", ["CVE-1"], file="svc/package-lock.json", fid="B")
+    plan = groups.assign([a, b])
+    assert plan.masked_records == 0
+    assert groups.group_of(a) == groups.group_of(b)
+    assert groups.group_of(a).startswith("adv-")
+
+
+def test_a_masked_marked_finding_stays_in_the_first_party_pool():
+    from scripts import redact
+    marked = redact.redact_tree(_told_by("version", _TOKEN_A, "M"))
+    marked["tool_evidence"]["package_origin"] = evidence.FIRST_PARTY_PACKAGE_ORIGIN
+    plain = redact.redact_tree(_told_by("version", _TOKEN_B, "P"))
+    first, second = _groups([marked, plain])
+    assert first.startswith("own-rec-") and second.startswith("rec-")
+    assert groups.queue_id(first) != groups.queue_id(second)
+
+
+def test_every_mask_redaction_writes_is_one_the_grouping_reads():
+    """`_masked` reads a mask off the text, so every replacement has to carry it."""
+    from scripts import redact
+    for _pattern, replacement in redact._PATTERNS:
+        if isinstance(replacement, str):
+            assert groups._MASK in replacement, replacement
+    samples = ["ghp_" + "a" * 36, "sk-" + "a" * 40, "Bearer " + "a" * 40, "AKIA" + "A" * 16,
+               "xoxb-" + "1" * 12, "AIza" + "a" * 35, "GEMINI_API_KEY=" + "a" * 20,
+               "glpat-" + "a" * 20, "npm_" + "a" * 36, "hf_" + "a" * 30, "pypi-" + "a" * 32,
+               "postgres://user:" + "hunter2" + "@db.internal/x",
+               "0f8fad5b-d9cb-469f-a165-70867728950e",
+               "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxIn0." + "c2lnbmF0dXJlc2lnbmF0dXJl",
+               "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"]
+    for sample in samples:
+        masked = redact.redact(sample)
+        assert masked != sample, sample
+        assert groups._MASK in masked, masked
+
+
+def _naive_plan(findings):
+    """The release rule as it was first written, one rescan per group taken."""
+    out = {}
+    pools: dict = {}
+    for finding in findings:
+        record = evidence.advisory_record(finding)
+        pools.setdefault(groups.release_key(record), []).append(finding)
+    for release, members in pools.items():
+        left = list(members)
+        while left:
+            held: dict = {}
+            for finding in left:
+                for one in evidence.advisory_record(finding)["ids"]:
+                    held[one] = held.get(one, 0) + 1
+            common = min(held, key=lambda one: (-held[one], one))
+            taken = [f for f in left if common in evidence.advisory_record(f)["ids"]]
+            for finding in taken:
+                out[finding["id"]] = "adv-" + groups.release_digest(*release, common)
+            left = [f for f in left if f not in taken]
+    return out
+
+
+def test_the_one_pass_release_rule_decides_what_the_rescan_decided():
+    rng = random.Random(3835)
+    for _round in range(200):
+        names = ["CVE-%d" % n for n in range(rng.randint(1, 7))]
+        findings = [_f("t%d" % n, rng.sample(names, rng.randint(1, min(3, len(names)))),
+                       version=rng.choice(["1.0.0", "2.0.0"]), fid="F%d" % n)
+                    for n in range(rng.randint(1, 14))]
+        rng.shuffle(findings)
+        groups.assign(findings)
+        assert {f["id"]: groups.group_of(f) for f in findings} == _naive_plan(findings)
+
+
+def test_grouping_one_release_is_not_the_square_of_its_advisories():
+    """8,000 one-id advisories of one release took 18 seconds: each group taken
+    recounted every record left. Counted here in id reads, not in seconds."""
+    def cost(size):
+        findings = [_f("osv-scanner", ["CVE-%05d" % n], fid="F%d" % n) for n in range(size)]
+        reads = [0]
+
+        class Counting(list):
+            def __iter__(self):
+                reads[0] += 1
+                return super().__iter__()
+
+        for finding in findings:
+            record = finding["tool_evidence"]["advisory_record"]
+            record["ids"] = Counting(record["ids"])
+        carrying = [(finding, finding["tool_evidence"]["advisory_record"]) for finding in findings]
+        original = evidence.advisory_record
+        by_id = {id(finding): record for finding, record in carrying}
+        evidence.advisory_record = lambda finding: by_id.get(id(finding), None)
+        try:
+            plan = groups._plan(findings)
+        finally:
+            evidence.advisory_record = original
+        assert len(set(plan.groups.values())) == size
+        return reads[0]
+
+    small, large = cost(200), cost(2000)
+    assert large <= small * 12, (small, large)            # ten times the size, linear cost
+
+
+
+def test_a_masked_artifact_name_is_enough_to_stand_alone():
+    """The artifact a finding is keyed by is not in its record."""
+    from scripts import redact
+    pair = [_f("dependency-check", ["CVE-1"], fid="A"), _f("dependency-check", ["CVE-1"], fid="B")]
+    for finding, token in zip(pair, (_TOKEN_A, _TOKEN_B)):
+        finding["tool_evidence"]["package_name"] = "pad-%s.jar" % token
+    pair = redact.redact_tree(pair)
+    assert pair[0]["tool_evidence"]["advisory_record"]["package"] == "left-pad"
+    assert _partition(pair) == [["A"], ["B"]]

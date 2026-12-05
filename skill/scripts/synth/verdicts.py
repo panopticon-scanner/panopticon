@@ -188,9 +188,30 @@ def claim_verdict(finding, by_fid, run_id, holders):
     return decided if _confirmed(decided) else None
 
 
+class _GroupSlots(dict):
+    """queue id -> an entry of the advisory group asked about under it (#3773), and
+    whether the slot's answer names what the slot covers, read ONCE per slot.
+
+    Every member of a group asks the same question of the same answer, and the check
+    is as long as the group (`evidence.covers_defect`). Asked again for each member it
+    was the square of the group's size (#3835 gate run 1)."""
+
+    def __init__(self, queue):
+        super().__init__((entry["queue_id"], entry) for entry in queue if "covers" in entry)
+        self._checked: dict = {}        # queue id -> (the answer checked, its defect)
+
+    def defect(self, queue_id, verdict):
+        """`evidence.covers_defect` for the slot under `queue_id` and this answer."""
+        checked = self._checked.get(queue_id)
+        if checked is None or checked[0] is not verdict:
+            checked = self._checked[queue_id] = (
+                verdict, evidence_mod.covers_defect(self[queue_id]["covers"], verdict))
+        return checked[1]
+
+
 def _group_slots(queue):
-    """queue id -> an entry of the advisory group asked about under it (#3773)."""
-    return {entry["queue_id"]: entry for entry in queue if "covers" in entry}
+    """The advisory groups of `queue`, by queue id (`_GroupSlots`)."""
+    return _GroupSlots(queue)
 
 
 def _own_verdict(fs, finding, queue_id, holders, group_slots=None):
@@ -201,11 +222,11 @@ def _own_verdict(fs, finding, queue_id, holders, group_slots=None):
     one of them and echoes that one's id (`asks`) and the findings the answer is for
     (`covers`), so that is the echo read here, by `evidence.match_verdict`'s rule."""
     v = (fs.verdicts or {}).get(queue_id) if queue_id else None
-    slot = (group_slots or {}).get(queue_id) if queue_id else None
+    slot = group_slots.get(queue_id) if group_slots and queue_id else None
     echo = slot["asks"] if slot else finding.get("id")
     if (isinstance(v, dict) and str(v.get("finding_id")) == str(echo)
             and (fs.verdict_run_id is None or v.get("run_id") == fs.verdict_run_id)
-            and not (slot and evidence_mod.covers_defect(slot["covers"], v))):
+            and not (slot and group_slots.defect(queue_id, v))):
         return v
     if fs.verdict_bundles:
         return claim_verdict(finding, fs.verdict_bundles, fs.verdict_run_id, holders)
@@ -582,9 +603,19 @@ def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
     # separately because they are the opposite failure from `unanswered`: an
     # advisor ran and answered, and the answer was mislabelled.
     verdict_misrouted: list[dict[str, Any]] = []
+    # One reading of an answer per slot (#3835 gate run 1): what its lead binds is
+    # what every finding it covers binds, by `match_verdict`'s own rule, and that
+    # rule's `covers` check is as long as the group. The lead is the first entry of
+    # its slot (`evidence.verify_queue_and_cut`), and only a slot shares a queue id.
+    lead_bound: dict[str, Any] = {}
     for entry in queue:
-        v = evidence_mod.match_verdict(entry, verdicts, run_id=fs.verdict_run_id,
-                                       misrouted=verdict_misrouted)
+        if entry["queue_id"] in lead_bound:
+            v = lead_bound[entry["queue_id"]]
+        else:
+            v = evidence_mod.match_verdict(entry, verdicts, run_id=fs.verdict_run_id,
+                                           misrouted=verdict_misrouted)
+            if "covers" in entry:
+                lead_bound[entry["queue_id"]] = v
         if v is None and by_fid:
             v = claim_verdict(entry["finding"], by_fid, fs.verdict_run_id, holders)
         matched[id(entry["finding"])] = v

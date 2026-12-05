@@ -22,6 +22,10 @@
     Both rows are reported.
   - A run that wrote a verify queue and is finished with no `--verdicts-dir` is no longer
     certified; its unanswered findings are counted.
+  - A report in which redaction masked the package, the version, an advisory id, the rule or
+    the file is joined with nothing. Two versions that held different tokens read alike once
+    masked, so each such report is its own row and its own question.
+  - A `verify-queue.json` with no `run_id` is refused, and the run is not certified.
   - Stated limits. Versions are compared as written outside PyPI, so `1.2` and `1.2.0` are two
     questions; that costs an advisor and never joins two releases. A Cargo path or git crate
     has no ecosystem in cargo-audit's report, so cargo-audit and osv-scanner report it as two

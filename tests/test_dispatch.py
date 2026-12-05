@@ -280,6 +280,14 @@ class TestRenderAdvisor(unittest.TestCase):
                       ": malformed entry 'a1b2c3d4e5f60001'"))
         cases.extend(({**valid, "entries": [{"queue_id": "a1b2c3d4e5f60001", "finding": value}]},
                       ": malformed entry 'a1b2c3d4e5f60001'") for value in (None, [], "finding", 1))
+        # #3835 gate 4: any `schema_version` but the int 2 is refused, and by name. A
+        # float 2.0 is not the int 2, and 3 was written by a later version.
+        other = ("is not schema_version 2 (it was written by another version); run "
+                 "--emit-verify-queue again")
+        cases.extend(({**valid, "schema_version": value}, other)
+                     for value in (2.0, 3, 1, "2", True, None, [2]))
+        cases.append(({key: value for key, value in valid.items() if key != "schema_version"},
+                      other))
         for queue, reason in cases:
             with self.subTest(queue=queue), tempfile.TemporaryDirectory() as directory:
                 # Under the run folder, so the shape refusal (not the review-root

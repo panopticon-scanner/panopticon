@@ -62,7 +62,7 @@ def test_an_advisory_queue_id_is_its_groups_digest_and_never_an_ordinal():
     entries, _ = _queue(pair)
     queue_id = only(sorted({e["queue_id"] for e in entries}))
     assert QUEUE_ID.match(queue_id)
-    assert queue_id == groups.release_digest("npm", "left-pad", "1.0.0", "CVE-1")
+    assert queue_id == groups.release_digest("npm", "left-pad", ("raw", "1.0.0"), "CVE-1")
     assert queue_id == groups.queue_id(groups.group_of(pair[0])) == evidence.queue_key(pair[0])
     # Not the fingerprint, which an answer saved before this change is filed under.
     assert queue_id not in {evidence.finding_fingerprint(f) for f in pair}
@@ -378,7 +378,7 @@ def test_two_scanners_at_one_file_are_one_row_and_one_answer():
             _f("cargo-audit", ["RUSTSEC-1", "CVE-1"], ecosystem="crates.io", file="Cargo.lock",
                severity="LOW", fid="B")]
     queue_id = _queue_id(findings_mod.aggregate_tool_findings([dict(f) for f in same]))
-    assert queue_id == groups.release_digest("crates.io", "left-pad", "1.0.0", "CVE-1")
+    assert queue_id == groups.release_digest("crates.io", "left-pad", ("raw", "1.0.0"), "CVE-1")
     report = _report(same, {queue_id: _answer(verdict="CONFIRMED")})
     assert _statuses(report) == {"A": "tool_confirmed"}
     assert only(report["findings"])["severity"] == "CRITICAL"
@@ -698,3 +698,209 @@ def test_a_findings_own_verdict_is_its_groups_answer_by_the_same_echo_rule():
                                  verdicts_supplied=True)
     assert verdicts_mod._own_verdict(fs, claim, "q", {}, slots) == {"finding_id": "SEC-001"}
     assert verdicts_mod._own_verdict(fs, claim, "q", {}) == {"finding_id": "SEC-001"}
+
+
+# ---- #3835 gate run 1 -------------------------------------------------------------------
+
+def _no_record(fid, line, severity, marked):
+    """A scanner finding with no advisory record: the keys it had before #3773."""
+    finding = _f("osv-scanner", ["CVE-1"], fid=fid, line=line, severity=severity, marked=marked)
+    del finding["tool_evidence"]["advisory_record"]
+    assert groups.group_of(finding) is None
+    return finding
+
+
+@pytest.mark.parametrize("marked_first", [False, True])
+@pytest.mark.parametrize("marked_is_worse", [True, False])
+def test_with_no_record_the_first_party_mark_still_keeps_two_findings_apart(marked_first,
+                                                                           marked_is_worse):
+    """One rule, one package, one category, one file: a marked finding and an unmarked
+    one are two rows. Merged, the row took the unmarked one's place in the queue and
+    the marked CRITICAL no longer failed the gate."""
+    worse, milder = ("CRITICAL", "LOW") if marked_is_worse else ("LOW", "CRITICAL")
+    pair = [_no_record("PLAIN", 3, milder, False), _no_record("OWN", 9, worse, True)]
+    if marked_first:
+        pair.reverse()
+    rows = findings_mod.aggregate_tool_findings([dict(f) for f in pair])
+    assert sorted((row["id"], row["occurrences"]) for row in rows) == [("OWN", 1), ("PLAIN", 1)]
+    report = _report(pair, {})
+    assert _statuses(report) == {"OWN": "tool_confirmed", "PLAIN": "tool_reported"}
+    assert {row["id"]: row["severity"] for row in report["findings"]} \
+        == {"OWN": worse, "PLAIN": milder}
+    # A confirmed first-party CRITICAL fails. An unanswered scanner CRITICAL cannot,
+    # and it cannot pass either.
+    assert report["summary"]["gate"] == ("FAIL" if marked_is_worse else "INCONCLUSIVE")
+
+
+def test_every_entry_of_a_slot_shares_one_covers_list():
+    """A copy for each entry was the square of the group's size: 535 MB at 8,000."""
+    size = 8000
+    findings = [_f("osv-scanner", ["CVE-1"], file="svc%d/package-lock.json" % n, fid="F%d" % n)
+                for n in range(size)]
+    entries, cut = _queue(findings)
+    assert cut == [] and len(entries) == size
+    assert len({entry["queue_id"] for entry in entries}) == 1
+    assert len({id(entry["covers"]) for entry in entries}) == 1
+    assert len(entries[0]["covers"]) == size
+
+
+def test_the_queue_file_still_holds_its_own_copy_of_what_a_slot_covers(tmp_path):
+    entries, cut = _queue(_pair())
+    path = tmp_path / "verify-queue.json"
+    evidence.write_verify_queue(entries, cut, str(path), run_id="r1")
+    entry = only(json.loads(path.read_text(encoding="utf-8"))["entries"])
+    assert entry["covers"] == ["A", "B"]
+    assert entries[0]["covers"] == ["A", "B"]
+
+
+@pytest.mark.parametrize("change", [{"run_id": None}, {"run_id": ""}, {"run_id": 7}, "absent"])
+def test_a_queue_that_does_not_say_which_run_wrote_it_is_refused(tmp_path, change):
+    entries, cut = _queue(_pair())
+    path = tmp_path / "verify-queue.json"
+    evidence.write_verify_queue(entries, cut, str(path), run_id="r1")
+    assert integrity_mod.load_verify_queue(str(tmp_path))[1] is None
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if change == "absent":
+        del document["run_id"]
+    else:
+        document.update(change)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert integrity_mod.load_verify_queue(str(tmp_path)) == (None, "verify queue has no run_id")
+
+
+def _osv_capture(tools, packages):
+    tools.mkdir()
+    (tools / "osv-scanner.json").write_text(json.dumps({"results": [
+        {"source": {"path": "/src/package-lock.json"}, "packages": [{
+            "package": {"name": name, "version": version, "ecosystem": "npm"},
+            "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": ["CVE-2099-1"],
+                                 "summary": "affected", "database_specific": {"severity": "CRITICAL"}}],
+            "groups": []} for name, version in packages]}]}), encoding="utf-8")
+
+
+def _two_passes(tmp_path, monkeypatch, packages):
+    """The emit pass of `synthesize`, then a function that runs the final pass."""
+    monkeypatch.chdir(tmp_path)
+    adopt_panopticon(str(tmp_path))
+    tools = tmp_path / "tools"
+    _osv_capture(tools, packages)
+    agent = tmp_path / "findings-g1-SEC.json"
+    agent.write_text(json.dumps({"findings": []}), encoding="utf-8")
+    common = ["--repo", "--target", "src", "--tools-dir", str(tools), "--fail-on", "high"]
+    out = tmp_path / "report.json"
+
+    def call(argv):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return synthesize.main(argv)
+
+    assert call(common + ["--emit-verify-queue", "--out", str(tmp_path / "unused.json"),
+                          str(agent)]) == 0
+    queue_path = tmp_path / ".panopticon" / "verify-queue.json"
+
+    def final(verdicts_dir=None):
+        extra = ["--verdicts-dir", str(verdicts_dir)] if verdicts_dir is not None else []
+        code = call(common + extra + ["--out", str(out), str(agent)])
+        return code, json.loads(out.read_text(encoding="utf-8"))
+
+    return queue_path, final
+
+
+@pytest.mark.parametrize("change", [{"run_id": None}, "absent"])
+def test_a_run_whose_queue_lost_its_run_id_is_inconclusive_and_not_certified(
+        tmp_path, monkeypatch, change):
+    """Without the run id nothing said the run owed its findings an answer: every
+    entry was unanswered and the report read certified."""
+    queue_path, final = _two_passes(tmp_path, monkeypatch, [("left-pad", "1.0.0")])
+    document = json.loads(queue_path.read_text(encoding="utf-8"))
+    if change == "absent":
+        del document["run_id"]
+    else:
+        document.update(change)
+    queue_path.write_text(json.dumps(document), encoding="utf-8")
+    _code, report = final()
+    assert report["meta"]["integrity"]["invalid_verify_queue"] == "verify queue has no run_id"
+    assert report["summary"]["coverage_certified"] is False
+    assert report["summary"]["gate"] == "INCONCLUSIVE"
+
+
+def test_two_versions_that_redaction_makes_alike_are_asked_about_apart(tmp_path, monkeypatch):
+    """Both passes of `synthesize` over two releases whose versions hold different
+    tokens. Redacted, they read alike; one slot for both let one answer settle two
+    releases. Rejecting one leaves the other unanswered."""
+    token_a, token_b = "ghp_" + "A" * 24, "ghp_" + "B" * 24
+    queue_path, final = _two_passes(tmp_path, monkeypatch, [("left-pad", "1.0+" + token_a),
+                                                            ("left-pad", "1.0+" + token_b)])
+    text = queue_path.read_text(encoding="utf-8")
+    assert "ghp_" not in text and "[REDACTED_TOKEN]" in text
+    queue = json.loads(text)
+    first, second = queue["entries"]
+    assert first["queue_id"] != second["queue_id"]
+    assert QUEUE_ID.match(first["queue_id"]) and QUEUE_ID.match(second["queue_id"])
+    assert first["covers"] == [first["finding"]["id"]]
+    assert second["covers"] == [second["finding"]["id"]]
+    assert first["finding"]["id"] != second["finding"]["id"]
+    verdicts = tmp_path / "verdicts"
+    verdicts.mkdir()
+    (verdicts / ("%s.json" % first["queue_id"])).write_text(json.dumps({
+        "run_id": queue["run_id"], "finding_id": first["finding"]["id"], "covers": first["covers"],
+        "verdict": "REJECTED", "reasoning": "not reachable"}), encoding="utf-8")
+    _code, report = final(verdicts)
+    assert _statuses(report) == {first["finding"]["id"]: "rejected",
+                                 second["finding"]["id"]: "tool_reported"}
+    stats = report["meta"]["coverage"]["verdicts"]
+    assert (stats["queued"], stats["matched"], stats["unanswered"]) == (2, 1, 1)
+    assert report["summary"]["coverage_certified"] is False
+    assert "ghp_" not in json.dumps(report)
+
+
+def test_the_report_schema_says_when_unanswered_is_measured():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "skill", "reference", "report-schema.json")
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    described = only(re.findall(r'"unanswered": \{.*?"description": "([^"]*)"', text, re.S)[-1:])
+    assert described.startswith("Queued findings left without a verdict.")
+    assert "null when no --verdicts-dir was supplied" not in described
+    assert "wrote no verify queue" in described and "with or without --verdicts-dir" in described
+
+
+@pytest.mark.parametrize("change", ["rule", "artifact"])
+def test_with_no_record_the_rule_and_the_artifact_still_keep_two_findings_apart(change):
+    first, second = _no_record("A", 3, "HIGH", False), _no_record("B", 9, "HIGH", False)
+    if change == "rule":
+        second["tool_evidence"]["rule_id"] = "CVE-2"
+    else:
+        second["tool_evidence"]["package_name"] = "right-pad"
+    rows = findings_mod.aggregate_tool_findings([first, second])
+    assert sorted((row["id"], row["occurrences"]) for row in rows) == [("A", 1), ("B", 1)]
+    # ... and with neither changed they are two hits of one row.
+    rows = findings_mod.aggregate_tool_findings([_no_record("A", 3, "HIGH", False),
+                                                 _no_record("B", 9, "HIGH", False)])
+    assert [(row["id"], row["occurrences"]) for row in rows] == [("A", 2)]
+
+
+@pytest.mark.parametrize("echoed, status, checks", [("all", "tool_confirmed", 3),
+                                                    ("one", "tool_reported", 1)])
+def test_an_answer_is_read_against_what_it_covers_once_for_the_slot(monkeypatch, echoed, status,
+                                                                    checks):
+    """The check is as long as the group. Made again for every member it was the
+    square of the group's size: 25 seconds at 8,000 findings."""
+    def run(size):
+        findings = [_f("osv-scanner", ["CVE-1"], file="svc%d/package-lock.json" % n,
+                       fid="F%d" % n) for n in range(size)]
+        entries, _cut = _queue([dict(f) for f in findings])
+        covers = list(entries[0]["covers"]) if echoed == "all" else [entries[0]["asks"]]
+        answer = {"finding_id": entries[0]["asks"], "verdict": "CONFIRMED", "reasoning": "r",
+                  "covers": covers}
+        calls = []
+        original = evidence.covers_defect
+        monkeypatch.setattr(evidence, "covers_defect",
+                            lambda *args: calls.append(1) or original(*args))
+        report = _report(findings, {entries[0]["queue_id"]: answer})
+        monkeypatch.setattr(evidence, "covers_defect", original)
+        assert set(_statuses(report).values()) == {status} and len(_statuses(report)) == size
+        stats = report["meta"]["coverage"]["verdicts"]
+        assert (stats["matched"], stats["misrouted"]) == ((1, 0) if echoed == "all" else (0, 1))
+        return len(calls)
+
+    assert run(3) == run(60) <= checks

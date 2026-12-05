@@ -22,20 +22,29 @@ Three rules, all over the WHOLE run so that input order cannot matter:
   is told apart as it was before it existed, by its rule id and its artifact too, so
   two hits of one rule on one artifact with the same whole record are still one, and
   nothing else is.
+* **A masked record is joined with nothing**, not even its own twin (`_masked`).
+  Redaction runs before grouping, and it turns two different texts into one:
+  `1.0+ghp_A...` and `1.0+ghp_B...` are both `1.0+[REDACTED_TOKEN]`. What two masked
+  records were cannot be compared, so each finding is a group of its own, told from
+  an identical one by its place among them.
 
 The first-party mark is not part of what a record is, and it is not compared here.
 It decides only which pool a finding is grouped in: a marked finding is never
 queued, so it is never grouped with an unmarked one (a mark spares its own finding
-the advisor and no other scanner's).
+the advisor and no other scanner's). The bound of the first rule is counted before
+the pools are made, over marked and unmarked records together.
 
 Versions are compared as written, except PyPI's, whose names and versions have a
 normaliser already (`first_party_advisory`). `1.2` and `1.2.0` of an npm package are
-two groups: that costs an advisor slot and never joins two releases.
+two groups: that costs an advisor slot and never joins two releases. A version says
+which of the two it is (`PEP440`, `RAW`), so no text a scanner writes can spell a
+normalised one.
 """
 import hashlib
+import heapq
 import json
 
-from scripts import evidence, first_party_advisory
+from scripts import evidence, first_party_advisory, redact
 
 #: The most distinct ids one connected group may hold; `evidence.ADVISORY_IDS_MAX`
 #: is the same bound on one record.
@@ -45,7 +54,11 @@ IDS_MAX = evidence.ADVISORY_IDS_MAX
 GROUP_FIELD = "_advisory_group"
 #: One release and a common id; one whole record; the same two for a first-party one.
 RELEASE_PREFIX, RECORD_PREFIX, OWN_PREFIX = "adv-", "rec-", "own-"
+#: How a release's version is compared: by its PEP 440 key, or as it was written.
+PEP440, RAW = "pep440", "raw"
 _PYPI = "PyPI"
+#: Every mask `redact` writes starts so (pinned by tests/test_advisory_groups.py).
+_MASK = "[REDACTED"
 
 
 def _digest(*parts):
@@ -56,17 +69,53 @@ def _digest(*parts):
 
 def release_key(record):
     """(ecosystem, package, version) as compared, or None for a record that is not one
-    release (`evidence.has_release_identity`). As written, except PyPI."""
+    release (`evidence.has_release_identity`). As written, except PyPI.
+
+    The version is `(PEP440, key)` or `(RAW, text)`, never a bare text (#3835 gate 1).
+    A PEP 440 key used to be compared as its `repr`, in the same place as a version
+    kept as written, so a version WRITTEN as that repr
+    (`(0, (1,), None, None, None, None)`) was `1.0`: two releases, one answer."""
     if not evidence.has_release_identity(record):
         return None
     ecosystem, package, version = (record["ecosystem"], record["package"],
-                                   record["version"])
+                                   (RAW, record["version"]))
     if ecosystem == _PYPI:
         package = first_party_advisory.pep503_name(package)
-        key, unkeyable = first_party_advisory.pep440_keyed(version)
+        key, unkeyable = first_party_advisory.pep440_keyed(record["version"])
         if not unkeyable and not isinstance(key, str):
-            version = repr(key)         # a PEP 440 version: its equal spellings agree
+            version = (PEP440, repr(key))   # a PEP 440 version: its equal spellings agree
     return ecosystem, package, version
+
+
+def _strings(value):
+    """Every string value in a JSON value. A record's keys are a fixed set."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for inner in value.values():
+            yield from _strings(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _strings(inner)
+
+
+def _masked(finding, record):
+    """Whether redaction changed, or would change, what tells this finding's advisory
+    from another: its record, its rule id, its artifact or its file (#3835 gate 1).
+
+    Read off the text, because the change happens elsewhere and earlier: a scanner's
+    capture is redacted as it is written (`tool_capture`), and synthesis redacts
+    every finding before it groups any. A text that holds a mask may once have been
+    anything. One that `redact` would still change is not yet what the report will
+    say. Either way the finding is compared with nothing. A scanner that writes
+    `[REDACTED` itself is treated the same, which costs an advisor slot."""
+    location = finding.get("location")
+    texts = list(_strings(record))
+    texts.append(str(evidence.tool_rule_id(finding) or ""))
+    texts.append(evidence.artifact_term(finding) or "")
+    texts.append(str((location.get("file") if isinstance(location, dict) else "") or ""))
+    joined = "\n".join(texts)
+    return _MASK in joined or redact.redact(joined) != joined
 
 
 def _whole(finding, record, own=""):
@@ -87,9 +136,17 @@ def _whole(finding, record, own=""):
 
 def release_digest(ecosystem, package, version, common, own=""):
     """The digest of one release (as compared) and the lowest id common to a group.
-    `own` is the first-party pool's prefix: a marked group and an unmarked one of the
-    same release are two groups, so they are two digests (#3835 r1 F4)."""
-    return _digest(own + RELEASE_PREFIX, ecosystem, package, version, common)
+    `version` is `release_key`'s pair, and both halves are digested. `own` is the
+    first-party pool's prefix: a marked group and an unmarked one of the same release
+    are two groups, so they are two digests (#3835 r1 F4)."""
+    kind, text = version
+    return _digest(own + RELEASE_PREFIX, ecosystem, package, kind, text, common)
+
+
+def _masked_digest(whole, place):
+    """The digest of one masked finding: its whole record (`_whole`, which holds its
+    pool) and its place among the masked findings that read the same."""
+    return _digest("masked-", whole, str(place))
 
 
 def connected(records):
@@ -124,6 +181,7 @@ class Assignment:
         self.over_bound_groups = 0              # connected groups over `IDS_MAX` ids
         self.over_bound_records = 0             # the records in them, plus the next
         self.counted_records = 0                # records whose adapter counted its ids
+        self.masked_records = 0                 # records redaction changed (`_masked`)
 
 
 def _plan(findings):
@@ -139,31 +197,49 @@ def _plan(findings):
             plan.over_bound_records += len(group)
             alone.update(group)
     pools: dict[tuple, list[int]] = {}
+    places: dict[str, int] = {}
     for index, (finding, record) in enumerate(carrying):
         own = OWN_PREFIX if evidence.is_first_party_advisory(finding) else ""
         if "ids_over_bound" in record:
             plan.counted_records += 1
+        if _masked(finding, record):
+            # Joined with nothing: the n-th of the findings that read exactly so.
+            whole = _whole(finding, record, own)
+            place = places[whole] = places.get(whole, -1) + 1
+            plan.masked_records += 1
+            plan.groups[id(finding)] = own + RECORD_PREFIX + _masked_digest(whole, place)
+            continue
         release = None if index in alone else release_key(record)
         if release is None:
             plan.groups[id(finding)] = own + RECORD_PREFIX + _whole(finding, record, own)
         else:
             pools.setdefault((own,) + release, []).append(index)
     for (own, ecosystem, package, version), members in pools.items():
-        left = set(members)
-        while left:
-            held: dict[str, int] = {}
-            for index in left:
-                for one in carrying[index][1]["ids"]:
-                    held[one] = held.get(one, 0) + 1
-            # The id the most records hold, the lowest of those: it is common to every
-            # record taken with it, and no lower id is.
-            common = min(held, key=lambda one: (-held[one], one))
-            taken = {index for index in left if common in carrying[index][1]["ids"]}
+        # The id the most records hold, the lowest of those, is taken first: it is
+        # common to every record taken with it, and no lower id is. Its holders are
+        # one group, and the rest are asked again. One pass (#3835 gate 3): each id's
+        # holders are indexed once, and a heap entry whose count has gone stale is put
+        # back with the count it has now. Counts only fall, so the first entry that
+        # is not stale is the largest.
+        holders: dict[str, set[int]] = {}
+        for index in members:
+            for one in carrying[index][1]["ids"]:
+                holders.setdefault(one, set()).add(index)
+        heap = [(-len(held), one) for one, held in holders.items()]
+        heapq.heapify(heap)
+        while heap:
+            count, common = heapq.heappop(heap)
+            live = len(holders[common])
+            if live != -count:
+                if live:
+                    heapq.heappush(heap, (-live, common))
+                continue
             group = own + RELEASE_PREFIX + release_digest(ecosystem, package, version, common,
                                                           own)
-            for index in taken:
+            for index in sorted(holders[common]):
                 plan.groups[id(carrying[index][0])] = group
-            left -= taken
+                for one in carrying[index][1]["ids"]:
+                    holders[one].discard(index)
     return plan
 
 

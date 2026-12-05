@@ -301,6 +301,13 @@ def load_verify_queue(run_dir):
         return None, ("verify queue is not schema_version %d (it was written by another "
                       "version); run --emit-verify-queue again"
                       % evidence_mod.QUEUE_SCHEMA_VERSION)
+    # ... and a version 2 queue always says which run wrote it (`write_verify_queue`).
+    # The run id is what binds a verdict to this queue and what says the run owed its
+    # findings an answer (`verdicts._verify_owed`), so a queue without one is not read
+    # as a queue that asked for nothing (#3835 gate 3).
+    run_id = loaded.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None, "verify queue has no run_id"
     return loaded, None
 
 

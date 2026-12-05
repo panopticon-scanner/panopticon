@@ -761,8 +761,10 @@ def verify_queue_and_cut(findings, max_verify=None):
             if slot["covers"] is not None:
                 # `asks`: the finding the advisor is handed, whose id it echoes.
                 # `covers`: every finding its answer is for, the handed one included.
+                # ONE list, shared by every entry of the slot and never changed
+                # (#3835 gate 3): a copy each was the square of a group's size.
                 entry["asks"] = str(lead.get("id"))
-                entry["covers"] = list(slot["covers"])
+                entry["covers"] = slot["covers"]
             entries.append(entry)
     return entries, cut
 
