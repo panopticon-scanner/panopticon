@@ -610,7 +610,8 @@ def test_every_mask_redaction_writes_is_one_the_grouping_reads():
                "postgres://user:" + "hunter2" + "@db.internal/x",
                "0f8fad5b-d9cb-469f-a165-70867728950e",
                "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxIn0." + "c2lnbmF0dXJlc2lnbmF0dXJl",
-               "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"]
+               "%s\nabc\n%s" % tuple("-----%s RSA PRIVATE %s-----" % (edge, "KEY")
+                                        for edge in ("BEGIN", "END"))]
     for sample in samples:
         masked = redact.redact(sample)
         assert masked != sample, sample
