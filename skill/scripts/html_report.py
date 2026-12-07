@@ -1172,6 +1172,7 @@ def _render_compare_summary(label, report):
 </div>
 <div class="health-basis">{_escape(health_basis.rendered_note(summary.get('health')))}</div>{delta_note}
 <div class="stat-minis">{stat_cards}</div>
+{_render_compare_counts_note(summary)}
 {host_caps}
 {carve_out}
 {excluded_tools}
@@ -1290,6 +1291,29 @@ def _render_gate_legend(roles):
             "confirmed findings and are what the gate verdict is made of.</div>")
 
 
+def _advisory_counts(summary):
+    """`summary.counts.advisories` (#3748), or None for a report written before it,
+    whose `stats` counts rows."""
+    counts = summary.get("counts") if isinstance(summary, dict) else None
+    block = counts.get("advisories") if isinstance(counts, dict) else None
+    return block if isinstance(block, dict) else None
+
+
+def _render_compare_counts_note(summary):
+    """Under one compare panel's severity counts, what they count (#3840 review). A
+    report from before #3748 counts rows and one from after counts an advisory once,
+    so the same findings read lower in the newer panel with nothing to say why."""
+    block = _advisory_counts(summary)
+    if block is None:
+        return ("<div class='gate-legend'>These counts are rows: this report was written "
+                "before an advisory was counted once (#3748).</div>")
+    counted, rows = block.get("counted"), block.get("rows")
+    if isinstance(counted, int) and isinstance(rows, int) and rows > counted:
+        return ("<div class='gate-legend'>%s advisory(ies) are reported in %s rows; each is "
+                "counted once, at its highest severity.</div>" % (_escape(counted), _escape(rows)))
+    return ""
+
+
 def _render_advisory_note(findings, summary):
     """#3748: under the cards, what they counted once: each advisory reported in more
     than one of the report's rows, with its rows. Empty when every finding was counted
@@ -1340,7 +1364,7 @@ def _gate_card_class(sev, roles):
 
 
 def _gate_card_mark(sev, roles, count):
-    """The text half of the gate mark. Colour alone would not survive a
+    """The text half of the gate mark. `count` is the level's active ROWS. Colour alone would not survive a
     colourblind reader or a black-and-white print, and this is the field that
     says whether a build breaks.
 
@@ -1361,9 +1385,19 @@ def _render_dashboard(report):
     stats = summary.get("stats", {})
     roles = summary.get("gate_severities") or {}
     cards = []
+    findings = report.get("findings", [])
+    # #3840 review: whether a level holds anything is read off its ROWS. `stats`
+    # counts an advisory once (#3748), so a level can count 0 and hold rows.
+    held = {sev: 0 for sev in _SEV_ORDER}
+    for finding in findings if isinstance(findings, list) else []:
+        if isinstance(finding, dict) and finding.get("severity") in held:
+            held[finding["severity"]] += 1
     for sev in _SEV_ORDER:
         count = int(stats.get(sev.lower(), 0)) if isinstance(stats, dict) else 0
-        mark = _gate_card_mark(sev, roles, count)
+        mark = _gate_card_mark(sev, roles, held[sev])
+        if held[sev] != count:
+            rows_text = "%d row%s" % (held[sev], "" if held[sev] == 1 else "s")
+            mark = "%s; %s" % (rows_text, mark) if mark else rows_text
         mark_html = (f"<div class='stat-gate'>{_escape(mark)}</div>" if mark
                      else "<div class='stat-gate stat-gate-spacer'></div>")
         cards.append(
@@ -1376,7 +1410,6 @@ def _render_dashboard(report):
     top = summary.get("top_issues", [])[:3]
     top_list = "\n".join(f"<li>{_escape(t)}</li>" for t in top) or "<li>None</li>"
 
-    findings = report.get("findings", [])
     severity_rows = [(sev, int(stats.get(sev.lower(), 0))) for sev in _SEV_ORDER]
     panel_rows = list(_panel_counts(findings).items())
     category_rows = _top_category_counts(findings)

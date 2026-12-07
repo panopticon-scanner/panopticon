@@ -440,3 +440,119 @@ def test_a_report_with_and_without_advisories_is_valid(rows):
     for row in report["findings"]:
         if "advisory" in row:
             jsonschema.validate(row["advisory"], item)
+
+
+# ---- #3840 review round 1 ----
+
+def _spanning():
+    """One advisory whose rows span two levels in play under `--fail-on high`."""
+    return _three_rows(("CRITICAL", "HIGH", "HIGH"))
+
+
+def _severity_lines(text):
+    return {line.split(":")[0].strip("-* "): line for line in text.splitlines()
+            if line.startswith("- ") and line.split(":")[0].strip("-* ") in
+            ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")}
+
+
+def _card(page, severity):
+    start = page.index("<div class='stat-label'>%s</div>" % severity)
+    return page[start:page.index("</div></div>", start)]
+
+
+def test_a_level_that_counts_nothing_and_holds_rows_is_not_none_found():
+    """F1. The advisory is counted under CRITICAL alone, and the marks read the
+    count: HIGH said `0, in play, none found` with two active HIGH rows."""
+    report = _report(_spanning(), {})
+    assert report["summary"]["gate"] == "INCONCLUSIVE" and _stats(report) == {"critical": 1}
+    lines = _severity_lines(render_mod.render_summary(report))
+    assert "HIGH: 0 (2 rows)" in lines["HIGH"] and "none found" not in lines["HIGH"]
+    assert "in play, nothing confirmed here" in lines["HIGH"]
+    assert "CRITICAL: 1**" in lines["CRITICAL"] and "row" not in lines["CRITICAL"]
+    page = html_report.render(report)
+    high = _card(page, "HIGH")
+    assert "<div class='stat-value'>0</div>" in high
+    assert "2 rows; in play, none confirmed" in high and "none found" not in high
+    assert "row" not in _card(page, "CRITICAL")
+
+
+def test_a_level_that_fails_the_gate_shows_its_rows_beside_a_count_of_nothing():
+    """F1. With one HIGH row confirmed the summary said `HIGH: 0, FAILS THE GATE`."""
+    rows = _spanning()
+    queue = _queue_ids(rows)
+    report = _report(rows, {queue[rows[1]["id"]]: {
+        "finding_id": rows[1]["id"], "verdict": "CONFIRMED", "reasoning": "reachable"}})
+    assert report["summary"]["gate"] == "FAIL" and _stats(report) == {"critical": 1}
+    assert report["summary"]["gate_severities"]["contributing"] == ["HIGH"]
+    lines = _severity_lines(render_mod.render_summary(report))
+    assert "**HIGH: 0 (2 rows)**" in lines["HIGH"] and "FAILS THE GATE" in lines["HIGH"]
+    high = _card(html_report.render(report), "HIGH")
+    assert "2 rows; fails gate" in high
+
+
+def test_a_level_with_no_rows_in_play_still_reads_none_found():
+    report = _report([_other("CRITICAL")], {})
+    lines = _severity_lines(render_mod.render_summary(report))
+    assert "HIGH: 0**" in lines["HIGH"] and "in play, none found" in lines["HIGH"]
+    assert "in play, none found" in _card(html_report.render(report), "HIGH")
+    # One row per advisory: a count is its rows, and no level shows both.
+    assert "row" not in "".join(lines.values())
+
+
+def test_the_severity_block_without_rows_reads_the_count_as_before():
+    roles = {"fail_on": "HIGH", "in_play": ["CRITICAL", "HIGH"], "contributing": []}
+    block = render_mod._render_severity_block({"critical": 0, "high": 2}, roles)
+    assert "- **CRITICAL: 0** \u2014 in play, none found" in block
+    assert not any("row" in line for line in block)
+    assert render_mod.rows_by_severity([{"severity": "HIGH"}, {"severity": "odd"}, "x"]) == {
+        "CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}
+
+
+def test_the_compare_page_says_what_each_reports_counts_are():
+    """F2. A report from before the change counts rows; beside a newer one the
+    criticals fell with nothing to say why."""
+    head = _report(_three_rows(), {})
+    base = json.loads(json.dumps(head))
+    del base["summary"]["counts"]["advisories"]
+    base["summary"]["stats"]["critical"] = 3
+    page = html_report.render(head, compare_report=base)
+    assert page.count("These counts are rows: this report was written before") == 1
+    assert page.count("1 advisory(ies) are reported in 3 rows; each is counted once") == 1
+    # Two reports of one kind, with nothing counted once, say nothing.
+    plain = _report([_claim()], {})
+    page = html_report.render(plain, compare_report=json.loads(json.dumps(plain)))
+    assert "These counts are rows" not in page and "advisory(ies) are reported" not in page
+
+
+def test_an_assignment_made_from_other_findings_is_refused():
+    """F3. Any value passed as the assignment skipped the grouping."""
+    import copy
+
+    import scripts.synth.corroborate as corroborate
+    import scripts.synth.findings as findings_mod
+    rows = _three_rows()
+    plan = groups.assign(rows)
+    assert plan.is_of(rows) and plan.is_of(list(reversed(rows)))
+    assert len(findings_mod.aggregate_tool_findings(rows, plan)) == 3
+    for other, why in (
+            (copy.deepcopy(rows), "copies"),
+            (rows[:2], "one fewer"),
+            (rows + [_other()], "one more"),
+            (_three_rows(), "the same content, never assigned")):
+        with pytest.raises(ValueError, match="not made from these findings"):
+            findings_mod.aggregate_tool_findings(other, plan)
+        with pytest.raises(ValueError):
+            corroborate.prepare_for_queue(other, None, plan)
+    # A stamp changed after the assignment.
+    for field in (groups.GROUP_FIELD, groups.LABEL_FIELD):
+        rows = _three_rows()
+        plan = groups.assign(rows)
+        rows[0][field] = "0123456789abcdef"
+        with pytest.raises(ValueError):
+            findings_mod.aggregate_tool_findings(rows, plan)
+    rows = _three_rows()
+    plan = groups.assign(rows)
+    del rows[1][groups.LABEL_FIELD]
+    assert not plan.is_of(rows)
+    with pytest.raises(AttributeError):
+        findings_mod.aggregate_tool_findings(_three_rows(), True)

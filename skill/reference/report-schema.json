@@ -1571,7 +1571,7 @@
         },
         "stats_population": {
           "type": "string",
-          "description": "Which finding population summary.stats counts. 'active' = non-rejected findings (== findings[]).",
+          "description": "Which finding population summary.stats counts. 'active' = non-rejected findings (== findings[]). #3748: the population, not the total: stats counts an advisory once, so its sum can be below len(findings[]); `counts.advisories` reconciles them.",
           "enum": [
             "active"
           ]
@@ -1618,7 +1618,7 @@
             },
             "advisories": {
               "type": "object",
-              "description": "#3748: what reconciles `stats` with the rows. `stats` counts one advisory once, at the highest severity among its active rows, so sum(stats) == active - rows + counted. The last four are what the grouping left unjoined, counted over the run's scanner records before they were collapsed into rows; each such record is counted by itself, so `stats` is never above `active` and equals it when `rows == counted`.",
+              "description": "#3748: what reconciles `stats` with the rows. `stats` counts one advisory once, at the highest severity among its active rows, so, for findings of a known severity, sum(stats) == active - rows + counted (a finding whose severity is not one of the five is in no `stats` level, as before). The last four are what the grouping left unjoined, counted over the run's scanner records before they were collapsed into rows; each such record is counted by itself, so `stats` is never above `active` and equals it when `rows == counted`.",
               "required": ["counted", "rows", "over_bound_groups", "over_bound_records", "counted_records", "masked_records"],
               "additionalProperties": false,
               "properties": {
@@ -2022,7 +2022,7 @@
           "advisory": {
             "type": "string",
             "pattern": "^[0-9a-f]{16}$",
-            "description": "#3748: which advisory this scanner finding is counted as. Every row of one advisory carries the same value, whatever package, version, scanner, file or pool (first-party, outside the scan mount) reported it; one advisory means overlapping advisory id sets, closed transitively (`tool_evidence.advisory_record.ids`). A digest of those ids over the whole run, never the ids, and not stable between runs whose scanners report different ids. Absent on a finding that is counted by itself: one with no advisory record or no ids, one whose record redaction masked, and one in a group over the id bound. `summary.stats` counts each value once."
+            "description": "#3748: which advisory this scanner finding is counted as. Every row of one advisory carries the same value, whatever package, version, scanner, file or pool (first-party, outside the scan mount) reported it; one advisory means overlapping advisory id sets, closed transitively (`tool_evidence.advisory_record.ids`). A digest of those ids over the whole run, never the ids, and not stable between runs whose scanners report different ids: a record that joins two advisories changes the value of both. Values are made over every scanner record of the run, rejected ones included, so a rejected row can still join two advisories in the count; the count is for display and no verdict or gate reads it. Absent on a finding that is counted by itself: one with no advisory record or no ids, one whose record redaction masked, and one in a group over the id bound. `summary.stats` counts each value once."
           },
           "occurrences": {
             "type": "integer",

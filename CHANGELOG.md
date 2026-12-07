@@ -21,6 +21,12 @@
     `over_bound_groups`, `over_bound_records`, `counted_records` and `masked_records`.
     Scanner findings gain `advisory`. The terminal summary and the page list the rows of each
     advisory that was counted once, and say how many records were counted by themselves.
+  - **The gate marks beside the counts read rows.** An advisory with one CRITICAL row and two
+    HIGH rows is counted under CRITICAL alone. "In play, none found" and "fails the gate" are
+    decided from the rows a level holds, and a level whose count and rows differ shows both
+    (`HIGH: 0 (2 rows)`), so a level never reads as clear, or as failing with a count of 0,
+    against its own rows. The `--compare` page says, under each report's counts, when they
+    are rows (a report written before this change) and when advisories were counted once.
   - **What does not change:** the rows, their ids, fingerprints and verdicts; the gate and
     `gate_severities`; `evidence_stats`; `counts.active`, `discarded` and `total`; and the
     health score and the letter, which still weigh every row. An agent's own finding of the

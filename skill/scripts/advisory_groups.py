@@ -212,12 +212,27 @@ class Assignment:
     """What `assign` decided: each finding's group, and what was left unjoined."""
 
     def __init__(self):
+        self.assigned: set[int] = set()         # id() of each finding `assign` went over
         self.groups: dict[int, str] = {}        # id(finding) -> its group
         self.labels: dict[int, str] = {}        # id(finding) -> its advisory (#3748)
         self.over_bound_groups = 0              # connected groups over `IDS_MAX` ids
         self.over_bound_records = 0             # the records in them, plus the next
         self.counted_records = 0                # records whose adapter counted its ids
         self.masked_records = 0                 # records redaction changed (`_masked`)
+
+    def is_of(self, findings):
+        """Whether these findings carry exactly the stamps this assignment gave them:
+        the same findings, in any order, none added, and no stamp changed since."""
+        seen = set()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            seen.add(id(finding))
+            if (id(finding) not in self.assigned
+                    or finding.get(GROUP_FIELD) != self.groups.get(id(finding))
+                    or finding.get(LABEL_FIELD) != self.labels.get(id(finding))):
+                return False
+        return seen == self.assigned
 
     def unjoined(self):
         """What was left unjoined, as the report discloses it (#3748): scanner
@@ -312,6 +327,7 @@ def assign(findings):
     for finding in findings:
         if not isinstance(finding, dict):
             continue
+        plan.assigned.add(id(finding))
         group = plan.groups.get(id(finding))
         if group is None:
             finding.pop(GROUP_FIELD, None)

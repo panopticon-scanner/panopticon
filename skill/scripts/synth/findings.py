@@ -684,6 +684,10 @@ def aggregate_tool_findings(findings, assignment=None):
     on a later hit of a rule is now its own row beside the scanner finding's, not
     `reinforced` by it (corroboration without the move is #3734). The shown line is
     the same on every run.
+
+    `assignment` (#3748) is `advisory_groups.assign(findings)` when the caller made
+    it already and keeps it. It is used only if it is of these findings as they
+    stand; anything else raises ValueError.
     """
     def _sort_key(f):
         loc = f.get("location") or {}
@@ -703,8 +707,13 @@ def aggregate_tool_findings(findings, assignment=None):
                 _sev_rank(f), str(f.get("source") or ""), str(version or ""),
                 str(f.get("title") or ""))
 
-    if assignment is None:      # else the caller assigned these findings, and kept it
+    if assignment is None:
         advisory_groups.assign(findings)
+    elif not assignment.is_of(findings):
+        # #3840 review: the caller's assignment is used only when it is of THESE
+        # findings as they stand. Another list's, or one made before a stamp
+        # changed, would leave groups that a fresh assignment does not give.
+        raise ValueError("the advisory assignment was not made from these findings")
     out = []
     groups: dict[tuple[str, str, str, str, str | None, bool, bool, str | None],
                  list[dict[str, Any]]] = {}

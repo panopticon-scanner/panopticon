@@ -83,7 +83,10 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   pools reported it. Its rows stay, each with its own answer, and each carries the same `advisory`
   value (a digest of the ids). `summary.counts.advisories` reconciles the count with the rows and
   says how many records were counted by themselves: masked, or over the 32-id bound. The gate,
-  the health score and `evidence_stats` still read rows. A verdict that lands unloadable (a
+  the health score and `evidence_stats` still read rows, and so do the gate marks beside the
+  counts: a level that counts 0 and holds rows says so (`HIGH: 0 (2 rows)`). The values are made
+  over every scanner record, so a rejected row can still join two advisories in the count; the
+  count is for display, and no verdict or gate reads it. A verdict that lands unloadable (a
   parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
