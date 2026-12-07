@@ -4,6 +4,7 @@ import os
 import sys
 import uuid
 
+import scripts.advisory_data as advisory_data
 import scripts.host_disclosure as host_disclosure
 import scripts.hosts as hosts
 import scripts.inert as inert
@@ -11,6 +12,8 @@ import scripts.redact as redact
 import scripts.safe_write as safe_write
 import scripts.build_disclosure as build_disclosure
 import scripts.config_schema as config_schema
+import scripts.evidence as evidence_mod
+import scripts.tolerant_json as tolerant_json
 import scripts.tool_cleanup as tool_cleanup
 import scripts.tools.base as tool_base
 from . import coverage_io as coverage_io
@@ -20,22 +23,96 @@ from . import health_basis as health_basis_mod
 from . import integrity as integrity_mod
 
 
-def _grade_text(summary):
-    """The grade as displayed: the letter, a provisional letter, or n/a.
+# #3754: the terminal lines for `meta.severity_ceiling` and `meta.severity_outside_range`.
+_CEILING_LINE = ("**Lowered to the domain's ceiling:** %d agent finding(s) rated above what "
+                 "their code's domain allows (%s)")
+_OUTSIDE_LINE = ("**Rated above the domain's range:** %d agent finding(s) with no catalog "
+                 "code, rated above their reviewer's domain ceiling and left as rated (%s)")
 
-    Three-way because the grade now derives from health, which is None when no
-    reviewed file was readable. "None (provisional)" -- what the old two-way
-    format produced for that case -- reads as a grade rather than as the absence
-    of one.
-    """
-    cap = grading_mod.grade_cap_note(summary)
-    if summary.get("overall_grade"):
-        return summary["overall_grade"] + (" (%s)" % cap if cap else "")
-    if summary.get("provisional_grade"):
-        return "%s (provisional%s)" % (summary["provisional_grade"],
-                                       _shortfall_suffix(summary)
-                                       + ("; %s" % cap if cap else ""))
-    return "n/a (no reviewed lines of code to grade)"
+
+def held_back(summary):
+    """Is this result held back: a band the run did not earn the right to state?
+
+    #3672: the JSON still records that as `provisional_grade` with no `overall_grade`
+    (an incomplete panel, a non-default scan profile, undone verify work). The band is
+    no longer shown to a person; that the result is provisional, and why, still is,
+    beside the health score."""
+    return bool(summary.get("provisional_grade")) and not summary.get("overall_grade")
+
+
+def health_score_text(summary, provisional):
+    """The health score as the headline states it (#3672): "63.2 / 100", or "n/a" when
+    the report has no score, then "(provisional; <each undone piece of verify work>)"
+    when `provisional`. The reason for an n/a is the health line's to give."""
+    health = summary.get("health")
+    score = ("n/a" if not isinstance(health, dict) or health.get("score") is None
+             else "%s / 100" % health["score"])
+    # Provisional is said with or without a score: on the compare panel this text is
+    # the only sign that a result is held back.
+    return score + (" (provisional%s)" % _shortfall_suffix(summary) if provisional else "")
+
+
+_UNCONFIRMED_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def unconfirmed_text(summary):
+    """#3750: what `summary.if_confirmed` says, as the headline's next line states it:
+    "1 CRITICAL: health 41.0 / 100 if confirmed", or with several "3 unconfirmed, the
+    worst 2 CRITICAL: ...". None when there is no such field or it is malformed. The
+    letter it also carries is not printed: the score leads (#3672)."""
+    said = summary.get("if_confirmed") if isinstance(summary, dict) else None
+    if not isinstance(said, dict):
+        return None
+    health, severity = said.get("health"), said.get("severity")
+    count, total = said.get("count"), said.get("total")
+    if (not isinstance(health, (int, float)) or isinstance(health, bool)
+            or severity not in _UNCONFIRMED_SEVERITIES
+            or not isinstance(count, int) or not isinstance(total, int)):
+        return None
+    who = ("%d %s" % (count, severity) if count == total
+           else "%d unconfirmed, the worst %d %s" % (total, count, severity))
+    return "%s: health %s / 100 if confirmed" % (who, health)
+
+
+def _without_prefix(text, prefix):
+    """`text` without a leading `prefix`: the line's own label already says it."""
+    return text[len(prefix):] if text.startswith(prefix) else text
+
+
+# #3736: delta review (a review of a diff) was withdrawn in 5.4 and its code removed in
+# 5.5. A report one of those runs wrote can still be opened, compared or re-rendered,
+# and read with no sign of it a gate that judged a diff would pass for a
+# whole-repository result. This is the whole of what is said: fixed text, nothing
+# copied from the report.
+DELTA_REVIEW_NOTE = ("this report was made by a delta review, which was withdrawn in 5.4 and "
+                     "removed in 5.5. It reviewed a diff, and by default its gate judged only "
+                     "findings on changed lines. It is not a whole-repository result.")
+
+
+def was_delta_review(report):
+    """Was `report` written by a delta review? Its `meta.coverage.delta` block or its
+    `summary.delta` counts are there and hold something. Reports written since 5.5
+    carry neither key; a whole-repository report from before carries both as null."""
+    if not isinstance(report, dict):
+        return False
+    meta, summary = report.get("meta"), report.get("summary")
+    coverage = meta.get("coverage") if isinstance(meta, dict) else None
+    return bool((isinstance(coverage, dict) and coverage.get("delta"))
+                or (isinstance(summary, dict) and summary.get("delta")))
+
+
+def coverage_note_text(summary):
+    """`summary.coverage_note` when it is text and not empty, as one inert line, else
+    None (#3672, from #3648). Both renderers print it as its own line only where no
+    other line carries it: after the NOT CERTIFIED line and the provisional line have
+    had their turn. Not bounded: a note can carry several reasons, and each matters."""
+    note = summary.get("coverage_note")
+    return _one_line(note) if isinstance(note, str) and note else None
+
+
+def coverage_note_line(summary):
+    note = coverage_note_text(summary)
+    return None if note is None else "**Coverage note:** %s" % note
 
 
 def parts_line(report):
@@ -67,8 +144,8 @@ def shortfall_list(summary):
 
 
 def _shortfall_suffix(summary):
-    """#3667: "; 145 tool findings unanswered by their advisors" -- why a letter
-    is held back for undone verify work, said beside the letter itself."""
+    """#3667: "; 145 tool findings unanswered by their advisors" -- why a result
+    is held back for undone verify work, said beside the health score (#3672)."""
     return "".join("; " + tool_base.inert_text(r) for r in shortfall_list(summary))
 
 def _render_severity_block(stats, roles, gate_eligible_stats=None):
@@ -101,24 +178,6 @@ def _render_severity_block(stats, roles, gate_eligible_stats=None):
         else:
             lines.append("- %s" % label)
     return lines
-
-def _health_headline(health):
-    """The health index as a headline field, or None when unavailable.
-
-    The numeric score appears beside Grade/Risk/Gate. The letter grade is
-    banded from the same health score, then capped by the worst confirmed
-    severity (#3652: CRITICAL caps at D, HIGH at B), so the letter can sit
-    below the band this score implies; the grade text discloses the cap. With no reviewed lines to grade, health
-    is unavailable and the displayed grade is n/a. The numeric score preserves
-    detail within a grade; incomplete coverage can make the grade provisional.
-
-    Rendered "N / 100" makes the scale explicit. Health and its grade bands
-    describe code health; the severity/evidence policy determines the gate.
-    This function only formats the already-computed score.
-    """
-    if not isinstance(health, dict) or health.get("score") is None:
-        return None
-    return "**Health:** %s / 100" % health["score"]
 
 def _render_health(health):
     """One-line health summary (#1146): score plus the clean-LoC and
@@ -231,10 +290,71 @@ def _suppressed_gated_line(gated):
     return ("**Tool findings suppressed but GATED:** %s \u2014 withheld from the "
             "report body by controlled source-scope rules, and counted toward THIS "
             "RUN's gate, risk level and health "
-            "grade anyway (`--security redteam`, and CRITICAL or secret-class "
+            "anyway (`--security redteam`, and CRITICAL or secret-class "
             "per #1578 policy C). A gate verdict here may rest on "
             "findings this report does not list"
             % coverage_io.venv_tally(rows, MARKER_VENV_PREFIX))
+
+
+def _count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _names(value):
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
+def unpinned_rows(block):
+    """`[(tool, sentence)]` for `meta.coverage.tools_unpinned` (#3749), one per manifest:
+    what could not be matched, and to what. Shared with the HTML page so the two say the
+    same thing. Tolerant of a malformed or absent block: a row it cannot read is left out."""
+    rows = []
+    for tool, manifests in sorted(block.items()) if isinstance(block, dict) else ():
+        for row in manifests if isinstance(manifests, list) else ():
+            if not (isinstance(tool, str) and isinstance(row, dict)
+                    and isinstance(row.get("manifest"), str)
+                    and _names(row.get("packages")) and _names(row.get("ids"))
+                    and all(_count(row.get(key))
+                            for key in ("advisories", "packages_more", "ids_more"))):
+                continue
+            requirements = len(row["packages"]) + row["packages_more"]
+            rows.append((tool, "%d requirement%s in %s ha%s no pinned version, so %d advisor%s "
+                         "could not be matched to an installed version (%s: %s)" % (
+                             requirements, "" if requirements == 1 else "s", row["manifest"],
+                             "s" if requirements == 1 else "ve", row["advisories"],
+                             "y" if row["advisories"] == 1 else "ies",
+                             _named(row["packages"], row["packages_more"]),
+                             _named(row["ids"], row["ids_more"]))))
+    return rows
+
+
+def _named(names, more):
+    return ", ".join(names) + (" +%d more" % more if more else "")
+
+
+_UNPINNED_LINE = ("**Unpinned requirements (%s):** %s. These are not findings: pin the "
+                  "requirement to have it audited")
+
+
+def _unpinned_lines(block):
+    """#3749: one summary line per manifest with unpinned requirements. Not findings, and
+    not a change to certification: the report says what the scanner could not tell."""
+    return [_UNPINNED_LINE % row for row in unpinned_rows(block)]
+
+
+def _context_not_gated_line(counts):
+    """#3755: scanner findings that are in the report and that this run's gate did not
+    count, because of where they are. Silent when there are none, and on a report from
+    before the rule."""
+    rows = _suppressed_rows(counts)
+    if not rows:
+        return ""
+    total = sum(n for _rule, n in rows)
+    return ("**Not counted toward the gate:** %d scanner finding%s in a test path or dev-only "
+            "manifest %s reported and not counted toward the gate or health (%s). "
+            "`--security redteam` counts those that are CRITICAL or secret-class"
+            % (total, "" if total == 1 else "s", "is" if total == 1 else "are",
+               "; ".join("%s: %d" % row for row in rows)))
 
 
 def _code_span(text):
@@ -373,14 +493,52 @@ def _cfg_value(value):
     return tool_base.inert_text(value, limit=_CFG_VALUE_MAX)
 
 
+def _one_line(text):
+    """Foreign text as part of one summary line: whitespace runs are one space and
+    every other control character is spelled (`inert.inert_spelling`)."""
+    return inert.inert_spelling(" ".join(str(text).split()))
+
+
+_REJECTED_SCANNER_NOTE = ("An advisor answered REJECTED, so these are not counted by the gate "
+                          "or health. Each is one advisor's reading of a scanner finding; "
+                          "check it.")
+
+
+def rejected_scanner_lines(listed):
+    """The summary section for `meta.rejected_scanner_findings` (#3756), or [].
+
+    One line per row. The advisor's reasoning is an agent's text about the target
+    and the title is a scanner's, so neither may start a line of its own."""
+    if not isinstance(listed, dict) or not listed.get("rows"):
+        return []
+    rows, count = listed["rows"], listed.get("count") or len(listed["rows"])
+    lines = ["", "## Rejected scanner findings (HIGH and above): %d" % count,
+             _REJECTED_SCANNER_NOTE]
+    for row in rows:
+        hits = row.get("occurrences") or 1
+        lines.append("- `[%s]` **%s** %s:%s (%s %s%s) — advisor: %s" % (
+            row.get("severity", ""), _one_line(row.get("title", "")),
+            _one_line(row.get("file") or "?"),
+            row.get("line_start") if row.get("line_start") is not None else "?",
+            _one_line(row.get("tool", "")), _one_line(row.get("rule", "")),
+            ", %d hits" % hits if hits > 1 else "",
+            _one_line(row.get("reasoning") or "no reasoning given")))
+    if count > len(rows):
+        lines.append("... and %d more, in the report's discarded claims." % (count - len(rows)))
+    return lines
+
+
 def render_summary(report):
-    """Render markdown summary of report with grades, stats, groups, and top findings."""
+    """Render the markdown summary of a report: the health score, risk and gate, then
+    stats, groups and top findings. #3672: no letter grade; the JSON keeps it."""
     s = report["summary"]
     gate_mode = report["meta"].get("gate_security_mode")
     health_line = _render_health(s.get("health"))
     basis_note = health_basis_mod.rendered_note(s.get("health"))
     unscored = report["meta"].get("cvss_unscored") or []      # #3162
     capped = report["meta"].get("severity_capped") or {}      # #3231
+    ceilinged = report["meta"].get("severity_ceiling") or {}  # #3754
+    outside = report["meta"].get("severity_outside_range") or []
     fallbacks = report["meta"].get("model_substitutions") or []   # #3582
     lines = [
         # #1829 SEC-798292895: belt and braces for the two fields the
@@ -390,13 +548,14 @@ def render_summary(report):
         "# panopticon — %s" % tool_base.inert_text(report["meta"]["target"],
                                                  mode="path"),
         "",
-        "**Grade:** %s  **Risk:** %s  **Gate:** %s%s%s" % (
-            _grade_text(s),
+        "**Health:** %s  **Risk:** %s  **Gate:** %s%s" % (
+            health_score_text(s, held_back(s)),
             s["risk_level"] or "unknown", s["gate"],
-            " (%s)" % gate_mode if gate_mode else "",
-            ("  " + _health_headline(s.get("health"))) if _health_headline(s.get("health")) else ""),
+            " (%s)" % gate_mode if gate_mode else ""),
         "",
-        "**Grade basis:** %s" % tool_base.inert_text(basis_note),
+        *(["**Unconfirmed:** %s" % unconfirmed, ""] if (unconfirmed := unconfirmed_text(s))
+          else []),
+        "**Health basis:** %s" % tool_base.inert_text(basis_note),
         "",
     ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities")) + [
         "",
@@ -408,6 +567,11 @@ def render_summary(report):
         % len(unscored), ""] if unscored else []) + ([
         "**Capped at MEDIUM:** %d unconfirmed claim(s) (%s)" % (sum(map(len, capped.values())), ", ".join(
             "%s %d" % (k.replace("_", " "), len(v)) for k, v in sorted(capped.items()))), ""] if capped else []) + ([
+        _CEILING_LINE % (sum(map(len, ceilinged.values())), ", ".join(
+            "%s %d" % (k, len(v)) for k, v in sorted(ceilinged.items()))), ""]
+        if ceilinged else []) + ([
+        _OUTSIDE_LINE % (len(outside), ", ".join(outside[:5]) + (" ..." if len(outside) > 5 else "")), ""]
+        if outside else []) + ([
         "**Model fallbacks:** %d dispatch(es) ran on a fallback, not the requested model (%s)" % (
             len(fallbacks), "; ".join(sorted({tool_base.inert_text(
                 "%s -> %s (%s)" % (f.get("requested"), f.get("bound"), f.get("reason")))
@@ -424,7 +588,10 @@ def render_summary(report):
                 for p, v in sorted(panels.items())))
         tools = div.get("tools") or {}
         if tools:
-            parts.append("tools " + ", ".join(sorted(tools)))
+            # #3766: a capture's basename, a scout's request, a manifest's list --
+            # none of these names is ours, and this is one line.
+            parts.append("tools " + ", ".join(
+                inert.inert_spelling(str(t)) for t in sorted(tools)))
         # #1644: the divergence map details a MEASURED gap; an unmeasurable one (an
         # unreadable tools manifest leaves both maps empty) is named by `coverage_note`.
         # A PEER of the divergence parts, not their fallback (#2013 review M5): a run
@@ -433,10 +600,13 @@ def render_summary(report):
             parts.append(s["coverage_note"])
         lines.insert(3, "**Coverage:** NOT CERTIFIED — %s"
                      % ("; ".join(parts) or "incomplete"))
-    elif s.get("provisional_grade") and not s.get("overall_grade") and s.get("coverage_note"):
-        # #1495: coverage is certified but the letter is held back (a non-default scan profile),
-        # so the reason is not in a NOT CERTIFIED line; say it beside the grade.
-        lines.insert(3, "**Grade provisional:** %s" % s["coverage_note"])
+    elif held_back(s) and s.get("coverage_note"):
+        # #1495: coverage is certified but the result is held back (a non-default scan
+        # profile), so the reason is not in a NOT CERTIFIED line; say it beside the score.
+        lines.insert(3, "**Health provisional:** %s" % _one_line(
+            _without_prefix(str(s["coverage_note"]), grading_mod.PROVISIONAL_PREFIX)))
+    elif coverage_note_line(s):
+        lines.insert(3, coverage_note_line(s))
     split = parts_line(report)
     if split:
         lines.insert(3, "**Report parts:** %s" % split)
@@ -457,6 +627,11 @@ def render_summary(report):
                            _cov.get("tools_suppressed_not_gated"))
     if sup:
         lines.insert(3, sup)
+    context = _context_not_gated_line(_cov.get("tools_context_not_gated"))
+    if context:
+        lines.insert(3, context)
+    for unpinned in reversed(_unpinned_lines(_cov.get("tools_unpinned"))):
+        lines.insert(3, unpinned)
     # #1701: inserted AFTER the line above so it lands ABOVE it -- a count that
     # moved this run's gate outranks a count that did not.
     sup_gated = _suppressed_gated_line(_cov.get("tools_suppressed_gated"))
@@ -467,6 +642,14 @@ def render_summary(report):
         _cov.get("language_detection_skips"))
     if cleanup:
         lines.insert(3, cleanup)
+    # #3798: how old the scanners' advisory data was. The warning lands above the
+    # dates, and neither moves the gate or certification.
+    advisory = advisory_data.line(_cov.get("advisory_data"))
+    if advisory:
+        lines.insert(3, "**Advisory data:** %s" % advisory)
+    stale = advisory_data.warning(_cov.get("advisory_data"))
+    if stale:
+        lines.insert(3, "**Advisory data warning:** %s" % stale)
     for line in reversed(build_disclosure.not_run_lines(_cov)):   # #3265
         lines.insert(3, "**Tool not run:** %s" % line)
     lines[3:3] = ["**Provenance:** %s" % _code_span(line)        # #3270
@@ -532,31 +715,17 @@ def render_summary(report):
         if "%s" in body:
             body = body % integrity_mod.evidence_text(key, value)
         lines.insert(3, "**%s:** %s" % ("Integrity" if spec.sinks else "Note", body))
-    delta = s.get("delta")
-    if delta:
-        on = delta.get("on_diff") or {}
-        pre = delta.get("pre_existing") or {}
-        delta_lines = [
-            "**On-diff:** " + (", ".join(
-                "%s %d" % (k.upper(), v) for k, v in on.items() if v) or "none"),
-            "",
-            "**Pre-existing (files you touched, not gating):** " + (", ".join(
-                "%s %d" % (k.upper(), v) for k, v in pre.items() if v) or "none"),
-        ]
-        high_plus = (pre.get("critical", 0) or 0) + (pre.get("high", 0) or 0)
-        if high_plus:
-            delta_lines.append("")
-            delta_lines.append(
-                "⚠ %d pre-existing HIGH+ issue(s) in files you touched "
-                "— strongly recommend fixing before merge "
-                "(not gating this change)." % high_plus)
-        delta_lines.append("")
-        groups_idx = lines.index("## Groups")
-        lines[groups_idx:groups_idx] = delta_lines
+    # #3736: a report an earlier build made by a delta review still renders. Nothing of
+    # the delta is drawn; one fixed line says what kind of report this is.
+    if was_delta_review(report):
+        lines.insert(3, "**Delta review:** %s" % DELTA_REVIEW_NOTE)
     for g in report["groups"]:
-        pg = g["panel_grades"]
-        grades = " / ".join("%s %s" % (p, pg[p]) for p in findings_mod.PANEL_ORDER)
-        lines.append("- **%s** — %s" % (tool_base.inert_text(g["name"]), grades))
+        # #3672: the worst gate-eligible severity per panel, read back from the stored
+        # rollup letter. The JSON keeps `panel_grades`.
+        pg = g.get("panel_grades") if isinstance(g.get("panel_grades"), dict) else {}
+        worst = " / ".join("%s %s" % (p, grading_mod.worst_severity_of(pg.get(p)))
+                           for p in findings_mod.PANEL_ORDER)
+        lines.append("- **%s** — %s" % (tool_base.inert_text(g["name"]), worst))
     lines.append("")
     lines.append("## Top findings")
     for f in sorted(report["findings"], key=findings_mod._issue_sort)[:10]:
@@ -577,6 +746,7 @@ def render_summary(report):
         lines.append("- `[%s]` **%s** %s (%s) [%s·%s%s]%s" % (
             f["severity"], f.get("title", ""), where, f["confidence"], ev_status,
             f.get("panel", ""), cor, suffix))
+    lines.extend(rejected_scanner_lines(report["meta"].get("rejected_scanner_findings")))
     integ = (report.get("cross_panel") or {}).get("integration_findings") or []
     if integ:
         lines.append("")
@@ -612,7 +782,7 @@ def redact_report_secrets(report):
     already copied finding titles into `summary.top_issues` and
     `groups[].key_findings`, so a token in a title survived into the summary
     and the HTML. Walking the whole tree makes the backstop total: `meta`,
-    `summary`, `groups`, `cross_panel`, `delta` and anything a future producer
+    `summary`, `groups`, `cross_panel` and anything a future producer
     adds are covered without being named here. Structured fields are safe by
     construction -- the patterns are anchored to well-formed secret formats, so
     ids, codes, grades, hashes, file paths and the verbatim
@@ -629,6 +799,12 @@ def redact_report_secrets(report):
     redacted = redact.redact_tree(report)
     report.clear()
     report.update(redacted)
+    # #3825 gates 1: the schema pins an advisory record's shape, and a mask can make
+    # two distinct ids one, as a reviewer's finding can carry a record with none.
+    # Such a record is dropped here, the last step before any artifact and after
+    # the last thing that changes one, and the finding is kept.
+    for key in ("findings", "discarded_claims"):
+        evidence_mod.drop_unreadable_advisory_records(report.get(key))
     return report
 
 PARTS_FINDINGS = "parts_findings"
@@ -769,6 +945,13 @@ def _derive_html_path(json_path):
         return json_path + ".html"
     return os.path.join(json_path, "report.html")
 
+def _loads(text):
+    """`json.loads`, refusing a document nested past the depth bound FIRST (#3741): the
+    decoder recurses per bracket, so a 100,000-deep report raised RecursionError, which
+    no reader of a report catches. The refusal is a `ValueError` like any bad JSON."""
+    return json.loads(tolerant_json.depth_checked(text))
+
+
 def _read_json_report(path):
     """Load a JSON report for --compare, MERGING meta.parts continuation files.
 
@@ -783,7 +966,7 @@ def _read_json_report(path):
     import scripts.reconcile as reconcile
     try:
         with open(path, encoding="utf-8") as fh:
-            report = json.load(fh)
+            report = _loads(fh.read())
     except OSError as e:
         print("ERROR: cannot read %s: %s" % (path, e), file=sys.stderr)
         return None
@@ -806,7 +989,7 @@ def _read_json_report(path):
             try:
                 ppath = reconcile._resolve_part_path(base_dir, part)
                 with open(ppath, encoding="utf-8") as fh:
-                    pdata = json.load(fh)
+                    pdata = _loads(fh.read())
             except (OSError, ValueError) as e:
                 print("ERROR: --compare report %s references part %r that could not "
                       "be read (%s); the comparison would be incomplete"
@@ -818,7 +1001,7 @@ def _read_json_report(path):
             try:
                 dpath = reconcile._resolve_part_path(base_dir, disc_file)
                 with open(dpath, encoding="utf-8") as fh:
-                    ddata = json.load(fh)
+                    ddata = _loads(fh.read())
             except (OSError, ValueError) as e:
                 print("ERROR: --compare report %s references discarded_claims_file %r "
                       "that could not be read (%s); the comparison would be incomplete"

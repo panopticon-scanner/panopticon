@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 # that used to sit here was dead code wearing a mode's clothes;
 # tests/test_import_shape.py now pins that no module grows another.
 from scripts._version import __version__
+import scripts.advisory_groups as advisory_groups
 import scripts.app_trace as app_trace
 import scripts.config_schema as config_schema
 import scripts.evidence as evidence_mod
+import scripts.evidence_sections as evidence_sections
 import scripts.host_disclosure as host_disclosure
 import scripts.inert as inert
 import scripts.matrix_identity as matrix_identity
@@ -19,12 +21,12 @@ import scripts.hosts as hosts
 import scripts.ocrdb as ocrdb
 import scripts.redact as redact
 from . import findings as findings_mod
-from . import delta as delta_mod
 from . import grading as grading_mod
 from . import health_basis as health_basis_mod
 from . import plan as plan_mod
 from . import severity_cap as severity_cap_mod
 from . import tool_axis as tool_axis_mod
+from . import codes as codes_mod
 from . import cost as cost_mod
 from . import verdicts as verdicts_mod
 
@@ -34,7 +36,7 @@ from . import verdicts as verdicts_mod
 # x0x-report, tool-manifest, dispatch-request ...). Distinct from meta.version
 # (the panopticon release) and meta.ocrdb_version (the code bundle): the report
 # envelope evolves on its own clock -- 5.1 added meta.cost/meta.integrity/
-# summary.health/summary.delta with no change to the finding shape. Bump this
+# summary.health with no change to the finding shape. Bump this
 # only on a report-envelope format change. Absent (legacy pre-5.1 reports) reads
 # as version 0. #run7 DAT-F2A: gives the cross-run readers (reconcile.load_report,
 # the html compare view, per-run-folder A/B) a discriminator before per-run
@@ -88,7 +90,6 @@ class RunConfig:
     security_mode: str = "standard"
     gate_unverified: bool = False
     max_verify: int | None = None
-    gate_scope: str = "on-diff"
     # 5.1 surface 2: the posture VERBATIM off the artifact, so a consumer can
     # diff it across runs. Not summarised -- `detail` is what tells a reader
     # which of several refutation reasons applied on this run.
@@ -141,17 +142,14 @@ class RunConfig:
                   panel_tools_context=None, tools_disabled_mid_run=False, prior_run=None,
                   config=None):
         """The CLI flags resolved against the run's groups.json (WS-0 S3):
-        explicit --changes wins over a discovered mode; --repo accepts only
-        a missing mode or one mapped to repo. Without either, a missing or unsupported
-        groups.json mode refuses the report.
+        --repo accepts only a missing mode or one mapped to repo. Without it, a
+        missing or unsupported groups.json mode refuses the report.
         --security wins over the file's security_mode and defaults to standard.
         `groups_json` is {} when there is no readable file.
         `host_capabilities` is the parsed host-capabilities.json artifact (or
         {} when absent/corrupt); the caller reads it, this classmethod only
         threads it through."""
-        if args.changes:
-            review_type = "changes"
-        elif getattr(args, "repo", False):
+        if getattr(args, "repo", False):
             mode = groups_json.get("mode")
             discovered = (findings_mod.MODE_TO_REVIEW_TYPE.get(mode)
                           if isinstance(mode, str) else None)
@@ -168,8 +166,7 @@ class RunConfig:
                 reason = "missing" if mode is None else "unsupported"
                 raise ReviewScopeError(
                     "review scope refused: %s groups.json mode; pass --repo to "
-                    "declare a repository-wide review, or --changes for a changes review"
-                    % reason)
+                    "declare a repository-wide review" % reason)
             review_type = findings_mod.MODE_TO_REVIEW_TYPE[mode]
         security_mode = args.security
         if security_mode is None:
@@ -181,7 +178,6 @@ class RunConfig:
                    fail_on=args.fail_on, timestamp=timestamp,
                    review_type=review_type, security_mode=security_mode,
                    gate_unverified=args.gate_unverified, max_verify=args.max_verify,
-                   gate_scope=args.gate_scope,
                    host_capabilities=host_capabilities or {},
                    panel_tools_context=panel_tools_context or {},
                    tools_disabled_mid_run=bool(tools_disabled_mid_run),
@@ -207,10 +203,9 @@ class ReportInputs:
     """Everything build_report reads, grouped by which stage owns it (WS-0
     S2). `run` and `findings` are required; the other four default to their
     "not measured" values so a caller that predates a stage (no dispatch plan,
-    no tool layer, no delta, no cost ledger) passes nothing."""
+    no tool layer, no cost ledger) passes nothing."""
     run: RunConfig
     findings: findings_mod.FindingSet
-    delta: delta_mod.DeltaContext = field(default_factory=delta_mod.DeltaContext)
     plan: plan_mod.PlanInputs = field(default_factory=plan_mod.PlanInputs)
     tools: tool_axis_mod.ToolAxis = field(default_factory=tool_axis_mod.ToolAxis)
     cost: cost_mod.CostInputs = field(default_factory=cost_mod.CostInputs)
@@ -228,15 +223,11 @@ def build_report(inp):
     # #1701 fix round 1 (F1): the gate-counted vendored drops are handed to the
     # stage that applies the gate's filters, not appended after it.
     resolved = verdicts_mod.resolve_findings(
-        inp.findings, inp.delta, inp.run,
+        inp.findings, inp.run,
         gated_suppressed=inp.tools.gated_suppressed, groups_meta=inp.plan.groups_meta)
     reconciled = tool_axis_mod.reconcile(inp.plan, inp.tools, resolved, run=inp.run)
-    # #2178: grading needs the delta context itself, not only the classified
-    # findings -- a zero-range hunk map leaves the on-diff gate scoping
-    # against something nobody measured, which is a certification fact.
     graded = grading_mod.grade_report(
-        inp.run, resolved, reconciled, delta=inp.delta,
-        verify_ledger=inp.cost.verify_ledger)
+        inp.run, resolved, reconciled, verify_ledger=inp.cost.verify_ledger)
     cost = cost_mod.cost_section(inp.cost, inp.plan.scout_profiles_seen,
                                  resolved.verdict_stats["queued"])
     # #2951: the backstop. Findings, verdicts and scanner output are made
@@ -348,11 +339,14 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
         f.pop(grading_mod.GROUP_WEIGHT, None)
         f.pop(evidence_mod.CELL_DOMAIN_FIELD, None)
         f.pop("_repo_root", None)
+        f.pop(advisory_groups.GROUP_FIELD, None)
         if "cvss" in f and f["cvss"] in (None, "", {}):
             del f["cvss"]          # #3162: an empty score is no score -- unscored, not malformed
         _fill_category(f, resolved.ocrdb_bundle)
     unscored = cvss_unscored(resolved.active)
     capped = severity_cap_mod.capped_ids(resolved.active)
+    ceilinged, outside = codes_mod.ceiling_ids(resolved.active)          # #3754
+    rejected_scanners = evidence_sections.rejected_scanner_findings(resolved.rejected)
     # #3270: every external app this run launched -- the host CLI off
     # host-capabilities.json, docker off the tools manifest -- repaired at both
     # reads (both are target-writable). `meta.apps` is present only when one was.
@@ -467,6 +461,10 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
             **({"prior_run": prior} if prior else {}),
             **({"cvss_unscored": unscored} if unscored else {}),      # #3162
             **({"severity_capped": capped} if capped else {}),        # #3231
+            **({"severity_ceiling": ceilinged} if ceilinged else {}),  # #3754
+            **({"severity_outside_range": outside} if outside else {}),
+            **({"rejected_scanner_findings": rejected_scanners}        # #3756
+               if rejected_scanners else {}),
         },
         "summary": summary,
         "groups": graded.groups,

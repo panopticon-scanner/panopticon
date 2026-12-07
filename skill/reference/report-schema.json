@@ -50,6 +50,7 @@
         },
         "review_type": {
           "type": "string",
+          "description": "What the run reviewed, from the inventory's `mode`. `changes` is an inventory whose `mode` is `files`; discovery writes `repo` for every scope, so only a hand-made inventory gives it. `pr` is in no report written since 5.5, when delta review was removed (#3736); a report from before can carry it.",
           "enum": [
             "repo",
             "file",
@@ -86,6 +87,53 @@
             "additionalProperties": false
           },
           "description": "#3582: every dispatch that ran on a profile fallback rung instead of its requested model, because the route's live model list lacked the requested one. `bound` is what ran; the run is never labelled with `requested`. Present only when non-empty."
+        },
+        "severity_ceiling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "TST": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "ACC": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "OPS": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "QAL": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+          },
+          "description": "#3754: the ids of the active agent findings published at their code's domain ceiling (`findings[].severity_ceiling`), per domain. Present only when there is at least one."
+        },
+        "severity_outside_range": {
+          "type": "array",
+          "items": {"type": "string"},
+          "minItems": 1,
+          "description": "#3754: the ids of the active agent findings with no known catalog code rated above their reviewer's domain ceiling and left as rated (`findings[].severity_outside_range`). Present only when there is at least one."
+        },
+        "rejected_scanner_findings": {
+          "type": "object",
+          "description": "#3756: the scanner findings of HIGH or CRITICAL that an advisor REJECTED. A rejection takes a finding out of the gate and the grade, so these are listed where the operator reads (the terminal summary and the page) with the advisor's reasoning, and here so that the list survives `discarded_claims` moving to a sibling file. Disclosure only: nothing counts differently. `count` is every such finding; `rows` holds at most 50, most severe first. Present only when there is at least one.",
+          "required": ["count", "rows"],
+          "additionalProperties": false,
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "required": ["id", "tool", "rule", "severity", "file", "line_start", "occurrences", "title", "reasoning"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"type": "string"},
+                  "tool": {"type": "string"},
+                  "rule": {"type": "string"},
+                  "severity": {"type": "string", "enum": ["CRITICAL", "HIGH"]},
+                  "file": {"type": "string"},
+                  "line_start": {"type": ["integer", "null"]},
+                  "occurrences": {"type": "integer", "minimum": 1, "description": "How many hits of the rule in the file the finding holds."},
+                  "title": {"type": "string"},
+                  "reasoning": {"type": "string", "description": "The advisor's reasoning, cut to 600 characters with a visible mark."}
+                }
+              }
+            }
+          }
         },
         "severity_capped": {
           "type": "object",
@@ -411,7 +459,7 @@
                   "patternProperties": {
                     "^(go|java|javascript|python|ruby|rust)$": {"enum": ["no_auditable_file", "needs_online", "not_run"]}
                   },
-                  "description": "#3648: each applicable ecosystem that no selected dependency auditor reads, and why. no_auditable_file: none of the root files any auditor reads for it is in the tree (a package.json with no lockfile); needs_online: such a file is there, every auditor that reads it runs only under --online, and --online was not given; not_run: an auditor reads it and was not selected. summary.coverage_note names each one with a fixed sentence, whether or not the tree certifies; it moves neither the gate nor coverage_certified. Absent on a receipt written before the record existed."
+                  "description": "#3648: each applicable ecosystem that no selected dependency auditor reads, and why. no_auditable_file: none of the root files any auditor reads for it is in the tree (a package.json with no lockfile); needs_online: such a file is there, every auditor that reads it runs only under --online, and --online was not given; not_run: an auditor reads it and was not selected. summary.coverage_note names each one with a fixed sentence. #3700: needs_online and not_run stop certification even when another ecosystem's auditor answered (coverage NOT CERTIFIED, a PASS gate INCONCLUSIVE; the letter stands, as for a missing scanner or the whole-tree gap); no_auditable_file is disclosure only and moves neither the gate nor coverage_certified. Absent on a receipt written before the record existed."
                 }
               },
               "description": "#3269 SCA: the runner's repaired dependency-coverage receipt. applicable names deterministic dependency ecosystems in the tree; selected and produced name only dedicated SCA adapters intersected with the runner's actual selection and output receipt, and produced is further reconciled against usable ingest coverage. Failed or forged output and empty Trivy SARIF earn no credit. A non-empty applicable list with no produced adapter makes coverage NOT CERTIFIED and a PASS gate INCONCLUSIVE. `unknown` is the fixed fail-closed repair of a malformed target-adjacent receipt. The key is absent on legacy/direct manifests that never measured this axis."
@@ -587,7 +635,13 @@
                   "type": "integer"
                 },
                 "cut": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Findings `--max-verify` left out of the verify queue. No advisor is asked about a cut finding: it stays `unverified` or `tool_reported` and cannot gate. #3733: any cut is a `summary.grade_shortfalls` reason, so a run that cut anything is not certified, its health is provisional and a PASS gate reads INCONCLUSIVE."
+                },
+                "cut_at_gate_level": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "#3733: of `cut`, the findings at or above the `--fail-on` level, by the severity the queue was sorted on: verify work that could have changed the gate and was not done. 0 when the gate is off."
                 },
                 "supplied": {
                   "type": "integer"
@@ -603,7 +657,7 @@
                     "integer",
                     "null"
                   ],
-                  "description": "Queued findings left without a verdict; null when no --verdicts-dir was supplied, i.e. not measured."
+                  "description": "Queued findings left without a verdict. Null means not measured: no --verdicts-dir was supplied and the run's own emit pass wrote no verify queue. A run that wrote a queue owed its entries an answer, so it is counted there with or without --verdicts-dir (#3773)."
                 },
                 "out_of_scope": {
                   "type": "integer",
@@ -777,14 +831,66 @@
             "tools_suppressed_gated": {
               "type": "object",
               "additionalProperties": {"type": "integer", "minimum": 0},
-              "description": "#1701/#3269 G4: `{reason: count}` for source-scope-suppressed findings that remain absent from `findings[]` but THIS RUN'S redteam gate counted. Policy C admits only CRITICAL or secret-class findings; the driver then applies its operator-selected severity and delta/gate-scope filters. This map never includes `run-artifact` or `generated-bytecode`, which are gated in neither mode. Read beside `tools_suppressed`: per reason, the two counts partition what ingest suppressed from the body into gated and not gated. `{}` is the standard-mode answer and any redteam run where no suppressed finding moved the gate. These findings bypass tool verification because they are not in the report body.",
+              "description": "#1701/#3269 G4: `{reason: count}` for source-scope-suppressed findings that remain absent from `findings[]` but THIS RUN'S redteam gate counted. Policy C admits only CRITICAL or secret-class findings; the driver then applies its operator-selected severity filter. This map never includes `run-artifact` or `generated-bytecode`, which are gated in neither mode. Read beside `tools_suppressed`: per reason, the two counts partition what ingest suppressed from the body into gated and not gated. `{}` is the standard-mode answer and any redteam run where no suppressed finding moved the gate. These findings bypass tool verification because they are not in the report body.",
               "$comment": "Repaired to these types at the read by synth.repair.repair_tools_suppressed, like its sibling."
             },
             "tools_suppressed_not_gated": {
               "type": "object",
               "additionalProperties": {"type": "integer", "minimum": 0},
-              "description": "#1578 policy C, widened through #3269 G4: `{reason: count}` for source-scope-suppressed findings that cleared the run's severity and delta/gate-scope filters but the redteam gate declined. It includes rows policy C declined because they were neither CRITICAL nor secret-class, plus every `run-artifact` or `generated-bytecode` candidate regardless of severity or secret provenance. This is a subset of `tools_suppressed`, not a third population beside it, and is empty in standard mode.",
+              "description": "#1578 policy C, widened through #3269 G4: `{reason: count}` for source-scope-suppressed findings that cleared the run's severity filter but the redteam gate declined. It includes rows policy C declined because they were neither CRITICAL nor secret-class, plus every `run-artifact` or `generated-bytecode` candidate regardless of severity or secret provenance. This is a subset of `tools_suppressed`, not a third population beside it, and is empty in standard mode.",
               "$comment": "Repaired to these types at the read by synth.repair.repair_tools_suppressed, like its two siblings."
+            },
+            "tools_unpinned": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["manifest", "packages", "packages_more", "advisories", "ids", "ids_more"],
+                  "properties": {
+                    "manifest": {"type": "string", "maxLength": 201},
+                    "packages": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 201}},
+                    "packages_more": {"type": "integer", "minimum": 0},
+                    "advisories": {"type": "integer", "minimum": 1},
+                    "ids": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 201}},
+                    "ids_more": {"type": "integer", "minimum": 0}
+                  }
+                }
+              },
+              "description": "#3749: per scanner, one row per requirements manifest whose entries have no pinned version. osv-scanner reports such an entry as version `0.0.0`, and every advisory whose range starts at zero then matches; those matches are not claims about an installed version. Only an advisory whose ranges for the package all end is left out: one with no fix, a `MAL-` record, or one whose ranges cannot be read stays a finding. The rows left out are not in `findings[]` or `discarded_claims`, are never put to an advisor, and do not change certification. Each row names the manifest, up to 20 packages and 20 advisory ids (inert, bounded) with the rest counted in `packages_more` and `ids_more`, and the number of advisories left out. A requirement really pinned at `==0.0.0` is kept as a finding. Empty when there are none; absent from a report written before this."
+            },
+            "tools_context_not_gated": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "test-path": {"type": "integer", "minimum": 1},
+                "dev-manifest": {"type": "integer", "minimum": 1}
+              },
+              "description": "#3755: `{rule: count}` for scanner findings that ARE in `findings[]` and that this run's gate, grade and health did not count because of where they are: `test-path` (under a test directory) or `dev-manifest` (a dependency advisory in a development-only manifest). `--security standard` counts none of them; `--security redteam` counts those that are CRITICAL or secret-class (#1578 policy C), and those are not in this tally. Each counted row carries `gate: {eligible: false, rule}`. Absent from a report written before the rule."
+            },
+            "advisory_data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["read_at", "stale_after_days", "sources"],
+              "description": "#3798: how old the advisory data the scanners ran against was. Every advisory source is frozen in the tools image at build time and the scanners run offline, so a run can only report an advisory that data already held. The image build records each source's date; `run_tools` reads them with one short launch and writes them to the tools manifest, and synthesis recomputes the ages from the recorded dates. Disclosure only: it moves neither the gate nor certification. Absent when no scanner manifest carried it (a `--no-tools` run, or a manifest written before #3798).",
+              "properties": {
+                "read_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", "description": "When `run_tools` read the dates out of the image: the scan time the ages are counted to."},
+                "stale_after_days": {"type": "integer", "const": 7, "description": "A source older than this many whole days is `stale`."},
+                "sources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["nvd", "osv", "trivy", "rustsec", "ruby"],
+                  "description": "One row per source: `nvd` (dependency-check's NVD database, its `nvd.api.last.modified`), `osv` (osv-scanner's offline databases, when each was downloaded), `trivy` (its database's `UpdatedAt`), `rustsec` (when cargo-audit's advisory database was cloned), `ruby` (when bundler-audit's was last fetched).",
+                  "properties": {
+                    "nvd": {"type": "object", "additionalProperties": false, "required": ["date", "age_days", "status"], "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The date of this source's data, or null when it could not be read: the report then says `unknown`, never a date."}, "age_days": {"type": ["integer", "null"], "minimum": 0, "description": "Whole days between that date and the date of the read; null when the date is unknown."}, "status": {"enum": ["current", "stale", "unknown"], "description": "`stale` is older than `stale_after_days` whole days; `unknown` is no readable date."}}},
+                    "osv": {"type": "object", "additionalProperties": false, "required": ["date", "age_days", "status"], "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The date of this source's data, or null when it could not be read: the report then says `unknown`, never a date."}, "age_days": {"type": ["integer", "null"], "minimum": 0, "description": "Whole days between that date and the date of the read; null when the date is unknown."}, "status": {"enum": ["current", "stale", "unknown"], "description": "`stale` is older than `stale_after_days` whole days; `unknown` is no readable date."}, "ecosystems": {"type": "object", "additionalProperties": false, "description": "Each OSV ecosystem database's own date; the row's `date` is the oldest of them. An ecosystem with no readable date is absent, and the row is then `unknown`: a missing database is data of unknown age, whatever the others say.", "properties": {"Go": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "Maven": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "PyPI": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "RubyGems": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "crates.io": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "npm": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}}},
+                    "trivy": {"type": "object", "additionalProperties": false, "required": ["date", "age_days", "status"], "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The date of this source's data, or null when it could not be read: the report then says `unknown`, never a date."}, "age_days": {"type": ["integer", "null"], "minimum": 0, "description": "Whole days between that date and the date of the read; null when the date is unknown."}, "status": {"enum": ["current", "stale", "unknown"], "description": "`stale` is older than `stale_after_days` whole days; `unknown` is no readable date."}}},
+                    "rustsec": {"type": "object", "additionalProperties": false, "required": ["date", "age_days", "status"], "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The date of this source's data, or null when it could not be read: the report then says `unknown`, never a date."}, "age_days": {"type": ["integer", "null"], "minimum": 0, "description": "Whole days between that date and the date of the read; null when the date is unknown."}, "status": {"enum": ["current", "stale", "unknown"], "description": "`stale` is older than `stale_after_days` whole days; `unknown` is no readable date."}}},
+                    "ruby": {"type": "object", "additionalProperties": false, "required": ["date", "age_days", "status"], "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "The date of this source's data, or null when it could not be read: the report then says `unknown`, never a date."}, "age_days": {"type": ["integer", "null"], "minimum": 0, "description": "Whole days between that date and the date of the read; null when the date is unknown."}, "status": {"enum": ["current", "stale", "unknown"], "description": "`stale` is older than `stale_after_days` whole days; `unknown` is no readable date."}}}
+                  }
+                }
+              }
             },
             "language_detection_skips": {
               "type": "array",
@@ -867,7 +973,7 @@
                   "description": "How many files the carve-out kept for SEC review. The MEASUREMENT, not a recount of the list above: it survives the bound applied to `files`."
                 }
               },
-              "description": "#1757 (AGT-1355709320), owner ruling 2026-09-25: *a target-authored `exclude_paths` may not remove a file the deterministic SEC floor matches from the SEC domain; such an exclusion is disclosed in the report's coverage section instead of silently applied. Other domains keep honouring the exclusion.* Since #3338 that floor includes every code-shaped file, while explicit documentation and known assets remain prunable. This key is that disclosure. The floor exists so operator taste cannot hide code from security review, and SEC is already NON_EXCLUDABLE against a per-group `exclude:` (#1084) -- but the top-level path prune ran BEFORE grouping and reached the same outcome through an unguarded door, which is the asymmetry run-14 found. A review cell is (group x domain) and no domain can be restricted to a subset of a group's files, so `discovery` puts the carved files in one dedicated group named `exclude_paths_sec_carve_out` whose coverage is pinned to exactly `[\"SEC\"]` (`phases/coverage.py`, off the group entry's `sec_carve_out` marker); they do NOT rejoin their natural groups, so COD/ARC/TST and the rest still honour the exclusion. The TOOL axis is unchanged -- see `tools_excluded`. ABSENT, not zero, on a run that committed no `exclude_paths:` at all: zero behaviour change is zero output change, the rule `groups.json`'s own `exclude_paths` key already follows. Present with `count: 0` when globs were committed and matched no code-shaped file. An operator-authored `--pr` config gets the same treatment, deliberately: the ruling's rationale is that nobody's taste hides code from security review. SCOPE: like every other per-run disclosure this describes THIS RUN's surface, so a narrowing scope flag narrows it -- `--scope-dir` keeps the carved files under that directory, while `--scope-file` and `--scope-group` carve nothing at all (their universes come out of the already-pruned listing). A `count: 0` on a scoped run therefore means \"nothing in this run's scope\", not \"nothing in the repository\" -- unlike `groups.json`'s `excluded_count`, which those three flags leave at the whole-repo number."
+              "description": "#1757 (AGT-1355709320), owner ruling 2026-09-25: *a target-authored `exclude_paths` may not remove a file the deterministic SEC floor matches from the SEC domain; such an exclusion is disclosed in the report's coverage section instead of silently applied. Other domains keep honouring the exclusion.* Since #3338 that floor includes every code-shaped file, while explicit documentation and known assets remain prunable. This key is that disclosure. The floor exists so operator taste cannot hide code from security review, and SEC is already NON_EXCLUDABLE against a per-group `exclude:` (#1084) -- but the top-level path prune ran BEFORE grouping and reached the same outcome through an unguarded door, which is the asymmetry run-14 found. A review cell is (group x domain) and no domain can be restricted to a subset of a group's files, so `discovery` puts the carved files in one dedicated group named `exclude_paths_sec_carve_out` whose coverage is pinned to exactly `[\"SEC\"]` (`phases/coverage.py`, off the group entry's `sec_carve_out` marker); they do NOT rejoin their natural groups, so COD/ARC/TST and the rest still honour the exclusion. The TOOL axis is unchanged -- see `tools_excluded`. ABSENT, not zero, on a run that committed no `exclude_paths:` at all: zero behaviour change is zero output change, the rule `groups.json`'s own `exclude_paths` key already follows. Present with `count: 0` when globs were committed and matched no code-shaped file. An operator-authored config gets the same treatment, deliberately: the ruling's rationale is that nobody's taste hides code from security review. SCOPE: like every other per-run disclosure this describes THIS RUN's surface, so a narrowing scope flag narrows it -- `--scope-dir` keeps the carved files under that directory, while `--scope-file` and `--scope-group` carve nothing at all (their universes come out of the already-pruned listing). A `count: 0` on a scoped run therefore means \"nothing in this run's scope\", not \"nothing in the repository\" -- unlike `groups.json`'s `excluded_count`, which those three flags leave at the whole-repo number."
             },
             "test_inventory": {
               "type": "object",
@@ -891,7 +997,7 @@
                   }
                 }
               },
-              "description": "#2013: the TARGET's own Git driver commands this scan ran with EMPTIED. Every git call on a review target goes through a probe that refuses to run a command the reviewed tree configured (#1985/#2006); refusing such a target outright made a git-lfs (`git lfs install --local`) or git-crypt checkout unreviewable on every path that touches git, so the probe now overrides each `filter.*.clean/.process/.smudge`, `diff.external` and `diff.*.command/.textconv` it finds with `-c <key>=` (plus that driver's `required` flag, which would otherwise turn the emptied command into a hard error), proves each override took, and discloses the keys here. It changes what git COMPARES, not what any reviewer was shown (agents read the worktree; the probe never checks anything out): a clean filter is what makes the index blob equal the worktree, so paths under a suppressed driver compare as MODIFIED — dirtiness for them is unknown and a delta may include them. That is why this rides the artifact and not only the run manifest, and why a delta-scoped run over such a comparison cannot certify its coverage (see meta.integrity.delta_scope_suppressed_git_drivers). Stated on every report, `[]` included: the field's absence must never be readable as `the target configured none`. `[]` means no driver was emptied under this run's probe; it does NOT distinguish a run whose manifest predates this field, which the driver also threads as nothing (reachable only on a run resumed across that upgrade). Repaired at the read (`synth.repair.repair_git_drivers_suppressed`): the key half is repository-authored."
+              "description": "#2013: the TARGET's own Git driver commands this scan ran with EMPTIED. Every git call on a review target goes through a probe that refuses to run a command the reviewed tree configured (#1985/#2006); refusing such a target outright made a git-lfs (`git lfs install --local`) or git-crypt checkout unreviewable on every path that touches git, so the probe now overrides each `filter.*.clean/.process/.smudge`, `diff.external` and `diff.*.command/.textconv` it finds with `-c <key>=` (plus that driver's `required` flag, which would otherwise turn the emptied command into a hard error), proves each override took, and discloses the keys here. It changes what git COMPARES, not what any reviewer was shown (agents read the worktree; the probe never checks anything out): a clean filter is what makes the index blob equal the worktree, so paths under a suppressed driver compare as MODIFIED — dirtiness for them is unknown. That is why this rides the artifact and not only the run manifest. Stated on every report, `[]` included: the field's absence must never be readable as `the target configured none`. `[]` means no driver was emptied under this run's probe; it does NOT distinguish a run whose manifest predates this field, which the driver also threads as nothing (reachable only on a run resumed across that upgrade). Repaired at the read (`synth.repair.repair_git_drivers_suppressed`): the key half is repository-authored."
             },
             "resume": {
               "type": [
@@ -899,158 +1005,6 @@
                 "null"
               ],
               "description": "Resume accounting for fan-out/verify phases; null on fresh full runs."
-            },
-            "delta": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "description": "Delta-review disclosure (#449); null outside delta mode, which includes a payload that was rejected or carried no `base` -- a run that was GIVEN a diff-hunks path says so in the sibling `delta_artifact` below, which is how a rejected artifact is told apart from a run that was never passed `--diff-hunks` (#2169). Every key is pinned under `properties` so the schema-parity walk descends into this block (#2169, #1602 in miniature); the seven keys copied verbatim out of `.panopticon/diff-hunks.json` are type-pinned too, and safely so, because the loader now REPAIRS them at the read (#2382): a value of the wrong type is read as null and named in `delta_artifact.keys_repaired`, so the pin states what the read already enforces instead of letting a hand-supplied artifact end a paid-for run on a terminal schema error. The driver's discovery phase rewrites or removes that file, so the exposure the repair closes is the direct `synthesize.py --diff-hunks <path>` invocation, not a `driver run`.",
-              "properties": {
-                "base": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "The base the artifact resolved, copied verbatim from it (normally a ref or commit string); any truthy value is what makes the review a delta one. Never null here: a `base` the artifact omitted or that was repaired at the read (see `delta_artifact.keys_repaired`) makes the review a non-delta one, and this whole block is null instead."
-                },
-                "base_source": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "How the artifact says it chose that base (`explicit`, `fallback`, ...), copied verbatim from it. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "base_commit": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "The artifact's own anchor commit for the base, so a later reader can reconstruct the delta after branch tips move; null when it resolved none. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "delta_start": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "The artifact's own anchor commit for the start of the delta; null when it resolved none. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "delta_end": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "The artifact's own anchor commit for the end of the delta; null when it resolved none. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "includes_uncommitted": {
-                  "type": [
-                    "boolean",
-                    "null"
-                  ],
-                  "description": "Whether the artifact says the diff it measured included uncommitted worktree changes. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "files_changed": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "description": "The ARTIFACT's own count of changed files, which is not the size of the map this run classified against -- compare `hunks_files` below. Null when absent from the artifact or repaired at the read (see `delta_artifact.keys_repaired`)."
-                },
-                "diff_context": {
-                  "type": "integer",
-                  "description": "Lines of tolerance this run allowed around a hunk when classifying a finding on-diff (`--diff-context`, default 5)."
-                },
-                "hunks_files": {
-                  "type": "integer",
-                  "description": "Files in the hunk map this run actually classified against; 0 on an ACTIVE delta means the map matched no finding, so every one classified off-diff and a `--gate-scope on-diff` gate had nothing left to fail on."
-                },
-                "hunks_ranges": {
-                  "type": "integer",
-                  "description": "Line ranges in that same map. 0 on an ACTIVE delta with gate-eligible findings present under `--gate-scope on-diff` makes that run read INCONCLUSIVE rather than PASS (#2178, narrowed by #2222); with no such finding it keeps its PASS, because a legitimately empty change is not a defect. A named file with no range of its own is a separate hazard: a finding there fails OPEN to on-diff."
-                },
-                "ranges_dropped": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "description": "Malformed hunk ranges the loader discarded -- one per range that was not a two-integer pair. The file stays in the map and is merely narrower; a WHOLE lost path is counted separately as `paths_dropped` (#2169), not as one of these. Since #2405, widened by #2517 (owner ruling 2026-10-02), a non-zero value here is one of the FOUR shapes -- with `paths_dropped`, `paths_emptied_by_drops` and `payload_malformed` -- that turn a PASS gate INCONCLUSIVE under `--gate-scope on-diff` when gate-eligible findings exist: the map that chose the gate's scope is provably damaged. Null when this context was not built by reading a file."
-                },
-                "paths_dropped": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "description": "Whole paths the loader discarded, because the value under the path was not a list of ranges at all (#2169). Such a file leaves the map entirely, so every finding in it classifies off-diff -- a strictly more expensive loss than a dropped range. Since #2517 (owner ruling 2026-10-02) a non-zero value here is one of the FOUR shapes -- with `ranges_dropped`, `paths_emptied_by_drops` and `payload_malformed` -- that turn a PASS gate INCONCLUSIVE under `--gate-scope on-diff` when gate-eligible findings exist (the reason lands in `summary.coverage_note`). Its direction is the fail-OPEN one: the dropped file's findings LEFT the gate's source set rather than being admitted to it, so such a run reported a PASS over findings the artifact had hidden. It never fires on a legitimate change shape, because the loader drops a path only for a value that is not a list at all and no `diff_map.parse` output produces one. Null when this context was not built by reading a file."
-                },
-                "paths_without_ranges": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "description": "Paths the map NAMES whose list of ranges is empty (#2381). Not a loss: the file stays in the map, and every finding in it classifies ON-diff by `diff_map.classify`'s changed-file fail-open, so under `--gate-scope on-diff` every finding in this many files is admitted to the gate's source set on the artifact's word rather than on a measured range. Non-zero is not by itself a defect -- a deletion-only, binary, mode-only or same-content rename change legitimately carries a key with no range -- but a truncated or hand-edited map looks exactly the same from here, and no other key in either block distinguishes them: `ranges_dropped` and `paths_dropped` are both zero for this shape, and the whole-map disclosures require `hunks_ranges: 0`. Classification is unchanged by this counter; the gate reads only its `paths_emptied_by_drops` subset (#2405); the remainder is disclosed, never reclassified. A path whose every range was malformed is counted BOTH here and in `ranges_dropped` -- two facts about one path, and `paths_emptied_by_drops` below is how many of the paths counted here are of that kind. Null when this context was not built by reading a file."
-                },
-                "paths_emptied_by_drops": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "description": "How many of `paths_without_ranges` above arrived NON-empty and were emptied by the loader because every range under the path was malformed (#2386): the sub-population a BROKEN artifact produced, as opposed to the one that arrived `[]`. That difference (`paths_without_ranges` minus this) is what it recovers -- a gate rule can treat this count as suspicious without firing on every legitimate deletion-only, binary, mode-only or same-content rename change, which the merged counter could not. Since #2405 a non-zero value here, a non-zero `ranges_dropped`, a non-zero `paths_dropped` (#2517, the fourth shape), or a set `payload_malformed` turns a PASS gate INCONCLUSIVE under `--gate-scope on-diff` when gate-eligible findings exist (the reason lands in `summary.coverage_note`); it never fires on a legitimate deletion-only change and knowingly misses a truncated map that arrived `[]`. A subset, not a sibling: every path counted here is also counted in `paths_without_ranges`, and every one of them dropped at least one range, so `ranges_dropped` is non-zero too. Classification is unchanged by either counter. Null when this context was not built by reading a file."
-                },
-                "payload_malformed": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "Why the payload was rejected in whole or in part, from the closed vocabulary `unreadable` / `not an object` / `hunks not an object` / `unsupported schema_version` / `generation-mismatch`. Only `hunks not an object` can reach this block, because the other four -- `unsupported schema_version` included, which rejects the whole payload (#2382), and `generation-mismatch`, which rejects an artifact whose `run_id` is not the one the reader was told to expect (#2107): a hunk map from a different discovery generation than this run's `groups.json`, so the review covered one surface and the gate would have scoped to another -- leave no `base` and hence no delta review; there the sibling `delta_artifact` carries the reason. The #2405 gate rule NAMES this key so its measure is total over that vocabulary, but no value here can publish its reason: `hunks not an object` leaves the hunk map empty, so `hunks_ranges` is 0 and such a run reads INCONCLUSIVE under the older zero-hunk refusal (#2178) instead. Null when nothing was rejected, and null when this context was not built by reading a file."
-                },
-                "on_diff_total": {
-                  "type": "integer",
-                  "description": "Active findings this run classified as on-diff."
-                },
-                "pre_existing_total": {
-                  "type": "integer",
-                  "description": "Active findings this run classified as pre-existing (off-diff)."
-                }
-              }
-            },
-            "delta_artifact": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "description": "What ATTEMPTING to read `.panopticon/diff-hunks.json` cost: an object whenever a `--diff-hunks` path was given and a read was attempted -- whether or not it succeeded, and whether or not the resulting delta was active -- and null when none was given (a direct caller, or a run never passed the flag), so the block's presence alone is the fact (#2169). That is what it publishes: a rejected payload carries no `base`, so `delta` above is null exactly as it is for a run given no artifact at all, and rather than dressing a rejection up as an active delta, `delta` is left alone for consumers that read its truthiness as \"this was a delta review\".",
-              "properties": {
-                "payload_malformed": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "Why the payload was rejected in whole or in part, from the same closed vocabulary `delta.payload_malformed` uses; unlike that key, all five values can appear here, including the four (`unreadable` -- which covers a path that does not exist -- `not an object`, `unsupported schema_version`, which rejects a payload carrying a `schema_version` that is not the int 1, and `generation-mismatch`, which rejects a payload whose `run_id` is not the generation the reader was told to expect: the driver's discovery phase stamps both halves of a delta discovery and the synthesize phase passes `--diff-hunks-run-id`, so a hunk map from another generation than this run's `groups.json` -- or one carrying no stamp at all -- is refused rather than scoping this run's gate. A hand-run `synthesize.py` is covered too: with no flag the expectation defaults to the `run_id` on the `groups.json` that run read, and only an inventory carrying no stamp either leaves the payload unchecked. The refusal is published HERE rather than being withheld at the phase, so it is told apart from a run that was never a delta one, #2107) that leave no `base` and so no `delta` block at all. The #2405 gate rule names this key so its measure is total over the vocabulary, and no value here reaches that reason in a real run: `hunks not an object` is the only one that leaves an ACTIVE delta and it empties the hunk map, so the zero-hunk refusal (#2178) is what such a run publishes, while the other four degrade the gate to the wider scope, which fails closed. Null when nothing was rejected."
-                },
-                "keys_repaired": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  },
-                  "description": "The artifact-carried keys of `meta.coverage.delta` that carried a value of the wrong type and were read as NULL (#2382), in the loader's table order: `base`, `base_source`, `base_commit`, `delta_start`, `delta_end`, `includes_uncommitted`, `files_changed`. Empty when every one of those the artifact carried had the type pinned for it above; a key ABSENT from the artifact is not a repair, because `meta.coverage.delta` publishes it as null either way. `base` in this list is the expensive entry: the review is NOT a delta one, `delta` above is null exactly as it is for a run given no artifact, and the gate scopes to every active finding -- which is why the list lives in THIS block, the one written whenever `--diff-hunks` was passed, rather than in the block the repair can null. A repair is also printed on stderr in the #957 register. Never null here, because this block is written only when a read was attempted."
-                },
-                "ranges_dropped": {
-                  "type": "integer",
-                  "description": "Malformed hunk ranges the loader discarded, as `delta.ranges_dropped` -- one of the four shapes that turn an on-diff PASS gate INCONCLUSIVE (#2405, the fourth added by #2517); never null here, because this block is written only when a read was attempted."
-                },
-                "paths_dropped": {
-                  "type": "integer",
-                  "description": "Whole paths the loader discarded, as `delta.paths_dropped` -- since #2517 (owner ruling 2026-10-02) one of the four shapes that turn an on-diff PASS gate INCONCLUSIVE when gate-eligible findings exist, and the fail-OPEN one: the dropped file leaves the map, so every finding in it classifies off-diff and leaves the gate's source set instead of being admitted to it. Never null here, for the same reason as its siblings."
-                },
-                "paths_without_ranges": {
-                  "type": "integer",
-                  "description": "Paths the map names with no range of their own, as `delta.paths_without_ranges` -- the fail-open shape, in which every finding in such a file reaches a `--gate-scope on-diff` gate as on-diff; never null here, for the same reason as its siblings. `paths_emptied_by_drops` below splits them, and the gate reads only that subset (#2405); the remainder is disclosed, never reclassified."
-                },
-                "paths_emptied_by_drops": {
-                  "type": "integer",
-                  "description": "How many of `paths_without_ranges` above the loader emptied itself, because every range under the path was malformed, as `delta.paths_emptied_by_drops` -- the sub-population a BROKEN artifact produced, told apart from the one that arrived `[]` (#2386). It recovers which rangeless paths came from a damaged artifact. Since #2405 a non-zero value here, a non-zero `ranges_dropped`, a non-zero `paths_dropped` (#2517, the fourth shape), or a set `payload_malformed` turns a PASS gate INCONCLUSIVE under `--gate-scope on-diff` when gate-eligible findings exist (the reason lands in `summary.coverage_note`); it never fires on a legitimate deletion-only change and knowingly misses a truncated map that arrived `[]`. That rule needs an ACTIVE delta, i.e. a read that resolved a `base` and so published the `delta` block above; a payload rejected outright leaves no `base`, and there the gate degrades to the wider scope, which fails closed. Never null here, for the same reason as its siblings."
-                }
-              }
             },
             "ocrdb": {
               "type": ["object", "null"],
@@ -1165,6 +1119,13 @@
                 "type": "string"
               }
             },
+            "scout_files_unreadable": {
+              "type": "array",
+              "description": "#3780: scout file basenames whose tool request could not be read: the read or parse failed, the content is not an object, or `tools` is present and is not a list of strings. With no tools manifest the scouts' requests are the only required scanner set, so an unreadable one leaves its scanners required by no one; with a manifest it is still a damaged run artifact. Any entry prevents certification. Absent on a report written before this.",
+              "items": {
+                "type": "string"
+              }
+            },
             "duplicate_out_files": {
               "type": "array"
             },
@@ -1259,15 +1220,18 @@
               "type": ["string", "null"],
               "description": "#1644/#2070: this run's tools-manifest.json could not be read or cannot bind its exact output receipt to the current run — the reason, else null. With the runner's selected set or receipt untrusted, tool coverage cannot be certified; this sinking integrity fact forces INCONCLUSIVE unless a finding already forces FAIL. An absent manifest stays benign only when no run-bound tool ingest was requested. Other optional malformed fields are repaired at the read (see meta.tools.sanitized / network)."
             },
+            "tools_dir_unlistable": {
+              "type": ["string", "null"],
+              "description": "#3766: the tools directory this run was given could not be listed -- the directory and the error, redacted, on one line and bounded (400 characters), else null. It is the listing ingest read from that failed, at the open or while reading the entries; nothing in the directory was read, so tool coverage is unknown. This sinking integrity fact forces INCONCLUSIVE unless a finding already forces FAIL. A tools directory that was not given, or is not there (no such file at the open, and only that), is null. The bound cuts the directory's name, never the error."
+            },
+            "tools_run_unbound": {
+              "type": "boolean",
+              "description": "#3766 (no run id, no certification): true when this synthesize call was given a tools directory that is there (listed or not listable), was not --tools-skipped, and named no run id (absent or empty). Nothing then binds the directory's output, or a tools manifest beside it, to this call: findings are still ingested and meta.coverage still says what was produced, failed or absent, and tool coverage is never certified. This sinking integrity fact forces INCONCLUSIVE unless a finding already forces FAIL. False with a run id, with --tools-skipped, and for a tools directory that was not given or is not there. A hand run_tools.py + synthesize.py pair has no run id; a certified result comes from a driver run."
+            },
             "unbound_tool_outputs": {
               "type": "array",
               "items": {"type": "string"},
               "description": "#2070: scanner-output basenames present in the tools directory but absent from this run's exact output receipt. They are disclosed, never ingested, and force INCONCLUSIVE."
-            },
-            "delta_scope_suppressed_git_drivers": {
-              "type": ["array", "null"],
-              "items": {"type": "string"},
-              "description": "#2013 fix round 1: the suppressed target Git driver keys that scoped this run's DELTA, else null. Emptying a `filter.*.clean` removes the equality it created between the index blob and the worktree, so git then compares raw worktree bytes against a filtered blob and paths under a suppressed driver compare as MODIFIED (measured: index `ptr payload`, worktree `BIG payload`, plain `git status` clean, the probe's `status` reporting the path modified). On a full-repo scan that costs `target_dirty` in the run manifest and nothing the findings depend on, so `meta.coverage.git_drivers_suppressed` discloses it and certification is unaffected. On a delta-scoped run (`--changes`, or any diff-hunks map with a base: `--scope-changed` / `--pr`) the inflated comparison CHOSE the reviewed file set and the on-diff gate's scope, so this caveat is named, `summary.coverage_certified` is false and `coverage_note` says why. Like every other reason in this section it forces `summary.gate` to INCONCLUSIVE through `integrity_ok`, never past a FAIL. Null means this run was not delta-scoped, or suppressed nothing — never `not measured`."
             },
             "plans_seen": {
               "type": "integer"
@@ -1289,7 +1253,7 @@
             },
             "discovery_files_truncated": {
               "type": ["integer", "null"],
-              "description": "#2271: how many discovered files were beyond the discovery cap and therefore never reviewed — the reviewed surface is a PREFIX of the intended one. An integer on every scan, `0` included, because a reader comparing two runs needs to see that this one reviewed the whole tree rather than part of it; on a delta run this counts the changed set, not the repository listing, and `groups.json`'s `discovery.surface` says which; null = not measured (no discovery block: a direct synthesize.py call over hand-collected findings, or a run folder written before the block existed). It does NOT gate certification, which is the precedence this disclosure already had before it reached the report at all. A negative or non-integer count publishes null: it is not a measurement discovery can produce."
+              "description": "#2271: how many discovered files were beyond the discovery cap and therefore never reviewed — the reviewed surface is a PREFIX of the intended one. An integer on every scan, `0` included, because a reader comparing two runs needs to see that this one reviewed the whole tree rather than part of it; null = not measured (no discovery block: a direct synthesize.py call over hand-collected findings, or a run folder written before the block existed). It does NOT gate certification, which is the precedence this disclosure already had before it reached the report at all. A negative or non-integer count publishes null: it is not a measurement discovery can produce."
             }
           }
         },
@@ -1393,7 +1357,7 @@
             "string",
             "null"
           ],
-          "description": "Letter banded over summary.health.score: S=100, A>=90, B>=80, C>=70, D>=60, F>=26, X below. S is reachable ONLY at exactly 100 (no gate-eligible weighted defect). Supersedes the max-severity rollup, which saturated -- one HIGH anywhere was a D at any codebase size. A severity cap sits on top of the band (#3652): a confirmed CRITICAL caps the letter at D and a confirmed HIGH at B, and grade_cap discloses the band letter it lowered. null when health is unmeasurable (no readable reviewed LoC) or when coverage is incomplete, in which case provisional_grade carries the letter.",
+          "description": "#3672: no longer shown in the terminal summary or the HTML report, which lead with summary.health.score; kept in the JSON for one release and removed in 5.6. Letter banded over summary.health.score: S=100, A>=90, B>=80, C>=70, D>=60, F>=26, X below. S is reachable ONLY at exactly 100 (no gate-eligible weighted defect). Supersedes the max-severity rollup, which saturated -- one HIGH anywhere was a D at any codebase size. A severity cap sits on top of the band (#3652): a confirmed CRITICAL caps the letter at D and a confirmed HIGH at B, and grade_cap discloses the band letter it lowered. null when health is unmeasurable (no readable reviewed LoC) or when coverage is incomplete, in which case provisional_grade carries the letter.",
           "enum": [
             "S",
             "A",
@@ -1410,7 +1374,7 @@
             "string",
             "null"
           ],
-          "description": "The letter overall_grade would have carried, held back because coverage did not complete or verify work was left undone (grade_shortfalls). Same bands and the same severity cap (grade_cap).",
+          "description": "#3672: no longer shown in the terminal summary or the HTML report, which lead with summary.health.score; kept in the JSON for one release and removed in 5.6. The letter overall_grade would have carried, held back because coverage did not complete or verify work was left undone (grade_shortfalls). Same bands and the same severity cap (grade_cap).",
           "enum": [
             "S",
             "A",
@@ -1429,12 +1393,27 @@
           },
           "description": "#3667 (owner ruling): verify work this run left undone, one reason per entry, e.g. \"145 tool findings unanswered by their advisors\" or \"3 findings unanswered by their verify advisors\" (owed agent claims, e.g. when every verify launch failed). Any entry holds the letter back as provisional_grade (overall_grade null), makes coverage NOT CERTIFIED and a PASS gate INCONCLUSIVE, and is named in coverage_note. The unanswered findings stay in the report as tool_reported. Empty when nothing was left undone."
         },
+        "if_confirmed": {
+          "type": "object",
+          "description": "#3750: what health and the letter would be if every unconfirmed finding were confirmed. Unconfirmed means active (not rejected), not kept out by the path-context rule (#3755), and not counted now: needs_more_info, unverified, tool_reported or corroborated under the default policy (empty under --gate-unverified). Each is taken at the severity a confirmation would leave (a scanner hit capped at MEDIUM for want of one, #3231, at the scanner's severity). Present only when the score or the letter would differ, and never without a score. A disclosure: the gate, certification, health, the letter and provisional_grade do not read it.",
+          "required": ["health", "grade", "severity", "count", "total", "ids", "note"],
+          "additionalProperties": false,
+          "properties": {
+            "health": {"type": "number", "minimum": 0, "maximum": 100, "description": "summary.health.score, recomputed with them."},
+            "grade": {"type": ["string", "null"], "enum": ["S", "A", "B", "C", "D", "F", "X", null], "description": "The letter, recomputed with them, severity cap included (JSON only while the letter is)."},
+            "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"], "description": "The worst severity among them, as confirmed."},
+            "count": {"type": "integer", "minimum": 1, "description": "How many are at that severity."},
+            "total": {"type": "integer", "minimum": 1, "description": "How many there are."},
+            "ids": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "Their ids, worst first, at most 50."},
+            "note": {"type": "string"}
+          }
+        },
         "grade_cap": {
           "type": [
             "object",
             "null"
           ],
-          "description": "#3652: the severity cap that lowered the band grade, or null when nothing was lowered. A confirmed CRITICAL caps the letter at D and a confirmed HIGH at B (owner ruling); confirmed means the default gate's population (tool_confirmed, advisor_confirmed or backup_scope_limited), so an unconfirmed finding never caps. overall_grade / provisional_grade already carry the capped letter; band_grade is the letter the health bands gave.",
+          "description": "#3672: no longer shown in the terminal summary or the HTML report, which lead with summary.health.score; kept in the JSON for one release and removed in 5.6. #3652: the severity cap that lowered the band grade, or null when nothing was lowered. A confirmed CRITICAL caps the letter at D and a confirmed HIGH at B (owner ruling); confirmed means the default gate's population (tool_confirmed, advisor_confirmed or backup_scope_limited), so an unconfirmed finding never caps. overall_grade / provisional_grade already carry the capped letter; band_grade is the letter the health bands gave.",
           "required": [
             "band_grade",
             "grade",
@@ -1745,13 +1724,6 @@
               "description": "#3528: plain-language warning that the policy score is pending calibration and comparable only across the same version, review type and layout fingerprint."
             }
           }
-        },
-        "delta": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "description": "Delta gate summary: on-diff and pre-existing per-severity counts; null outside delta mode."
         }
       }
     },
@@ -1775,7 +1747,7 @@
             }
           },
           "panel_grades": {
-            "description": "Per-panel A-F, still the MAX-SEVERITY rollup and deliberately not health-banded: health needs lines of code, and LoC is not attributable per panel (one file feeds several). Do not read these on the same scale as summary.overall_grade.",
+            "description": "#3672: shown to a person as the worst severity each letter stands for (F CRITICAL, D HIGH, C MEDIUM, B LOW, A none); the letters stay in the JSON for one release. Per-panel A-F, still the MAX-SEVERITY rollup and deliberately not health-banded: health needs lines of code, and LoC is not attributable per panel (one file feeds several). Do not read these on the same scale as summary.overall_grade.",
             "type": "object"
           },
           "key_findings": {
@@ -1850,24 +1822,6 @@
             "type": "string",
             "description": "Stable identity of the CLAIM (panel/category/file/title-derived, and, for a tool finding naming an artifact, `tool_evidence.package_name`), the same identity the verify queue keys a verdict on. Exported so a consumer can bind a finding across runs and across the queue. KNOWN DIVERGENCE: the queue disambiguates a collision with a `-<n>` suffix that never appears here, so a fingerprint -> queue_id lookup is ambiguous for a colliding pair."
           },
-          "delta": {
-            "type": ["object", "null"],
-            "description": "#449 on-diff classification against the run's diff-hunks.json, stamped on every finding in delta mode and absent outside it. `on_diff` fails OPEN (true) where the file changed but the finding carries no line, so a delta gate never silently drops a claim it could not place.",
-            "properties": {
-              "on_diff": {
-                "type": "boolean"
-              },
-              "hunk": {
-                "type": ["array", "null"],
-                "items": {
-                  "type": "integer"
-                }
-              },
-              "distance": {
-                "type": ["integer", "null"]
-              }
-            }
-          },
           "category": {
             "type": "string",
             "minLength": 1
@@ -1900,6 +1854,37 @@
             },
             "required": ["from", "reason"],
             "description": "#3231: present when synthesis capped this finding's severity at MEDIUM; `meta.severity_capped` lists the ids per reason."
+          },
+          "severity_ceiling": {
+            "type": "object",
+            "required": ["from", "domain", "ceiling"],
+            "additionalProperties": false,
+            "properties": {
+              "from": {"type": "string", "description": "The severity before the ceiling: the reviewer's, after the OCRDb default and range discipline."},
+              "domain": {"type": "string", "enum": ["TST", "ACC", "OPS", "QAL"]},
+              "ceiling": {"type": "string", "enum": ["HIGH", "MEDIUM"]}
+            },
+            "description": "#3754: present when an agent finding's catalog code belongs to a domain with a severity ceiling (test quality, accessibility, operations and CI hygiene, code quality) and the finding was rated above it, so it was published at the ceiling. The ceilings are the highest of each domain's codes in the OCRDb 0.7 catalog; the shipped 0.6.0 catalog has no ranges. Scanner findings never carry it. `meta.severity_ceiling` lists the ids per domain."
+          },
+          "severity_outside_range": {
+            "type": "object",
+            "required": ["domain", "ceiling"],
+            "additionalProperties": false,
+            "properties": {
+              "domain": {"type": "string", "enum": ["TST", "ACC", "OPS", "QAL"]},
+              "ceiling": {"type": "string", "enum": ["HIGH", "MEDIUM"]}
+            },
+            "description": "#3754: present when an agent finding with no catalog code, or one the catalog does not know, was filed by a reviewer of a domain with a severity ceiling and rated above it. Its severity is NOT changed: lowering it could turn a failing gate into a passing one for a real defect a reviewer left uncoded. The report says the rating is outside the range. `meta.severity_outside_range` lists the ids."
+          },
+          "severity_assessed": {
+            "type": "object",
+            "required": ["severity", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
+              "reason": {"type": "string", "maxLength": 400}
+            },
+            "description": "#3754: the domain advisor's view of an agent claim's severity, when it judged the claim's CRITICAL or HIGH did not fit: the severity it would assign and why (one line, at most 400 characters). Recorded only: in 5.5 it changes no severity, gate or grade."
           },
           "severity_override": {
             "type": "object",
@@ -2005,6 +1990,16 @@
           },
           "source": {
             "type": "string"
+          },
+          "gate": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["eligible", "rule"],
+            "properties": {
+              "eligible": {"const": false},
+              "rule": {"enum": ["test-path", "dev-manifest"]}
+            },
+            "description": "#3755: present only on a scanner finding that this run's gate, grade and health did not count because of where it is (`tool_evidence.path_context`), naming the rule. Absent on every finding the gate treats in the ordinary way, including one in a test path that `--security redteam` counts because it is CRITICAL or secret-class."
           },
           "reinforced": {
             "type": "boolean"
@@ -2124,6 +2119,11 @@
                   "rejected",
                   "backup_scope_limited"
                 ]
+              },
+              "unjudged_loci": {
+                "type": "array",
+                "items": {"type": ["integer", "null"]},
+                "description": "#3756: present with status `needs_more_info` on a scanner finding that aggregates several hits of one rule in one file, when an advisor answered REJECTED and its `judged_loci` did not name every hit. The line numbers nobody judged, sorted; a final null stands for a hit that carries no line. A rejection covers only the hits it judged, so the finding stays in the report, not verified, instead of being discarded with hits the advisor never read. `reasoning` then opens with how many of the flagged lines were judged."
               },
               "missing_evidence": {
                 "type": "array",
@@ -2290,6 +2290,27 @@
                 ],
                 "additionalProperties": false,
                 "description": "The package identity parsed from Trivy's inert SARIF message only after #3593's first-party Cargo classification. Kept separate from package_name because the generic Trivy adapter did not emit an artifact identity, and adding one during classification would change the finding fingerprint and reconcile key across runs."
+              },
+              "advisory_record": {
+                "type": "object",
+                "properties": {
+                  "kind": {"type": "string", "enum": ["vulnerability"]},
+                  "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32, "uniqueItems": true},
+                  "ids_over_bound": {"type": "integer", "minimum": 33},
+                  "ecosystem": {"type": "string", "minLength": 1},
+                  "package": {"type": "string", "minLength": 1},
+                  "version": {"type": "string", "minLength": 1},
+                  "scanner_location": {"type": "string", "minLength": 1}
+                },
+                "required": ["kind"],
+                "not": {"required": ["ids", "ids_over_bound"]},
+                "additionalProperties": false,
+                "description": "#3773: what a scanner advisory IS, set by its adapter from the scanner's raw output and by nothing else: the advisory ids (the primary id and the aliases the scanner wrote, sorted and distinct, at most 32; with more, `ids_over_bound` gives their number instead, never beside `ids`), the ecosystem in OSV's names, the package, the installed version, and the scanner_location only where the scanner wrote one. A field the scanner did not write, or that the display neutralizer would change, is absent. Beside the fingerprint, never in it. Read only from tool-sourced findings."
+              },
+              "path_context": {
+                "type": "string",
+                "enum": ["test", "dev_manifest"],
+                "description": "Controller-derived during tool ingest (#3755), from the finding's path inside the review root and nothing else: `test` when an ancestor directory is one of `test`, `tests`, `spec`, `__tests__`, `e2e`, `testdata`, `fixtures`, `__fixtures__` (exact, case-sensitive); `dev_manifest` when a dependency advisory's manifest is under such a directory or is a development requirements file (`requirements-dev.txt`, `dev-requirements.txt`, `requirements-test.txt`, `test-requirements.txt`, `requirements/dev.txt`, `requirements/test.txt`). A requirements file counts only when every file it includes (`-r`, `-c`, followed to the end) is dev-only too and all of them could be read. Absent otherwise, and never set on a location that is not a plain path (#3771). The advisor is told it as a fact; it is not part of the finding's identity."
               },
               "package_origin": {
                 "type": "string",

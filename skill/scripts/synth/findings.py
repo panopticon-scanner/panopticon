@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 
+import scripts.advisory_groups as advisory_groups
 import scripts.citations as citations
 import scripts.evidence as evidence_mod
 import scripts.findings_contract as findings_contract
@@ -39,8 +40,10 @@ VERDICT_TO_CONFIDENCE = {"CONFIRMED": "CERTAIN", "PLAUSIBLE": "LIKELY"}
 
 MODE_TO_REVIEW_TYPE = {
     "repo": "repo", "file": "file", "directory": "directory",
-    "group": "group", "files": "changes", "changes": "changes",
-    "changed": "changes", "pr": "pr",
+    # An inventory whose mode is `files` has always given a report typed `changes`.
+    # (Discovery writes `repo` for every scope, so only a hand-made inventory says
+    # `files`.) The delta modes (`changed`, `changes`, `pr`) went with #3736.
+    "group": "group", "files": "changes",
 }
 
 PANEL_ORDER = evidence_mod.PANELS
@@ -89,23 +92,17 @@ class FindingSet:
         previous run, so reading the queue or verdicts before that branch
         runs would let stale state leak into verdict_run_id/resume/
         invalid_verify_queue on the "nothing to queue this run" path."""
-        findings = load_findings(args.files)
-        for tf in tool_findings:
-            findings.append(normalize_finding(tf))
-        catalog = citations.load_cwe_catalog()
-        citations.enrich_citations(findings, catalog, epss_enabled=args.epss)
         # #3207: the root the files are under -- grading's own rule (`--root`, else `--target`)
-        doc_policy = apply_doc_severity_policy(
-            findings, security_mode, doc_globs=args.doc_paths,
-            root=args.root if getattr(args, "root", None) is not None else getattr(args, "target", None))
+        findings, doc_policy, catalog = prepared_list(
+            args.files, tool_findings, security_mode, args.severity,
+            doc_globs=args.doc_paths,
+            root=args.root if getattr(args, "root", None) is not None else getattr(args, "target", None),
+            epss=args.epss)
         if doc_policy and doc_policy["downgraded"]:
             print("synthesize: %d code finding(s) under doc trees soft-downgraded "
                   "to INFO (#487; secrets exempt, redteam bypasses) -- see "
                   "meta.coverage.doc_policy" % doc_policy["downgraded"],
                   file=sys.stderr)
-        if args.severity and args.severity != "all":
-            threshold = SEV_ORDER.index(args.severity.upper())
-            findings = [f for f in findings if _sev_rank(f) <= threshold]
         return findings, doc_policy, catalog
 
     @classmethod
@@ -223,9 +220,8 @@ def normalize_finding(f):
         f.pop("location", None)
     elif loc.get("line_start") is not None:
         loc.setdefault("line_end", loc.get("line_start"))
-        # #3731: a range that ends before it starts is one line, the start. Left as
-        # written, the delta classifier read `line_end` and the health weight did not:
-        # a claim at line 52 with `line_end: 1` was off a hunk at 50-55.
+        # #3731: a range that ends before it starts is one line, the start, for every
+        # reader of the range.
         if _inverted(loc):
             # Announced, as `validate_schema.repair_finding` announces its repairs.
             # (An agent's finding has no id yet: its file and line say which it is.)
@@ -325,7 +321,14 @@ AGENT_FORBIDDEN_FIELDS = ("source", "reinforced", "corroborated", "corroborated_
                           "code_corrected_by", "backup_confirmed", evidence_mod.CATEGORY_SOURCE,
                           # #3731, #3732: what the controller says of a merge group's
                           # weight and of an aggregated finding's severity.
-                          "weight_from", "weight_with", "severity_from")
+                          "weight_from", "weight_with", "severity_from",
+                          # #3755: what the controller says of a row its gate left out.
+                          "gate",
+                          # #3754: what the controller and the advisor say of a severity.
+                          "severity_ceiling", "severity_outside_range", "severity_assessed",
+                          # #3811 r1 M-1: the cap a scanner's unconfirmed finding is
+                          # held under; `if_confirmed` lifts it.
+                          "severity_cap")
 
 
 def cell_panel(domain):
@@ -470,15 +473,11 @@ def severity_floor_admits(finding, fail_on):
     """Is `finding` at or above the `--fail-on` severity floor? (#2222)
 
     THE definition of that floor, for the same #688 reason the rank above is
-    aliased rather than copied. Two readers: `grading.gate_verdict`, which is
-    this predicate under `any()` once the gate is armed, and
-    `delta.zero_hunk_population`, which counts the findings a zero-hunk run's
-    gate WOULD have judged. Those two disagreeing about the threshold is exactly
-    the drift #2222 was filed about, so there is one spelling of it.
+    aliased rather than copied. Its reader is `grading.gate_verdict`, which is
+    this predicate under `any()` once the gate is armed.
 
     A falsy `fail_on` admits everything: `gate_verdict` returns OFF before
-    reading a severity at all, and the zero-hunk population then narrows by the
-    evidence policy alone (owner ruling 2026-09-28). An unknown severity NAME
+    reading a severity at all. An unknown severity NAME
     raises `ValueError` here exactly as the inline threshold this replaces did;
     argparse constrains the flag to the four real ones.
     """
@@ -547,6 +546,60 @@ def _regular_file_in_tree(root, path):
     finally:
         os.close(fd)
     return stat.S_ISREG(info.st_mode)
+
+
+def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None, root=None,
+                  epss=False):
+    """THE list of findings a run judges: (findings, the doc policy's disclosure, the
+    CWE catalog the citations were checked against).
+
+    The reviewer findings files and the ingested tool findings, their citations
+    enriched, then the docs-tree severity policy (#487), then the `--severity` floor.
+    Everything after it -- the
+    merge of a scanner finding with a claim at its line, the aggregation of one rule's
+    hits, the verify queue's order and its ids -- is computed FROM this list, so every
+    side that computes any of that must start from it.
+
+    #3739: there were two. Synthesis applied the policy and the floor before its
+    merge; the driver's tool-verify queue (`phases/verify_tools._tool_verify_queue`),
+    which exists to ask an advisor about exactly the tool findings the report will
+    carry, applied neither. One rule firing LOW at line 10 and CRITICAL at line 300 is
+    one finding at line 10 without the floor and one at line 300 with it: under
+    `--severity medium` the driver asked about the first, the report carried the
+    second, and a CONFIRMED scanner CRITICAL read as unanswered. The docs policy
+    changed which of a claim and a scanner finding survived at one line in the same
+    way. Both failed closed. Now both sides call this.
+
+    The enrichment is here too, though nothing the queue reads comes from it today
+    (it writes `citations` and `citation_quality`): the driver's list is this list,
+    not this list less the steps someone judged not to matter. `epss` is synthesis's
+    `--epss`, a network lookup; the driver passes its child no `--epss`, and none here.
+
+    Redaction is not here. `synthesize.main` redacts this list afterwards, because the
+    policy reads a finding as it was written. The driver redacts the reviewers'
+    findings at the same point and leaves the scanner findings as ingested: its tool
+    advisor is scoped to the path it is handed (`_tool_verify_queue` says what that
+    leaves open)."""
+    findings = load_findings(files)
+    for tool_finding in tool_findings:
+        findings.append(normalize_finding(tool_finding))
+    catalog = citations.load_cwe_catalog()
+    citations.enrich_citations(findings, catalog, epss_enabled=epss)
+    doc_policy = apply_doc_severity_policy(findings, security_mode, doc_globs=doc_globs,
+                                           root=root)
+    return above_severity_floor(findings, severity), doc_policy, catalog
+
+
+def above_severity_floor(findings, severity):
+    """`findings` at or above the `--severity` floor; all of them for no floor or `all`.
+
+    Case-blind, as the flag is (`type=str.lower`). A level that is not one raises
+    `ValueError`: argparse constrains the flag, and the driver's manifest holds what
+    its own parser took."""
+    if not severity or str(severity).lower() == "all":
+        return findings
+    threshold = SEV_ORDER.index(str(severity).upper())
+    return [f for f in findings if _sev_rank(f) <= threshold]
 
 
 def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None):
@@ -650,8 +703,9 @@ def aggregate_tool_findings(findings):
                 _sev_rank(f), str(f.get("source") or ""), str(version or ""),
                 str(f.get("title") or ""))
 
+    advisory_groups.assign(findings)
     out = []
-    groups: dict[tuple[str, str, str, str, str | None, bool, str | None, str | None],
+    groups: dict[tuple[str, str, str, str, str | None, bool, str | None],
                  list[dict[str, Any]]] = {}
     order = []
     for f in findings:
@@ -673,16 +727,16 @@ def aggregate_tool_findings(findings):
         # keyed by name alone both copies landed in one group and one was dropped --
         # by input order (osv, both at line 1), or by an agent's line (Trivy).
         #
-        # #3765: and so are the installed version the record names and the scanner's
-        # `uri_base`. The mark is the only thing that kept those two copies apart, and
-        # every refusal to mark (a lock that changed while it was read, a record located
-        # outside the scan mount, an ambiguous identity, an exhausted budget) removes
-        # it: the two became one finding, and one advisor answer settled both. Records
-        # that name different versions, or that differ in where the scanner located
-        # them, are different advisories whatever the marker made of them.
+        # #3773: a finding that carries an advisory record is grouped by what the
+        # record IS (`advisory_groups`, decided over the whole run), in place of the
+        # rule, the artifact and the mark. Rows stay one per file.
+        group = advisory_groups.group_of(f)
         key = (f.get("panel"), f.get("category"),
                evidence_mod.norm_path(((f.get("location") or {}).get("file"))),
-               str(rule), *evidence_mod.advisory_terms(f))
+               str(rule) if group is None else "",
+               evidence_mod.artifact_term(f) if group is None else None,
+               evidence_mod.is_first_party_advisory(f) if group is None else False,
+               group)
         if key not in groups:
             groups[key] = []
             order.append(key)

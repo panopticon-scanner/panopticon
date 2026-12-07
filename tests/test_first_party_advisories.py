@@ -1630,6 +1630,32 @@ class TestPythonFirstPartyAdvisory(unittest.TestCase):
         self.assertEqual("first_party", self._origin((PY_MEMBER[0], "1.2.0rc1")))
         self.assertIsNone(self._origin((PY_MEMBER[0], "1.2.0-rc1")))
 
+    def test_a_twin_is_found_across_spellings_of_the_name_too(self):
+        # #3776 N-A (from #3686's round-2 review): the twin is looked up by the
+        # NORMALISED name (PEP 503) and the PEP 440 key. Keyed by the name as the lock
+        # spells it, a registry `Acme_Lib 1.0.0` beside the local `acme-lib 1.0` was not
+        # the same release, and the local one was confirmed.
+        for local_name, local_version, registry_name, registry_version, expected in (
+                ("lib-x", "1.0", "Lib_X", "1.0.0", None),
+                ("lib-x", "1.0", "LIB.X", "1.0", None),
+                ("lib-x", "1.0", "lib--x", "v1.0", None),
+                ("lib-x", "1.0", "lib_x", "1.0", None),
+                ("Lib_X", "1.0", "lib-x", "1.0.0", None),
+                # Another name, or another release, is not a twin.
+                ("lib-x", "1.0", "lib-y", "1.0.0", "first_party"),
+                ("lib-x", "1.0", "libx", "1.0.0", "first_party"),
+                ("lib-x", "1.0", "Lib_X", "1.0.1", "first_party")):
+            with self.subTest(local=(local_name, local_version),
+                              registry=(registry_name, registry_version)):
+                entry = _uv_entry(local_name, local_version, '{ editable = "packages/lib" }')
+                _py_tree(self.root, member=_pyproject(local_name, local_version),
+                         lock=_uv_lock(member=None, extra=entry + _uv_entry(
+                             registry_name, registry_version, _UV_REGISTRY)))
+                self.assertEqual(expected, self._origin(
+                    (first_party_advisory._pep503(local_name), local_version)))
+                # The rest of the lock is read as before.
+                self.assertEqual("first_party", self._origin(PY_ROOT))
+
     def test_a_version_past_the_int_digit_limit_fails_closed_for_its_identity_only(self):
         # #3686 review N1: int() refuses more than 4300 digits. Such a version keys as
         # its own text, so the lock still parses and only that identity is affected.
@@ -1640,6 +1666,52 @@ class TestPythonFirstPartyAdvisory(unittest.TestCase):
         self.assertEqual("first_party", self._origin(PY_MEMBER))
         self.assertEqual("first_party", self._origin(PY_ROOT))
         self.assertIsNone(self._origin(("other", huge)))
+
+    def test_a_local_version_past_the_int_digit_limit_is_unknown(self):
+        # #3776 N-B. Such a version keys as its own text, so a twin spelled differently
+        # (`<huge>` and `<huge>.0` are one release) is never found. An identity whose
+        # twins cannot be looked for is not confirmed: it stays with the advisor.
+        huge = "1." + "9" * 5000
+        entry = _uv_entry(PY_MEMBER[0], huge, '{ editable = "packages/lib" }')
+        for label, extra in (
+                ("alone", entry),
+                ("beside its twin", entry + _uv_entry(PY_MEMBER[0], huge + ".0", _UV_REGISTRY)),
+                ("an epoch past the limit",
+                 _uv_entry(PY_MEMBER[0], "9" * 5000 + "!1.0", '{ editable = "packages/lib" }')),
+                ("spelled with a v and padding",
+                 _uv_entry(PY_MEMBER[0], " V" + huge + " ", '{ editable = "packages/lib" }'))):
+            with self.subTest(case=label):
+                version = {"an epoch past the limit": "9" * 5000 + "!1.0",
+                           "spelled with a v and padding": " V" + huge + " "}.get(label, huge)
+                _py_tree(self.root, member=_pyproject(PY_MEMBER[0], version),
+                         lock=_uv_lock(member=None, extra=extra))
+                self.assertIsNone(self._origin((PY_MEMBER[0], version)))
+                # Only that identity: the root, read from the same lock, is confirmed.
+                self.assertEqual("first_party", self._origin(PY_ROOT))
+        # The control: 4300 digits is within the limit, parses, and is confirmed alone
+        # and ambiguous beside its twin.
+        fits = "1." + "9" * 4300
+        entry = _uv_entry(PY_MEMBER[0], fits, '{ editable = "packages/lib" }')
+        _py_tree(self.root, member=_pyproject(PY_MEMBER[0], fits),
+                 lock=_uv_lock(member=None, extra=entry))
+        self.assertEqual("first_party", self._origin((PY_MEMBER[0], fits)))
+        _py_tree(self.root, member=_pyproject(PY_MEMBER[0], fits),
+                 lock=_uv_lock(member=None, extra=entry + _uv_entry(
+                     PY_MEMBER[0], fits + ".0", _UV_REGISTRY)))
+        self.assertIsNone(self._origin((PY_MEMBER[0], fits)))
+        # A version that is simply not PEP 440 is not this case: it keys as its text,
+        # as before, and an exact match is still confirmed.
+        odd = "not-a-version"
+        _py_tree(self.root, member=_pyproject(PY_MEMBER[0], odd),
+                 lock=_uv_lock(member=None, extra=_uv_entry(
+                     PY_MEMBER[0], odd, '{ editable = "packages/lib" }')))
+        self.assertEqual("first_party", self._origin((PY_MEMBER[0], odd)))
+        keyed = first_party_advisory._pep440_keyed
+        self.assertEqual((huge, True), keyed(" %s " % huge))
+        self.assertEqual(("v" + huge, True), keyed(" V%s " % huge))
+        self.assertEqual(("not-a-version", False), keyed(" Not-A-Version "))
+        self.assertIs(False, keyed("1.0")[1])
+        self.assertEqual(keyed("1.0")[0], first_party_advisory._pep440_key("1.0.0"))
 
     def test_the_pep_440_key_agrees_only_on_equal_releases(self):
         key = first_party_advisory._pep440_key
@@ -2069,11 +2141,39 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
                 entries, _ = evidence.build_verify_queue(prepared)
                 self.assertEqual(["AG-1"], [e["finding"]["id"] for e in entries])
 
+    def _one_release(self):
+        """The cargo-audit and osv-scanner reports of the workspace advisory, as ONE
+        release (#3773). cargo-audit names an ecosystem only for the crates.io registry
+        source, and this lock entry has none, so as ingested the two are not joined
+        (`test_a_sourceless_cross_tool_duplicate_is_two_rows`). The collapse rules
+        below are about two reports that are joined, so the record is given the
+        ecosystem osv-scanner stated."""
+        base = [copy.deepcopy(f) for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
+                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        for finding in base:
+            if finding["source"] == "tool:cargo-audit":
+                finding["tool_evidence"]["advisory_record"]["ecosystem"] = "crates.io"
+        return base
+
+    def test_a_sourceless_cross_tool_duplicate_is_two_rows(self):
+        # #3773: a record with no ecosystem is never joined with another scanner's. The
+        # two rows are both first-party, so neither is queued, and the more severe one
+        # still decides the gate (`test_the_more_severe_duplicate_gates_by_owner_ruling`).
+        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
+                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        records = {f["source"]: f["tool_evidence"]["advisory_record"] for f in base}
+        self.assertNotIn("ecosystem", records["tool:cargo-audit"])
+        self.assertEqual("crates.io", records["tool:osv-scanner"]["ecosystem"])
+        for members in (base, base[::-1]):
+            out = findings_mod.aggregate_tool_findings([copy.deepcopy(f) for f in members])
+            self.assertEqual([("tool:cargo-audit", "LOW", 1), ("tool:osv-scanner", "CRITICAL", 1)],
+                             sorted((f["source"], f["severity"], f["occurrences"]) for f in out))
+            self.assertEqual([], evidence.build_verify_queue(out)[0])
+
     def test_a_cross_tool_duplicate_keeps_the_most_severe_then_the_source(self):
         # osv-scanner (CRITICAL) and cargo-audit (LOW, no CVSS) report one advisory on one
         # package at Cargo.lock:1: the most severe survives, in either input order.
-        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
-                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        base = self._one_release()
         for members in (base, base[::-1]):
             out = findings_mod.aggregate_tool_findings([dict(f) for f in members])
             self.assertEqual([("tool:osv-scanner", "CRITICAL", 2)],
@@ -2106,8 +2206,7 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
         # longer by a locus an agent flagged): the LOW at line 1, in either input order. Its severity is the
         # group's worst (#3732): it read LOW, and the CRITICAL at line 5 was only an
         # additional locus. `severity_from` names the hit that gave it.
-        base = [f for f in self._ingest(["cargo-audit.json", "osv-scanner.json"])
-                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0001"]
+        base = self._one_release()
         low, critical = sorted(base, key=lambda f: f["severity"] != "LOW")
         self.assertEqual(("LOW", "CRITICAL"), (low["severity"], critical["severity"]))
         critical = dict(critical, location={"file": "Cargo.lock", "line_start": 5})
@@ -2119,12 +2218,9 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
             self.assertEqual({"file": "Cargo.lock", "line_start": 5,
                               "shown_hit_severity": "LOW"}, out[0]["severity_from"])
 
-    def test_a_full_tie_is_broken_by_the_title_and_two_versions_are_two_findings(self):
+    def test_a_full_tie_is_broken_by_the_reported_version_then_the_title(self):
         # Every member of a group shares one fingerprint, so only content left over --
-        # the title -- separates two copies at one locus.
-        # #3765 (third gate run): the reported version used to be the first tie-break,
-        # which meant two records naming DIFFERENT versions were one group and one
-        # advisor answer settled both. They are two findings now, in either order.
+        # the version, then the title -- separates two copies at one locus.
         osv = [f for f in self._ingest(["osv-scanner.json"])
                if evidence.tool_rule_id(f) == "RUSTSEC-2099-0002"][0]
         older = dict(osv, tool_evidence=dict(osv["tool_evidence"], vulnerable_versions="0.8.0"),
@@ -2132,27 +2228,26 @@ class TestFirstPartyAdvisoryStability(unittest.TestCase):
         newer = dict(osv, tool_evidence=dict(osv["tool_evidence"], vulnerable_versions="0.9.0"),
                      title="a")
         retitled = dict(older, title="a")
-        for members in ([older, retitled], [retitled, older]):
-            out = findings_mod.aggregate_tool_findings([dict(f) for f in members])
-            self.assertEqual([("0.8.0", "a", 2)],
-                             [(f["tool_evidence"]["vulnerable_versions"], f["title"],
-                               f["occurrences"]) for f in out])
-        for members in ([older, newer], [newer, older]):
-            out = findings_mod.aggregate_tool_findings([dict(f) for f in members])
-            self.assertEqual([("0.8.0", "z", 1), ("0.9.0", "a", 1)],
-                             sorted((f["tool_evidence"]["vulnerable_versions"], f["title"],
-                                     f["occurrences"]) for f in out))
+        for pair, expected in (([older, newer], ("0.8.0", "z")),
+                               ([older, retitled], ("0.8.0", "a"))):
+            for members in (pair, pair[::-1]):
+                out = findings_mod.aggregate_tool_findings([dict(f) for f in members])
+                self.assertEqual([expected], [(f["tool_evidence"]["vulnerable_versions"],
+                                               f["title"]) for f in out])
 
-    def test_an_ordinary_tool_agent_pair_still_collapses(self):
-        # The exemption is the first-party mark and nothing else: a registry advisory
-        # alone at a locus with one agent finding still collapses to one survivor.
+    def test_a_registry_advisory_and_an_agent_claim_are_two_rows_too(self):
+        # #3773 decision E: no scanner advisory is merged with a reviewer's claim at its
+        # line, first-party or not. (Before, the exemption was the mark and nothing
+        # else, and this pair collapsed to one survivor. A code scanner's finding
+        # still does: tests/test_advisory_groups.py.)
         base = [f for f in self._ingest(["osv-scanner.json"])
                 if not evidence.is_first_party_advisory(f)]
+        self.assertEqual(1, len(base))
         for f in base:
             f["location"] = {"file": "Cargo.lock", "line_start": 9}
         prepared, _ = corroborate.prepare_for_queue(
             [dict(f) for f in base + [self._agent(9, "CRITICAL")]])
-        self.assertEqual(1, len(prepared))
+        self.assertEqual(["AG-1", base[0]["id"]], sorted(f["id"] for f in prepared))
 
 
 class TestFirstPartyAdvisoryBesideARegistryCopy(unittest.TestCase):

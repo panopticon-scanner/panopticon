@@ -13,6 +13,7 @@ It reads three names back out of `findings` (`_sev_rank`, `_norm_line`,
 way, so neither module needs the other to be fully imported first.
 """
 from typing import Any
+import scripts.advisory_groups as advisory_groups
 import scripts.evidence as evidence_mod
 import scripts.ocrdb as ocrdb
 from . import codes as codes_mod
@@ -49,6 +50,15 @@ def _is_tool_sourced(finding):
 # serialized (pass 1 drops `_` keys) and stripped before the report. The ONLY
 # record of a dropped member since #3202 withdrew #1476's id aliases.
 ABSORBED_FIELD = "_absorbed"
+
+# #3786: which dropped member a survivor's aggregation was carried from
+# (`_carry_aggregation`), and what the survivor's own `occurrences` was before. The
+# carry exists because the member leaves the report. When the member comes back as its
+# own finding (`verdicts.restore_confirmed`) it brings its lines with it, and the
+# survivor must give them up: a rejected claim about one line was published in
+# `discarded_claims` as a claim about every line the scanner flagged. Underscore-prefixed
+# and stripped before the report, like the carrier above.
+CARRIED_FIELD = "_carried_aggregation"
 
 
 LOAD = object()        # `bundle=LOAD`: read the vendored catalog (None is "no catalog")
@@ -148,8 +158,41 @@ def _carry_aggregation(best, other):
     carried = [dict(locus) for locus in loci if isinstance(locus, dict)]
     if not carried:
         return  # a list with no locus dicts is no aggregation: the count stays with it
+    best[CARRIED_FIELD] = {"member": other, "occurrences": best.get("occurrences")}
     best["additional_loci"] = carried
     best["occurrences"] = count
+
+
+def return_aggregation(finding, returned):
+    """Undo `_carry_aggregation` on `finding` when the member it carried from is one of
+    `returned` (the members coming back as their own findings), and drop the carrier
+    either way (#3786).
+
+    The member is published with its own lines and count, so the finding goes back to
+    what it was before the carry: no `additional_loci`, and the `occurrences` it had (an
+    agent claim has none; a rule-carrying tool finding that aggregated nothing has 1).
+    A carry whose member stays merged is left as it is: there the survivor's row is the
+    only place those lines are shown."""
+    carried = finding.pop(CARRIED_FIELD, None)
+    if carried is None:
+        return
+    if not any(carried["member"] is back for back in returned):
+        return
+    finding.pop("additional_loci", None)
+    if carried["occurrences"] is None:
+        finding.pop("occurrences", None)
+    else:
+        finding["occurrences"] = carried["occurrences"]
+
+def return_carried(survivor, absorbed, returned):
+    """`return_aggregation` over one merge group: the survivor and every member it
+    absorbed. A member can hold a carry of its own: it was the survivor of an earlier
+    stage of the collapse, carried a dropped scanner member's lines there, and was then
+    absorbed in turn (`_absorb` is transitive). Each is asked, and every carrier in the
+    group is stripped."""
+    for holder in [survivor] + list(absorbed):
+        return_aggregation(holder, returned)
+
 
 def _by_package(members):
     """One rule bucket split by `tool_evidence.package_name`, in first-seen order.
@@ -168,19 +211,18 @@ def _by_package(members):
     a package name, and an unnamed member must not be folded into an artifact it
     was never reported against.
     """
-    buckets: dict[tuple[str | None, bool, str | None, str | None],
-                  list[dict[str, Any]]] = {}
+    buckets: dict[tuple[str | None, bool, str | None], list[dict[str, Any]]] = {}
     order = []
     for m in members:
         # `evidence.artifact_term` is the one reading of the term, shared with
         # both identity functions and `findings.aggregate_tool_findings` (#2352).
         # #3655 review: so is the first-party mark -- the project's own package and
         # a registry copy of the same name are two artifacts, never one bucket.
-        # #3765: and the installed version and the scanner's `uri_base`. Without
-        # them, two advisories that `aggregate_tool_findings` kept apart (a record
-        # the marker refused, and a registry record of another version) met again
-        # here and the more severe one survived alone.
-        key = evidence_mod.advisory_terms(m)
+        # #3773: a member that carries an advisory record is bucketed by its group
+        # (`advisory_groups`) and by nothing else.
+        group = advisory_groups.group_of(m)
+        key = ((evidence_mod.artifact_term(m), evidence_mod.is_first_party_advisory(m), None)
+               if group is None else (None, False, group))
         if key not in buckets:
             buckets[key] = []
             order.append(key)
@@ -249,8 +291,17 @@ def dedupe(findings, bundle=LOAD):
         # was first-party in one run and queued to the advisor (or gone) in the
         # next. The general branch below keeps both: the advisory stays first-party
         # (reinforced when the agent agrees on category), the agent claim its own.
+        # #3755: nor for a scanner finding ingest placed in a test path or a dev-only
+        # manifest. Its row is out of the gate by a rule; made one row with a reviewer's
+        # claim it was in the gate when the claim was the more severe, and a confirmed
+        # claim lost its own standing when it was not.
         if (len(group) == 2 and len(tool_srcd) == 1 and len(agent_srcd) == 1
-                and not evidence_mod.is_first_party_advisory(tool_srcd[0])):
+                and not evidence_mod.is_first_party_advisory(tool_srcd[0])
+                and evidence_mod.path_context(tool_srcd[0]) is None
+                # #3773 (decision E): nor for a scanner advisory. A reviewer's claim is
+                # not merged onto an advisory by sitting at its file and line; it
+                # stays its own row beside it.
+                and advisory_groups.group_of(tool_srcd[0]) is None):
             best = min(group, key=rank)
             other = agent_srcd[0] if _is_tool_sourced(best) else tool_srcd[0]
             best["reinforced"] = True
@@ -277,10 +328,16 @@ def dedupe(findings, bundle=LOAD):
                 # silently discarded real CVEs (calibration 2026-08-03: 22
                 # osv findings -> 3 survivors). Distinct rule_ids are distinct
                 # issues; agent findings (no rule_id) share one bucket as before.
-                by_rule: dict[str | None, list[dict[str, Any]]] = {}
+                by_rule: dict[Any, list[dict[str, Any]]] = {}
                 rorder = []
                 for m in members:
                     rk = evidence_mod.tool_rule_id(m) if _is_tool_sourced(m) else None
+                    # #3773: an advisory's bucket is its group, never its rule id: two
+                    # scanners name one advisory by two ids. A tuple, so that no rule
+                    # id can spell one.
+                    group = advisory_groups.group_of(m)
+                    if group is not None:
+                        rk = (advisory_groups.GROUP_FIELD, group)
                     if rk not in by_rule:
                         by_rule[rk] = []
                         rorder.append(rk)

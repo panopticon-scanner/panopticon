@@ -11,7 +11,8 @@ import sys
 from urllib.parse import urlsplit
 
 from scripts.provenance import tool_provenance
-from .base import TARGET_MOUNT, SEV_MAP, cvss_bucket, inert_text, new_finding_id
+from .base import (ADVISORY_RECORD, TARGET_MOUNT, SEV_MAP, advisory_record, cvss_bucket,
+                   inert_text, new_finding_id)
 
 
 LEVEL_TO_SEV = {level: SEV_MAP[level] for level in ("error", "warning", "note", "none")}
@@ -152,15 +153,22 @@ def path_outside_mount(uri):
     strength of its path.
 
     Outside: an absolute path that does not begin with the mount (``/x``, ``//src/x``,
-    ``/src``, ``/``), and a ``file://`` uri with an authority. A relative path is not
-    outside by itself; a SARIF base can make it so (``artifact_outside_mount``)."""
+    ``/src``, ``/``) or that holds a parent segment (``/src/../outside/x``: nothing is
+    resolved, so a path that climbs is not known to stay), and a ``file://`` uri with
+    an authority. ``file:/etc/x``, the one-slash spelling of a ``file:`` uri, is the
+    absolute path after its scheme. A relative path is not outside by itself; a SARIF
+    base can make it so (``artifact_outside_mount``)."""
     if not isinstance(uri, str):
         return False
-    if uri[:len("file://")].lower() == "file://":     # a scheme has no case
-        uri = uri[len("file://"):]
-        if not uri.startswith("/"):
-            return True                       # an authority: not a local path at all
-    return uri.startswith("/") and not uri.startswith(_TARGET_PREFIX)
+    if uri[:len("file:")].lower() == "file:":         # a scheme has no case
+        uri = uri[len("file:"):]
+        if uri.startswith("//"):
+            uri = uri[len("//"):]
+            if not uri.startswith("/"):
+                return True                   # an authority: not a local path at all
+    if not uri.startswith("/"):
+        return False
+    return not uri.startswith(_TARGET_PREFIX) or ".." in uri.split("/")
 
 
 def artifact_outside_mount(artifact, run):
@@ -470,6 +478,88 @@ def is_suppressed_in_source(res):
     return False
 
 
+#: #3773: Trivy's tag on a vulnerability rule, and the two lines of its RAW result
+#: message that name the package and the installed version. Each pattern takes
+#: EVERY line that starts with the label, an empty one included, so that a second
+#: line is seen as a second line whatever it holds (#3825 gates 1).
+TRIVY_VULNERABILITY_TAG = "vulnerability"
+_TRIVY_PACKAGE_LINE = re.compile(r"^Package:(.*)$", re.M)
+_TRIVY_VERSION_LINE = re.compile(r"^Installed Version:(.*)$", re.M)
+#: A URI that says where it is by itself: a scheme, an authority, or a rooted path.
+_URI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+#: Where a URI reference's path ends: at its query or its fragment.
+_URI_PATH = re.compile(r"[?#]")
+
+
+def _trivy_location(run, res):
+    """Where Trivy said a result is, WITH its base, or None.
+
+    No `uriBaseId`: the artifact URI as written. With one: the base this run
+    resolves it to, joined to the artifact URI as a URI (#3825 gates 1), which is
+    one text after the other only when the base is a path that ends in `/` (SARIF
+    2.1.0 §3.14.14 requires that of a base) and the artifact URI is a plain path
+    under it. Anything else is refused, not resolved (#3825 gates 2), and gives
+    None: an artifact URI that is already absolute (a scheme, `//host` or a rooted
+    `/path`) or has a `.` or `..` segment, which does not sit where the text
+    says; a base without the final `/`, which does not say where its last segment
+    ends; a base with a query or a fragment, which a join would discard; and a
+    base the run does not resolve.
+    Never raises: the result this is read from is still a finding."""
+    locs = res.get("locations")
+    first = locs[0] if isinstance(locs, list) and locs and isinstance(locs[0], dict) else {}
+    phys = first.get("physicalLocation")
+    artifact = phys.get("artifactLocation") if isinstance(phys, dict) else None
+    if not isinstance(artifact, dict):
+        return None
+    uri = artifact.get("uri")
+    if not isinstance(uri, str) or not uri:
+        return None
+    base = artifact.get("uriBaseId")
+    if base is None:
+        return uri
+    bases = run.get("originalUriBaseIds")
+    resolved = bases.get(base) if isinstance(bases, dict) and isinstance(base, str) else None
+    prefix = resolved.get("uri") if isinstance(resolved, dict) else None
+    if (not isinstance(prefix, str) or not prefix.endswith("/")
+            or "?" in prefix or "#" in prefix):
+        return None
+    if (uri.startswith("/") or _URI_SCHEME.match(uri)
+            or any(segment in (".", "..") for segment in _URI_PATH.split(uri)[0].split("/"))):
+        return None
+    return prefix + uri
+
+
+def _trivy_line(pattern, text):
+    """The value of the ONE line of `text` that `pattern` labels, else None: no such
+    line, more than one (an empty one counts, #3825 gates 1), or one that is not
+    the label, a single space and a value."""
+    lines = pattern.findall(text)
+    if len(lines) != 1 or not lines[0].startswith(" "):
+        return None
+    return lines[0][1:] or None
+
+
+def _trivy_record(run, res, rule_id, rule_tags):
+    """#3773: a Trivy VULNERABILITY result's advisory record, else None.
+
+    Only a rule tagged `vulnerability` and not `secret` is one (a misconfiguration
+    has no capture and is left out). The package and the installed version are read
+    here, from the raw message before any display limit, and nowhere else. Trivy's
+    SARIF names no ecosystem, so the record has none. A package or version line the
+    message holds more than once is left out."""
+    if not (isinstance(rule_tags, list) and TRIVY_VULNERABILITY_TAG in rule_tags
+            and SECRET_KIND not in rule_tags):
+        return None
+    message = res.get("message")
+    text = message.get("text") if isinstance(message, dict) else None
+    text = text if isinstance(text, str) else ""
+    # A line that occurs twice is dropped, not guessed between (#3825 r1 F1).
+    return advisory_record(ids=[rule_id],
+                           package=_trivy_line(_TRIVY_PACKAGE_LINE, text),
+                           version=_trivy_line(_TRIVY_VERSION_LINE, text),
+                           scanner_location=_trivy_location(run, res))
+
+
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):
     # SARIF in, NARF out. This is the second of the two envelope builders (see
@@ -519,7 +609,7 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 # key at all, so every consumer that reads location.file saw a
                 # different shape than the located case. Emit the same keys with
                 # empty values instead: the finding stays reportable and readers
-                # (ingest prune, reconcile's location_file, the delta gate) all
+                # (ingest prune, reconcile's location_file) all
                 # already treat "" as "no file".
                 loc = {"file": "", "line_start": None}
                 outside = False
@@ -569,6 +659,10 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                     # location above is spelled as it always was; the marker reads
                     # this and never matches the finding against a lock.
                     tool_evidence["uri_base"] = URI_BASE_OUTSIDE
+                record = _trivy_record(run, res, rule_id, rule_tags) \
+                    if tool_name == "trivy" else None
+                if record is not None:
+                    tool_evidence[ADVISORY_RECORD] = record
                 finding = {
                     "id": new_finding_id(prefix, n),
                     # The message is target-derived text on its way to an

@@ -132,6 +132,9 @@
 #   - 2026-10-24 (#3271): `first_contact.py` (the run-start readiness halt) and `run_stamp.py`
 #     (the operator-side key that marks a `.panopticon/` as ours) are claimed beside
 #     `run_manifest.py` and `safe_write.py`, the artifact-root modules they guard.
+#   - 2026-11-22 (#3779): `run_lock.py` (one driver at a time on a review root) is claimed
+#     by `Orchestration:Driver`, beside the verbs that take the lock, with its test.
+#     `Orchestration:Core`, which holds `run_stamp.py`, is at the 48-file cap.
 #   - 2026-10-31 (#3272): `probe_cache.py` is claimed by `Orchestration:Runners`
 #     beside the external-CLI launch seam whose measurements it caches. `Hosts`
 #     was already at its 48-file cap; the cache's focused test moves with it.
@@ -262,6 +265,7 @@ groups:
       - skill/scripts/tools/egress.py
       - skill/scripts/tools/__init__.py
       - skill/scripts/first_party_advisory.py
+      - skill/scripts/advisory_groups.py
       tests:
       - tests/tools/__init__.py
       - tests/tools/git_repo.py
@@ -274,6 +278,8 @@ groups:
       - tests/test_first_party_advisories_go.py
       - tests/test_first_party_advisories_jvm.py
       - tests/test_first_party_shared_readers.py
+      - tests/test_advisory_groups.py
+      - tests/test_advisory_queue.py
       - tests/tools/test_prefix_registry.py
       - tests/tools/test_egress.py
       - tests/tools/test_adapter_cwd_confinement.py
@@ -302,6 +308,8 @@ groups:
       match:
       - requirements-tools.txt
       - tools-image/**
+      # #3798: the reader of the dates the image build records (`tools-image/advisory-data`).
+      - skill/scripts/advisory_data.py
       - devtools/bump_pins.py
       - devtools/dockerfile_args.py
       - devtools/pin_requirements.py
@@ -316,6 +324,7 @@ groups:
       - tests/test_dockerfile_closures.py
       - tests/test_dockerfile_args.py
       - tests/test_semgrep_rule_corrections.py
+      - tests/test_advisory_data.py
       - tests/test_bump_pins.py
       - tests/test_report_pin_bump.py
       - tests/test_issue_bot.py
@@ -356,6 +365,7 @@ groups:
       - tests/test_venv_scope.py
       - tests/test_semgrep_targets.py
       - tests/test_ingest_tools.py
+      - tests/test_ingest_plain_paths.py
       - tests/test_run_adapter.py
       - tests/test_smoke_adapters.py
       - tests/test_run_fixture_tests.py
@@ -397,6 +407,7 @@ groups:
       - skill/scripts/_bootstrap.py
       - skill/scripts/__init__.py
       - skill/scripts/host_posture.py
+      - skill/scripts/run_lock.py
       # #3493 / #3494: Orchestration:Hosts and Orchestration:Runners are at the
       # 48-file cap; keeping the agy and gemini guard hooks, probe harnesses,
       # and gemini runner modules here keeps both sibling leaves below the cap
@@ -410,11 +421,11 @@ groups:
       tests:
       - tests/test_driver.py
       - tests/test_driver_cli.py
-      - tests/test_driver_delta.py
       - tests/test_driver_entry.py
       - tests/test_driver_matrix.py
       - tests/test_driver_verify.py
       - tests/test_driver_tool_verify.py
+      - tests/test_run_lock.py
       # #3403: this cross-wiring test imports driver and host_posture; moving
       # it from Hosts keeps the surface harness beside its direct tests while
       # both leaves stay below the cap.
@@ -619,7 +630,6 @@ groups:
       - skill/scripts/exclude_carve_out.py
       - skill/scripts/groups_schema.py
       - skill/scripts/tests_axis.py
-      - skill/scripts/diff_map.py
       - skill/scripts/delta_withdrawn.py
       - skill/scripts/plan_contract.py
       - skill/scripts/safe_glob.py
@@ -636,9 +646,6 @@ groups:
       - tests/test_discovery_surface.py
       - tests/test_groups_schema.py
       - tests/test_tests_axis.py
-      - tests/test_diff_map.py
-      - tests/test_diff_map_fail_closed.py
-      - tests/test_pr_worktree_integration.py
       - tests/test_plan_contract.py
       - tests/test_safe_glob.py
       - tests/test_panopticon_literal_ratchet.py
@@ -703,14 +710,21 @@ groups:
       - devtools/replay_report.py
       - devtools/compare_runs.py
       - devtools/matrix_stability.py
+      - devtools/matrix_effect.py
       - skill/scripts/model_disclosure.py
       tests:
       - tests/synth/test_report*.py
       - tests/test_synthesize.py
       - tests/test_fail_on_default.py
+      # #3755: the gate rule for a scanner finding in a test path; `ToolAdapters:Core`,
+      # which holds the ingest half, is at its 40-file headroom.
+      - tests/test_tool_path_context.py
+      - tests/test_unpinned_requirements.py   # #3749, beside it for the same reason
+      - tests/test_letter_out.py              # #3672: what the terminal and the page show
       - tests/test_replay_report.py
       - tests/test_compare_runs.py
       - tests/test_matrix_stability.py
+      - tests/test_matrix_effect.py
       - tests/test_model_disclosure.py
       - tests/test_report_redaction_e2e.py
       - tests/test_lone_surrogates.py

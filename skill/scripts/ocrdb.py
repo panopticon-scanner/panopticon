@@ -15,9 +15,20 @@ import os
 import re
 
 from scripts import _version
+import scripts.tolerant_json as tolerant_json
 
 BUNDLE_VERSION = "0.6.0"
 _BUNDLE_NAME = "ocrdb-%s.json" % BUNDLE_VERSION
+
+# #3754: the highest severity an agent finding coded in these domains may publish.
+# The shipped 0.6.0 catalog has no `severity_range` on any code, so a reviewer's
+# claimed severity stood whatever its code: four test-quality findings at CRITICAL
+# graded one run F. Each value is the highest `severity_range.ceiling` of the
+# domain's codes in the 0.7 catalog (tests/fixtures/ocrdb-0.7.0-dev.json, and a test
+# holds the two equal). These are the four domains #3754 is about; ARC, DAT and LNG
+# also stop below CRITICAL in 0.7 and are left to it. This table goes when 0.7
+# ships: its ranges then bound every code on their own.
+DOMAIN_CEILINGS = {"TST": "HIGH", "ACC": "HIGH", "OPS": "HIGH", "QAL": "MEDIUM"}
 
 # The 10 OCRDb domains -> the legacy 6-panel axis (evidence.PANELS), so a
 # domain-scoped finding still segments in the panel-graded report (Task 2 uses
@@ -52,15 +63,34 @@ DEFAULT_BUNDLE_PATH = _bundle_path()
 
 def load_bundle(path=None):
     """The parsed OCRDb bundle dict, or None if the vendored file is absent.
-    A present-but-malformed bundle raises ValueError (loud)."""
+    A present bundle that cannot be read or is malformed raises ValueError (loud).
+
+    #3741: ValueError for EVERY way a present bundle fails, because that is the one
+    error its entry points name ("OCRDb bundle unreadable": `runio._load_ocrdb_bundle`,
+    `synthesize.main`). A bundle that could not be opened raised `PermissionError`,
+    and one nested past the stack `RecursionError`, and each ended the run on an
+    unnamed error or a traceback. An absent one is still None here, for a caller with
+    no bundle of its own to judge; the two entry points refuse it."""
     path = path or DEFAULT_BUNDLE_PATH
     if not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)   # corrupt JSON -> JSONDecodeError (a ValueError)
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise ValueError("OCRDb bundle %s unreadable: %s" % (path, exc)) from exc
+    # Not UTF-8, corrupt JSON and too deep are each a ValueError already.
+    data = json.loads(tolerant_json.depth_checked(raw.decode("utf-8")))
     if not (isinstance(data, dict) and isinstance(data.get("domains"), dict)):
         raise ValueError("OCRDb bundle %s malformed: missing 'domains' map" % path)
     return data
+
+
+#: What an entry point says of a bundle that is not there (#3741). The catalog ships
+#: with the skill, so its absence is a broken install, and a run without it checks no
+#: finding's code: it completed certified with only `meta.ocrdb_version: null` to show.
+MISSING = ("OCRDb bundle missing at %s: the catalog ships with the skill, so this install "
+           "is incomplete. Reinstall it")
 
 
 def _safe_get_dict(mapping, key):
@@ -415,6 +445,17 @@ def category_of(bundle, code):
 def domain_fallback(domain):
     """The catalog-gap fallback code for a domain: '<DOM>-X0X'."""
     return "%s-X0X" % domain
+
+
+def domain_ceiling(bundle, code):
+    """`(domain, ceiling)` for a code the catalog KNOWS whose domain has a ceiling
+    (`DOMAIN_CEILINGS`), else None. An unknown code names no domain here: a prefix
+    is what the code claims, not what it is (`domain_of`)."""
+    if default_severity(bundle, code) is None:
+        return None
+    domain = domain_of(code)
+    ceiling = DOMAIN_CEILINGS.get(domain) if domain else None
+    return (domain, ceiling) if ceiling else None
 
 
 def default_severity(bundle, code):

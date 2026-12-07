@@ -48,14 +48,30 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   is not plain (a scheme, `%`, `?`, `#`, a backslash, a control character); and a Trivy
   record is matched only when Trivy itself tagged it a vulnerability. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
-  Rejected claims keep their severity and move to `discarded_claims`. A REJECTED verdict is settled
-  by one advisor: the adversarial backup round is summoned only for primary-CONFIRMED findings in
-  categories whose score reaches `score_gate.BACKUP_FLOOR`, so scepticism is spent on what would
-  reach the gate, and the asymmetry is deliberate. The rejection is auditable rather than silent —
-  every rejected claim's full advisor prose lands in `discarded_claims`. Tool-sourced findings
-  follow the same rule with no backup round at all: one advisor per finding, the first parseable
-  verdict is terminal, and it lands as a single-verdict file under `verdicts/<queue_id>.json`. A
-  verdict that lands unloadable (a parse/schema failure surfaced at
+  Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
+  several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;
+  otherwise it is `needs_more_info` with `unjudged_loci` (#3756, see the output guide). A REJECTED
+  verdict is settled by one advisor: the adversarial backup round is summoned only for
+  primary-CONFIRMED findings in categories whose score reaches `score_gate.BACKUP_FLOOR`, so
+  scepticism is spent on what would reach the gate, and the asymmetry is deliberate. A rejected
+  scanner finding of HIGH or CRITICAL is also listed by name, with the advisor's reasoning, in the
+  terminal summary, on the page and in `meta.rejected_scanner_findings` (#3756): one advisor's
+  reading removed it from the gate, and the operator should see which. The rejection is auditable
+  rather than silent — every rejected claim's full advisor prose lands in `discarded_claims`.
+  Tool-sourced findings follow the same rule with no backup round at all: one advisor per finding,
+  the first parseable verdict is terminal, and it lands as a single-verdict file under
+  `verdicts/<queue_id>.json`. One scanner advisory against one release of one package is asked
+  about once, however many rows it has (#3773): reported at two files, or by two scanners under a
+  common advisory id, it is one advisor and one verdict file. The advisor is handed one of the
+  rows, and its answer lists the finding ids it is for (`covers`), exactly as the request gave
+  them. An answer that lists any other set is refused whole and counted in
+  `meta.coverage.verdicts.misrouted`; it is never applied to part of the set. Two reports are one
+  release only when ecosystem, package and version are equal as written (PyPI names and versions
+  are compared as PyPI compares them), so `1.2` and `1.2.0` of an npm package are asked about
+  twice. A report in which redaction masked the package, the version, an advisory id, the rule or
+  the file is joined with nothing: two versions that held different tokens read alike once
+  masked, so each is its own row and its own question. A verdict that lands unloadable (a
+  parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
   loadable bundle (not an object, no known verdict, or no `finding_id` echo; #2990), counted per
@@ -69,7 +85,90 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   (#1638 P16). A confirmed finding wearing a disclosure, not a contested one: gate-eligible, and NOT
   counted as "verified" in the report's coverage line.
 
-Grades and the CI gate count `tool_confirmed`/`advisor_confirmed` findings, plus
+**A requirement with no pinned version is not version 0.0.0 (#3749).** osv-scanner reports a
+requirements-file entry that has no `==` pin as version `0.0.0`, and every advisory whose range
+starts at zero then matches. Such a match is not a claim about an installed version, so it is not a
+finding: it is not in `findings[]` or `discarded_claims`, it is never put to an advisor, and the
+gate and health read as if the scanner had not said it. The report says what was left out,
+per manifest, in `meta.coverage.tools_unpinned` and in one line of the summary and the HTML page:
+the packages, the number of advisories, and up to 20 advisory ids with the rest counted.
+Certification is unchanged.
+- Only an osv-scanner PyPI row from a requirements-format (`.txt`) manifest at exactly `0.0.0`.
+  Lockfiles, other ecosystems and other scanners are untouched.
+- Only an advisory whose ranges for the package all end: each `introduced` is followed by a
+  `fixed`, `last_affected` or `limit`. An advisory with no fix covers whatever version gets
+  installed, so it stays a finding and is gated as before: a malicious-package record (an id or
+  alias starting `MAL-`), or an unfixed advisory on an abandoned package. So does an advisory
+  that has no entry for the package, or one whose ranges cannot be read.
+- "Pinned" is `==` or `===` to one version. `>=`, `~=`, `!=`, a bare name, a URL and `==1.0,<2`
+  are unpinned. A requirement really pinned at `==0.0.0`, in the manifest or a file it includes,
+  is kept as a finding.
+- When the manifest cannot be read (no tree at hand, a missing or oversized file) the version is
+  unknown and the row is left out.
+- To have an unpinned requirement audited, pin it.
+
+**A reviewer's severity is held to its code's domain (#3754).** The shipped OCRDb catalog (0.6.0)
+has no severity ranges, so a reviewer's claimed severity stood whatever its code: a copy-pasted
+docstring rated CRITICAL failed the gate. Until the 0.7 catalog ships, four domains have a ceiling,
+the highest of their codes' 0.7 ceilings: test quality (TST), accessibility (ACC) and operations
+and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
+- An agent finding whose code the catalog knows, in one of the four domains, rated above the
+  ceiling, is published at the ceiling, with `severity_ceiling: {from, domain, ceiling}`; the
+  ids are in `meta.severity_ceiling`. A `severity_override` does not lift it past the ceiling.
+- The code's domain decides, not the reviewer's: a SEC code filed by a TST reviewer keeps
+  CRITICAL.
+- A claim with no code, or a code the catalog does not know, keeps its severity: lowering it
+  could pass a gate on a real defect someone left uncoded. When its reviewer's domain is one of
+  the four and it is rated above that ceiling, it carries `severity_outside_range: {domain,
+  ceiling}` (ids in `meta.severity_outside_range`).
+- Scanner findings are never touched.
+- The terminal summary has one line for each list, and the finding's card on the page says it.
+
+**The advisor's view of a severity is recorded (#3754).** The domain advisor judges whether a
+CRITICAL or HIGH claim's severity fits what the code does, and when it does not, says which it
+would assign and why (`severity_assessed`). The finding carries it, the page shows it beside the
+severity, and in 5.5 it changes nothing: no severity, gate or grade moves on one advisor's view. A
+malformed assessment is not recorded, and does not refuse the rest of the bundle. The reason is
+redacted, made inert and cut at 400 characters. A reviewer cannot write any of the three fields
+itself: they are stripped from an agent finding on load.
+
+**Where a scanner finding is can keep it out of the gate (#3755).** Whether a path is a test path
+is a fact, and each advisor used to decide it again, so one finding was confirmed in some runs and
+rejected in others and that verdict decided the gate. The controller now states it at ingest, in
+`tool_evidence.path_context`, from the path inside the review root and nothing else:
+- `test`: an ancestor directory is `test`, `tests`, `spec`, `__tests__`, `e2e`, `testdata`,
+  `fixtures` or `__fixtures__` (exact, case-sensitive). A file only named like a test
+  (`test_x.py`, `x_test.go`) is not marked, and neither is a location that is not a plain path
+  (#3771).
+- `dev_manifest`: a dependency advisory whose manifest is under such a directory, or is a
+  development requirements file (`requirements-dev.txt`, `dev-requirements.txt`,
+  `requirements-test.txt`, `test-requirements.txt`, `requirements/dev.txt`,
+  `requirements/test.txt`). Every file that produced the finding must be dev-only: a requirements
+  file is followed through its `-r` and `-c` includes to the end, and it is marked only when each
+  file it draws on is dev-only too. `requirements-dev.txt` holding `-r requirements-prod.txt` is
+  not marked, because the scanner labels production's advisories with the dev file. When the files
+  cannot all be read (no tree at hand, a missing or oversized file, something that is not a regular
+  file, an include outside the root, a cycle, or an include spelled in a way that cannot be
+  followed, such as `-rprod.txt`) there is no mark. An included file is judged by where it really
+  is, not by the name of a link to it. Dev-only packages inside a shared lockfile are not
+  recognised yet.
+
+The advisor is told this as settled and judges only whether the claim is true of what is at the
+location. The rule for the gate (owner's ruling, 2026-11-23):
+- In `--security standard` a finding with `path_context` is reported and not gate-eligible: it is
+  out of the gate and health, whatever the advisor's verdict.
+- In `--security redteam` it gates only when CRITICAL or secret-class, through
+  `ingest_tools.gates_when_suppressed` itself (#1578 policy C), not a copy.
+
+A row the rule took out carries `gate: {"eligible": false, "rule": "test-path" | "dev-manifest"}`,
+`meta.coverage.tools_context_not_gated` counts them per rule (a marked finding that would not have
+counted anyway, such as one no advisor answered, is neither marked so nor counted), and the terminal
+summary and the HTML report say so in one line. Severity is not changed. An agent's own finding in a
+test path is not covered by this rule: when a reviewer raises a claim at the same line as such a
+scanner finding the two stay separate rows, the scanner's with its mark and the reviewer's standing
+on its own verdict.
+
+Health and the CI gate count `tool_confirmed`/`advisor_confirmed` findings, plus
 `backup_scope_limited` (a primary CONFIRMED stands, #1638) — i.e. only claims an advisor verified,
 plus #3593's exact first-party Cargo advisory match. Run a verify phase (or pass
 `--gate-unverified`) or, absent that deterministic exception, the gate has nothing to fail on.
@@ -93,7 +192,7 @@ prints a `**Capped at MEDIUM:**` line.
   with `measured: false`. This cap applies under every gate policy: it is about the claim's premise,
   not its verification.
 
-Under the default policy the `unverified_tool` cap changes no health, grade or risk number — every
+Under the default policy the `unverified_tool` cap changes no health or risk number — every
 claim it caps is already outside the gate-eligible set those read. A capped coverage-absence finding
 an advisor confirmed is gate-eligible, so that cap can move health.
 
@@ -104,9 +203,16 @@ header's "N verified" counts those same two, the collapsed "Unverified findings"
 with the findings.
 
 Every finding that needs an advisor queues for verification, tool claims included, so
-`--max-verify N` caps that combined set: each ordinary tool finding costs one advisor dispatch, and
-an unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
+`--max-verify N` caps that combined set, counted in advisor questions: each ordinary tool finding
+costs one advisor dispatch, except that the rows of one scanner advisory against one release share
+one question and one dispatch (#3773), and a question that is cut is cut for every row it covers.
+An unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
 ingest-confirmed first-party Cargo advisory (#3593), which is already `tool_confirmed` and spends no
 advisor slot. Size N with that in mind — anything cut stays `unverified` or `tool_reported` and
-cannot gate. Citations (CWE/OWASP/CVE/EPSS) are audit metadata — they annotate findings but never
+cannot gate. A cut is verify work left undone (#3733): a run that cut any finding is NOT CERTIFIED,
+its health is provisional, a PASS gate reads INCONCLUSIVE, and the reason is named ("3 findings cut
+from verification by --max-verify (2 at or above the --fail-on level)"). A FAIL stays a FAIL.
+The queue is cut in order of claimed severity, so a cap smaller than the queue can leave out a
+finding its own advisor would have confirmed.
+Citations (CWE/OWASP/CVE/EPSS) are audit metadata — they annotate findings but never
 decide truth.

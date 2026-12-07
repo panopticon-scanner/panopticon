@@ -276,8 +276,11 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                     if status["status"] != "checkpoint":
                         break
                     self._inject_scouts(d)
-                    if not self._land_deep_return(d, depth, "review"):
-                        self._inject_review(d)
+                    # Every cell lands, and the first lands too deep. (#3740: the others
+                    # used to be left unwritten, and were charged to their cap in step
+                    # with it. A cell nothing was written for is not charged now.)
+                    self._inject_review(d)
+                    self._land_deep_return(d, depth, "review")
                     status = driver.run(args)
                 self.assertEqual(status["status"], "complete", status.get("message"))
                 report = runio._load_json(runio._pano(d, "report.json"))
@@ -323,11 +326,16 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         return [entry["out_file"] for entry in req["entries"]]
 
     def test_a_verify_return_that_never_answers_is_dispatched_three_times_then_disclosed(self):
-        """#3185 (M1, M3). An unloadable return (past the depth bound, garbage, never written) re-dispatched its
+        """#3185 (M1, M3). An unloadable return (past the depth bound, garbage) re-dispatched its
         cell every resume, never ending the run; a labeled bundle that answers nothing stopped at 4 dispatches.
         Every dispatch is now charged, so each cell gets exactly 3 (verify's _MAX_VERIFY_ATTEMPTS), then the
-        run completes uncertified with the cell disclosed as unverified."""
-        for shape in ("too deep", "garbage", "never written", "labeled incomplete"):
+        run completes uncertified with the cell disclosed as unverified.
+
+        #3740: "never written" is not here any more. `driver run` is the session protocol, and an entry
+        emitted again with nothing on disk is the same dispatch (the next test). The headless loop, which
+        knows what it launched, still charges a child that writes nothing
+        (tests/test_orchestrate_checkpoint.py)."""
+        for shape in ("too deep", "garbage", "labeled incomplete"):
             with self.subTest(shape=shape):
                 d = self._repo()
                 args = self._args(d, "--no-tools")
@@ -347,6 +355,26 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                 self.assertGreaterEqual(report["meta"]["coverage"]["verdicts"]["unanswered"], 1)
                 self.assertTrue(report["meta"]["coverage"]["verify_matrix"]["unverified_engaged"])
                 self.assertFalse(report["summary"]["coverage_certified"])
+
+    def test_a_verify_entry_re_run_with_nothing_written_is_one_dispatch(self):
+        """#3740. Re-running `driver run` before an agent has written anything charged its cell again
+        each time: three re-runs and the cell was exhausted with one agent, or none, ever run. On disk
+        an agent that has not finished and one that returned nothing are the same, so neither is
+        charged: the entry is emitted again, and the session host's own loop is what bounds it."""
+        d = self._repo()
+        args = self._args(d, "--no-tools")
+        status, emitted = driver.run(args), collections.Counter()
+        for _ in range(12):
+            self.assertEqual("checkpoint", status["status"], status.get("message"))
+            self._inject_scouts(d)
+            if status["checkpoint"] == "review":
+                self._land_deep_return(d, 0, "review")      # a real finding, so verify engages
+            emitted.update(self._land_verify_shape(d, "never written"))
+            status = driver.run(args)
+        self.assertEqual(("checkpoint", "verify"), (status["status"], status["checkpoint"]))
+        self.assertGreater(min(emitted.values()), 5)
+        attempts = runio._load_json(runio._pano(d, "verify-attempts.json"))
+        self.assertEqual({1}, {v for k, v in attempts.items() if k.endswith("/primary")})
 
     def _land_pair_review(self, root):
         """#2991: one cell lands an honest HIGH and a CRITICAL decoy at ONE locus
@@ -702,12 +730,6 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
             driver.build_parser().parse_args(
                 ["run", "x", "-g", "Auth", "-f", "src/app.py"])
 
-    def test_scope_changed_flag_parses(self):
-        args = driver.build_parser().parse_args(["run", "x", "-c"])
-        self.assertTrue(args.scope_changed)
-        self.assertEqual(driver._scope_from_args(args),
-                         {"mode": "changed", "target": None})
-
     def test_scope_files_flag_parses(self):
         args = driver.build_parser().parse_args(
             ["run", "x", "--files", "a.py", "b.py"])
@@ -715,9 +737,17 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertEqual(driver._scope_from_args(args),
                          {"mode": "files", "target": ["a.py", "b.py"]})
 
-    def test_scope_changed_is_mutually_exclusive_with_group(self):
-        with self.assertRaises(SystemExit):
-            driver.build_parser().parse_args(["run", "x", "-g", "Auth", "-c"])
+    def test_scope_changed_beside_a_group_is_refused_as_the_delta_flag(self):
+        # #3736: `-c` is outside the scope group now, so that typing it beside `-g` is
+        # answered with the withdrawal and not with "not allowed with argument".
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            driver.parse_cli(["run", "x", "-g", "Auth", "-c"])
+        self.assertIn("removed in 5.5 (#3736): --changes (-c) is refused", err.getvalue())
+        self.assertNotIn("not allowed with", err.getvalue())
+        # The scopes that are left still exclude each other.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            driver.build_parser().parse_args(["run", "x", "-g", "Auth", "-d", "src"])
 
     def test_scope_recorded_on_manifest(self):
         d = self._repo()
@@ -897,39 +927,6 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
             driver.main(["run", d])
         self.assertNotIn(host_disclosure.GENERIC_FALLBACK_NOTICE, err.getvalue())
 
-    def test_pr_acquires_worktree_and_records_manifest(self):
-        # C1 flip: driver --pr now acquires the deterministic PR worktree via
-        # resolve_review_root, rather than refusing. Finding B: with NO explicit
-        # --base, manifest["base"] stays None (anti-drift key -- a bare resume
-        # passes base=None -> no false drift) and the gh-detected PR base lands
-        # in manifest["pr_base"], the origin-preference channel.
-        # #2272: --no-tools for the same reason test_reset_restarts_from_scratch
-        # carries it (#1515). Before #2272 the delta path put the run's own
-        # untracked `.panopticon/` artifacts on the review surface, so this run
-        # stopped at a spurious scout checkpoint; with them dropped the changed
-        # set is empty and the run advances into tools_execute, whose child
-        # run_tools.py probes docker outside conftest's in-process refusal.
-        d = self._repo()
-        args = driver.build_parser().parse_args(["run", d, "--pr", "7", "--no-tools"])
-        with mock.patch(
-                "scripts.phases.runio.resolve_review_root",
-                return_value=(d, d, "main")) as resolve:
-            status = driver.run(args)
-        resolve.assert_called_once()
-        _call_args, call_kwargs = resolve.call_args
-        self.assertEqual(call_kwargs.get("pr"), 7)
-        # #3735: this is `driver.run` called below the command line, which refuses
-        # `--pr`. The delta code is still there and records its manifest as it did;
-        # the run then stops at its first child, which refuses the delta flags too.
-        self.assertEqual("error", status["status"])
-        self.assertIn("delta review is withdrawn in 5.4 (#3735)", status["message"])
-        manifest = run_manifest.load_manifest(d)
-        self.assertEqual(manifest["pr"], 7)
-        self.assertEqual(manifest["worktree"], d)
-        self.assertIsNone(manifest["base"])          # explicit-only; none given
-        self.assertEqual(manifest["pr_base"], "main")  # gh base -> pr_base channel
-        self.assertEqual(manifest["scope"], {"mode": "changed", "target": None})
-
     def test_the_exhausted_cell_list_in_the_message_is_bounded(self):
         # Fix round 1, N2: the COUNT is exact and always has been; the named
         # list was joined uncapped, so a run that lost 100 cells put 100
@@ -940,7 +937,6 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                     "message": "all phases complete"}
         cells = ["g%02d/SEC" % i for i in range(12)]
         with mock.patch("scripts.phases.engine.run_engine", return_value=complete), \
-                mock.patch("scripts.phases.validate._finalize_worktree"), \
                 mock.patch("scripts.phases.review.exhausted_cells", return_value=cells):
             status = driver.run(self._args(d))
         self.assertEqual(status["cells_exhausted"], 12)          # exact
@@ -950,30 +946,6 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertNotIn(cells[10], status["message"])
         self.assertNotIn(cells[11], status["message"])
         self.assertIn("2 more", status["message"])
-
-    def test_run_finalizes_worktree_only_on_complete(self):
-        # Ruling A wiring: run() surfaces+releases the worktree via
-        # _finalize_worktree ONLY when the engine returns status=="complete" --
-        # never on a mid-run checkpoint (which must leave the worktree in place so
-        # the resume can re-enter it).
-        d = self._repo()
-        complete = {"status": "complete", "phase": None, "checkpoint": None,
-                    "group": None, "dispatch_request": None, "advanced": [],
-                    "message": "all phases complete"}
-        checkpoint = dict(complete, status="checkpoint", checkpoint="scout")
-
-        with mock.patch("scripts.phases.engine.run_engine", return_value=complete), \
-                mock.patch("scripts.phases.validate._finalize_worktree") as fin:
-            status = driver.run(self._args(d))
-        self.assertEqual(status["status"], "complete")
-        fin.assert_called_once()
-
-        d2 = self._repo()
-        with mock.patch("scripts.phases.engine.run_engine", return_value=checkpoint), \
-                mock.patch("scripts.phases.validate._finalize_worktree") as fin2:
-            status2 = driver.run(self._args(d2))
-        self.assertEqual(status2["status"], "checkpoint")
-        fin2.assert_not_called()
 
     def test_fresh_manifest_clears_stale_artifacts(self):
         # I1: a stale report.json with no manifest must be cleared on the first

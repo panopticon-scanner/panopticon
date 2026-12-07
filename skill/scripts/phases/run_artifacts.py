@@ -13,10 +13,12 @@ import sys
 import scripts.group_runner as group_runner
 import scripts.loop_batch as loop_batch
 import scripts.plan_contract as plan_contract
+import scripts.redact as redact
 import scripts.run_manifest as run_manifest
 import scripts.safe_glob as safe_glob
 import scripts.safe_write as safe_write
 import scripts.tolerant_json as tolerant_json
+from . import budget
 from . import coverage
 from . import runio
 
@@ -59,9 +61,23 @@ def _snapshot_review_out_files(review_root, manifest):
     later substitution -- e.g. by a rogue advisor on the unenforced generic host
     -- is caught. Idempotent AND one-way: if the snapshot already exists it is
     NOT rewritten, nor re-taken once DELETED -- either masks a substitution
-    (SEC-377944137; `run_manifest.claim_artifact`)."""
+    (SEC-377944137; `run_manifest.claim_artifact`).
+
+    #3741, the one exception: a snapshot THIS DRIVER began and never stamped is taken
+    again. A driver killed after the file was written and before its stamp left
+    "present, no stamp", which is also what a snapshot planted before this point
+    looks like, and the re-run reported substituted or pre-planted evidence for an
+    honest crash. The two are told apart by the manifest's "begun" record
+    (`run_manifest.artifact_interrupted`): the driver makes it before it opens the
+    file, and never makes it for a file that was already there. So a file with no
+    such record is still returned untouched, for synthesis to report (#2115).
+    Taking it again is safe because no advisor can have run: this is the first
+    thing `verify_execute` does and nothing is dispatched until it returns, so
+    "begun and not stamped" is a pass that ended before any advisor was handed a
+    findings file. Whatever is at the path now is replaced by the driver's own."""
     path = runio._pano(review_root, "out-file-hashes.json")
-    if os.path.isfile(path):
+    if os.path.isfile(path) and not run_manifest.artifact_interrupted(
+            manifest, run_manifest.OUT_FILE_SNAPSHOT):
         return path
     entries = _driver_plan_entries(review_root, manifest)
     if not entries:
@@ -69,7 +85,7 @@ def _snapshot_review_out_files(review_root, manifest):
     written = run_manifest.claim_artifact(   # None: owed and gone -- never re-taken
         review_root, manifest, run_manifest.OUT_FILE_SNAPSHOT, path,
         lambda: group_runner.snapshot_out_files(entries, out_path=os.path.abspath(path)),
-        cells=len(entries),
+        cells=len(entries), begin=True,
         stamp_fields=lambda result: {"sha256": result[1]})
     return path if written and written[0] else None
 
@@ -102,9 +118,11 @@ _RESET_GLOBS = ("groups.json", "coverage-*.json", "scout-*.json", "tools-ran.jso
                 # between the staging open and the replace -- --reset is the corrupt-baseline remedy.
                 "tree-baseline.txt*",
                 "verify-queue.json", "findings-*.json",
-                # #5.0-07: stale delta artifacts must not survive a --reset and silently delta-scope
-                # (or content-check) the next run. #5.0-16: the driver's own dispatch plan clears
-                # too, so a --reset run re-declares cells from fresh coverage.
+                # #5.0-07: a stale content snapshot must not survive a --reset and content-check
+                # the next run. `diff-hunks.json` is the removed delta review's hunk map (#3736):
+                # nothing reads it, and a --reset still clears one an older build left. #5.0-16:
+                # the driver's own dispatch plan clears too, so a --reset run re-declares cells
+                # from fresh coverage.
                 "diff-hunks.json", "out-file-hashes.json",
                 "dispatch-plan-driver.json",
                 # #1637 P08: the readiness verdict and the per-cell
@@ -120,10 +138,35 @@ _RESET_GLOBS = ("groups.json", "coverage-*.json", "scout-*.json", "tools-ran.jso
                 # #1809: its three siblings are run-scoped for the same
                 # reason, and an unreadable one now names --reset as the
                 # remedy, so the legacy flat sweep has to actually clear them
-                # (`scout-*.json` already covers the scout counter, and
+                # (`scout-*.json` covers a scout counter left under its old name, and
                 # discovery-attempts.json's own docstring already claimed it).
                 "cell-attempts.json", "verify-attempts.json",
-                "discovery-attempts.json")
+                "discovery-attempts.json",
+                # #3740: which dispatches are handed out and not ended. It goes with
+                # the budgets it decides the charges of.
+                budget.MARKS_FILE,
+                # #3780: the scout counter's name since it left the scouts' pattern.
+                plan_contract.SCOUT_ATTEMPTS_NAME)
+
+
+def tag_in_use(review_root, tag):
+    """Whether files of a run tagged `tag` are in `.panopticon/` (#3779): its run folder,
+    or any durable `<tag>-*` file. Only "nothing there" is free: a `runs/` that cannot
+    be searched, or a `.panopticon/` that cannot be listed, is a `DriverError`, never
+    "not in use". (`os.path.lexists` answers False for a permission error.)"""
+    base = os.path.join(os.path.abspath(review_root), plan_contract.ARTIFACT_DIR)
+    try:
+        os.lstat(os.path.join(base, "runs", tag))
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        raise runio.DriverError("could not look for an earlier run tagged %s: %s" % (
+            tag, redact.redact_diagnostic(str(exc), 400))) from exc
+    try:
+        return bool(safe_glob.under(base, tag + "-*"))
+    except safe_glob.Unlistable as exc:
+        raise runio.DriverError(str(exc)) from exc
 
 
 def _clear_run_artifacts(review_root):

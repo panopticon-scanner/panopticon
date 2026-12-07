@@ -1,6 +1,6 @@
 # Panopticon
 
-A standards-cited code-review skill for AI coding agents. Point it at a repository and it profiles the code, groups it, fans out specialised reviewer agents in parallel, sends every claim that clears a verification floor to an independent advisor, grounds what it can in real static-analysis tools, and writes one validated `CodeReviewReport` with a health grade, a CI gate, and a citation for every finding.
+A standards-cited code-review skill for AI coding agents. Point it at a repository and it profiles the code, groups it, fans out specialised reviewer agents in parallel, sends every claim that clears a verification floor to an independent advisor, grounds what it can in real static-analysis tools, and writes one validated `CodeReviewReport` with a health score, a CI gate, and a citation for every finding.
 
 It is free and open source (MIT) and it will stay that way.
 
@@ -12,9 +12,9 @@ New here? Read [Getting started](docs/GETTING-STARTED.md) first: what it does, w
 
 ## What it does
 
-- **Discovery → scout → fan-out → verify → synthesis.** A committed `panopticon.yml` at the repo root says how the code is grouped; a cheap scout per group picks the review domains; one reviewer runs per (domain, group) cell; every finding that clears the verification floor then goes to an independent advisor that confirms, rejects, or asks for more, and findings below the floor are published as `unverified` and do not grade or gate; synthesis dedupes, grades, and gates.
+- **Discovery → scout → fan-out → verify → synthesis.** A committed `panopticon.yml` at the repo root says how the code is grouped; a cheap scout per group picks the review domains; one reviewer runs per (domain, group) cell; every finding that clears the verification floor then goes to an independent advisor that confirms, rejects, or asks for more, and findings below the floor are published as `unverified` and do not count toward health or the gate; synthesis dedupes, scores, and gates.
 - **Standards-cited.** Findings are keyed to the ten domains of OCRDb, a fixed catalog of code-review finding codes that ships with the skill (security, correctness, architecture, testing, quality-maintainability, agentic-trust, data-and-persistence, production-readiness, accessibility, language-and-internationalization), and carry CWE, OWASP, SSVC and EPSS citations where they apply.
-- **Tool-grounded when possible.** An optional Docker image runs Bandit, Semgrep, gitleaks, osv-scanner, Trivy, ESLint security, and language-specific SAST and dependency auditors (gosec, SpotBugs, Brakeman, bundler-audit, cargo-audit, dependency-check, a Roslyn analyzer; pip-audit and npm-audit only under `--online`). Tool findings go through the same verification as agent findings, and an unverified tool hit does not grade or gate. The one deliberate exception is `--security redteam`, where a CRITICAL or secret-class hit in an excluded path still blocks.
+- **Tool-grounded when possible.** An optional Docker image runs Bandit, Semgrep, gitleaks, osv-scanner, Trivy, ESLint security, and language-specific SAST and dependency auditors (gosec, SpotBugs, Brakeman, bundler-audit, cargo-audit, dependency-check, a Roslyn analyzer; pip-audit and npm-audit only under `--online`). Tool findings go through the same verification as agent findings, and an unverified tool hit does not count toward health or the gate. The one deliberate exception is `--security redteam`, where a CRITICAL or secret-class hit in an excluded path still blocks.
 - **Honest about coverage.** A report says whether its coverage is certified, which host controls were proven rather than assumed, what was excluded, and why. The CI gate reads `INCONCLUSIVE` rather than `PASS` when gate-relevant coverage did not complete.
 - **Resumable.** `driver loop` is a checkpointed state machine. A run that hits a session limit or a crash resumes where it stopped.
 
@@ -79,6 +79,14 @@ If you would rather build than pull, the build compiles several scanners from pi
 docker build -t panopticon-tools .
 ```
 
+The scanners run offline against advisory data frozen in the image when it was built (NVD, OSV, Trivy, RustSec, ruby-advisory-db), so a scan can only report an advisory that data already held. The report says how old each source was (`Advisory data: NVD 2026-11-23, OSV 2026-11-23, …`), and a run warns before it dispatches any agent when a source is older than 7 days or its date cannot be read. The published image is rebuilt daily, so pulling it again is the refresh. A local build reuses its cached data layers and the NVD data pinned in the `Dockerfile` unless told otherwise; to refresh one:
+
+```bash
+docker build --build-arg ASSET_REFRESH="$(date -u +%F)" \
+  --build-arg NVD_DATA_REF="ghcr.io/panopticon-scanner/panopticon-tools-nvd:dc-$(sed -n 's/^ARG DEPENDENCY_CHECK_VERSION=//p' Dockerfile)" \
+  -t panopticon-tools .
+```
+
 Without the image, `driver readiness` fails closed and says so; re-run with `--no-tools` to review agent-only. That choice is recorded in the report, so it is never silent.
 
 ### Kimi Code CLI
@@ -119,7 +127,7 @@ Read `.panopticon/setup-report.md`, rename the draft to `panopticon.yml`, commit
 
 **Commit the draft before you compare runs.** Repeatable results are claimed for a committed matrix: the same panopticon version, the same pinned repository and the same committed `panopticon.yml`. A freshly proposed matrix is not repeatable. Two `setup` runs on one commit can group the files differently and give the groups different names, and a review's results move with the matrix. Every report says which kind it ran under: `meta.matrix.origin` is `committed` or `working_tree`, and the `Matrix:` line of the terminal summary and the HTML header reads `origin=committed (reused: the config is in the reviewed commit, unmodified)` or `origin=working_tree (FRESH: the config is not in the reviewed commit; ...)`. A fresh matrix adds `comparable only with runs on the same fingerprint`.
 
-**How repeatable, measured.** For 5.4.0 the same review was run seven times on each of 16 pinned repositories with a committed matrix (112 runs, #3584). Scanner findings are steady: 83% appear in at least 5 of the 7 runs. Reviewer-agent findings are not: 8% appear in all 7 runs and 46% in only one. At CRITICAL and HIGH the agents agree more: 25% of those findings appear in all 7 runs and 21% in only one. Severity moves too: the letter grade was the same in all 7 runs for 5 of the 16 repositories. Recall was measured against 48 known bugs in 13 of the repositories, matched by title. That is an upper bound, because a title match also credits a related finding in the same code: 38 were matched in at least 5 of 7 runs and 6 never, and on reading the findings at least 4 of the 38 are a related finding, not the known bug itself. Of the 29 whose severity is HIGH or CRITICAL, 22 were matched in at least 5 of 7 runs (the same 4 among them) and 17 were rated HIGH or above that often. Treat one run as a sample: a finding that matters to a decision is worth a second run, and a clean run is not proof of absence.
+**How repeatable, measured.** For 5.4.0 the same review was run seven times on each of 16 pinned repositories with a committed matrix (112 runs, #3584). Scanner findings are steady: 83% appear in at least 5 of the 7 runs. Reviewer-agent findings are not: 8% appear in all 7 runs and 46% in only one. At CRITICAL and HIGH the agents agree more: 25% of those findings appear in all 7 runs and 21% in only one. Severity moves too: the letter grade those reports still printed (it left the terminal and the HTML in 5.5) was the same in all 7 runs for 5 of the 16 repositories. Recall was measured against 48 known bugs in 13 of the repositories, matched by title. That is an upper bound, because a title match also credits a related finding in the same code: 38 were matched in at least 5 of 7 runs and 6 never, and on reading the findings at least 4 of the 38 are a related finding, not the known bug itself. Of the 29 whose severity is HIGH or CRITICAL, 22 were matched in at least 5 of 7 runs (the same 4 among them) and 17 were rated HIGH or above that often. Treat one run as a sample: a finding that matters to a decision is worth a second run, and a clean run is not proof of absence.
 
 Scope a review instead of running the whole repository:
 
@@ -129,9 +137,9 @@ python3 skill/scripts/driver.py loop . -d src/payments       # one directory
 python3 skill/scripts/driver.py loop . --files a.py b.py     # the files you name
 ```
 
-**Panopticon 5.4 is a whole-repository audit. Delta review is withdrawn.** `--pr`, `--changes` (`-c`), `--base` and `--gate-scope` are refused at the command line, and a run folder that was started as a delta review is not resumed (`--reset` starts a whole-repository run). Reviewing a diff was never calibrated or stress-tested, and a wrong PASS on a pull request is the worst failure this tool can have. It returns when it has been rebuilt and measured (#3735, #3736).
+**Panopticon is a whole-repository audit. Delta review was withdrawn in 5.4 and removed in 5.5.** `--pr`, `--changes` (`-c`), `--base`, `--gate-scope` and `--diff-context` are refused at the command line, by name, and a run folder that was started as a delta review is not resumed (`--reset` starts a whole-repository run). Reviewing a diff was never calibrated or stress-tested, and a wrong PASS on a pull request is the worst failure this tool can have (#3735, #3736).
 
-Useful flags: `--security redteam` for the adversarial security posture, `--fail-on high` to tighten the gate (it fails on a confirmed CRITICAL by default; `--fail-on off` disables it, loudly), `--tools` or `--no-tools`, `--max-budget-usd` and `--max-iterations` to bound spend, `--max-verify N` to cap the verification queue. The full list is in [`docs/PANOPTICON.md`](docs/PANOPTICON.md), "Global flags".
+Useful flags: `--security redteam` for the adversarial security posture, `--fail-on high` to tighten the gate (it fails on a confirmed CRITICAL by default; `--fail-on off` disables it, loudly), `--tools` or `--no-tools`, `--max-budget-usd` and `--max-iterations` to bound spend, `--max-verify N` to cap the verification queue (a run that cuts any finding from it is not certified). The full list is in [`docs/PANOPTICON.md`](docs/PANOPTICON.md), "Global flags".
 
 ## What a review costs
 
@@ -148,7 +156,7 @@ This is a multi-agent fan-out, so the first question is the right one. One measu
 | Wall clock | 24.5 h, of which roughly 9 h was waiting on session quota |
 | Result | 1,124 findings kept (0 critical, 13 high), 1,079 of them confirmed; coverage certified |
 
-That is the most expensive shape the tool has: adversarial mode, every tool, the largest model tier for verification, on a repository that is itself a scanner. Levers, in order of effect: scope (`-d`, `-f`, `--files`), `--security standard`, `--max-verify`, a smaller advisor tier in the host's model profile, and `--max-budget-usd` on `driver loop` as the hard stop. Every report carries its own ledger under `meta.cost`, so your second run can be budgeted from your first.
+That is the most expensive shape the tool has: adversarial mode, every tool, the largest model tier for verification, on a repository that is itself a scanner. Levers, in order of effect: scope (`-d`, `-f`, `--files`), `--security standard`, `--max-verify` (the run is then not certified when the cap cuts a finding), a smaller advisor tier in the host's model profile, and `--max-budget-usd` on `driver loop` as the hard stop. Every report carries its own ledger under `meta.cost`, so your second run can be budgeted from your first.
 
 ## What you get
 

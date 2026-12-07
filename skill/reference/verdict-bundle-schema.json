@@ -130,6 +130,27 @@
               }
             }
           },
+          "severity_assessed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Domain advisor (#3754): for a claim rated CRITICAL or HIGH, `{severity, reason}`: the severity this advisor would assign (CRITICAL, HIGH, MEDIUM, LOW or INFO) and why, when the claim's does not fit; null or absent when it fits. Recorded beside the finding as `severity_assessed` and applied to nothing in 5.5. Any object is accepted here, so one malformed aside never refuses the reply or its bundle; a malformed one is not recorded."
+          },
+          "judged_loci": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Tool advisor only (#3756): the line numbers, in the claim's file, of the scanner hits this advisor examined -- the claim's `location.line_start` and the `line_start` of each of its `additional_loci`. A scanner rule that fires several times in one file is ONE claim with several lines. REJECTED means every one of them is safe, and takes effect only when this list names every one; otherwise the finding stays in the report as `needs_more_info` with the lines that were not judged (`evidence.unjudged_loci`). A number that is not one of the claim's lines is ignored. Absent reads as an empty list, so a verdict written before this field existed rejects only a claim with one line. Not needed on CONFIRMED (one real hit makes the finding real) or NEEDS_MORE_INFO."
+          },
+          "covers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tool advisor only (#3773): the ids of every finding this one answer is for, echoed exactly as the request gave them. Asked for when one advisory against one release is reported at several files or by several scanners: the advisor is handed one of those findings and its verdict answers all of them. An answer whose list names any other set is refused whole (`evidence.covers_defect`); it is never applied to the findings the two lists share. Absent or empty when the request gave none."
+          },
           "missing_evidence": {
             "type": "array",
             "items": {

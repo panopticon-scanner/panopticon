@@ -21,6 +21,7 @@ import types
 import unittest
 from unittest import mock
 
+import scripts.advisory_groups as advisory_groups
 import scripts.evidence as evidence
 import scripts.first_party_advisory as first_party_advisory
 import scripts.ingest_tools as ingest_tools
@@ -88,11 +89,15 @@ def _osv(package, ecosystem, path, severity="LOW"):
         "groups": []}]}]}
 
 
-def _ingest(root, name, document):
+def _tools_with(root, document, name="osv-scanner.json"):
     tools = tempfile.mkdtemp(prefix="tools-out-", dir=root)
     with open(os.path.join(tools, name), "w", encoding="utf-8") as fh:
         json.dump(document, fh)
-    return ingest_tools.ingest_dir(tools, "g1", target_root=root)
+    return tools
+
+
+def _ingest(root, name, document):
+    return ingest_tools.ingest_dir(_tools_with(root, document, name), "g1", target_root=root)
 
 
 def _verdict(findings, answer=None):
@@ -339,6 +344,48 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         # A fresh ingest of the now-quiet file classifies, as before.
         first_party_advisory.mark([finding], root, first_party_advisory.IngestCache())
         self.assertEqual("first_party", finding["tool_evidence"]["package_origin"])
+
+    def test_the_count_survives_a_later_entry_that_cannot_be_read_at_all(self):
+        """Gate run at 6a64fc53. `packages/lib/package.json` is seen changing, and a
+        later linked workspace entry holds a NUL: building its path raises, the marker
+        left before it counted, and the disposition said no file had changed."""
+        from tests.test_first_party_advisories import _npm_lock, _npm_tree, _write_json
+        real = safe_write._drain
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            if path.endswith(os.path.join("packages", "lib", "package.json")):
+                os.utime(path, ns=(1, 1))
+            return raw
+
+        def count(lock):
+            d = tempfile.TemporaryDirectory()
+            self.addCleanup(d.cleanup)
+            root = os.path.realpath(d.name)
+            _npm_tree(root, lock=lock)
+            tools = tempfile.mkdtemp(prefix="tools-out-", dir=root)
+            _write_json(os.path.join(tools, "osv-scanner.json"),
+                        _osv(NPM_MEMBER, "npm", "/src/package-lock.json"))
+            with mock.patch.object(safe_write, "_drain", side_effect=drain):
+                findings, dispositions = ingest_tools.ingest_dir_detailed(
+                    tools, "g1", target_root=root)
+            self.assertEqual([False], [evidence.is_first_party_advisory(f) for f in findings])
+            return dispositions["osv-scanner"].get("advisory_manifest_changed_during_read")
+        self.assertEqual(1, count(_npm_lock()))
+        self.assertEqual(1, count(_npm_lock(**{
+            "packages/b\x00d": {"name": "@acme/bad", "version": "1.0.0"},
+            "node_modules/@acme/bad": {"resolved": "packages/b\x00d", "link": True}})))
+        # The same malformed lock read quietly counts nothing.
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = os.path.realpath(d.name)
+        _npm_tree(root, lock=_npm_lock(**{
+            "packages/b\x00d": {"name": "@acme/bad", "version": "1.0.0"},
+            "node_modules/@acme/bad": {"resolved": "packages/b\x00d", "link": True}}))
+        _findings, dispositions = ingest_tools.ingest_dir_detailed(
+            _tools_with(root, _osv(NPM_MEMBER, "npm", "/src/package-lock.json")), "g1",
+            target_root=root)
+        self.assertNotIn("advisory_manifest_changed_during_read", dispositions["osv-scanner"])
 
     def test_the_count_is_of_advisories_an_unstable_read_decided(self):
         # Seat item 4. (a) Two tools at one unstable lock are each denied, and each
@@ -899,16 +946,93 @@ class TestAPathOutsideTheScanMount(_Case):
                     "file://localhost/src/x", "file://", "/SRC/x", "/tmp/elsewhere/uv.lock",
                     # The scheme is compared without case (third gates).
                     "FiLe://host/Cargo.lock", "FILE://Cargo.lock", "FILE:///Cargo.lock",
-                    "File:////src/Cargo.lock"):
+                    "File:////src/Cargo.lock",
+                    # The one-slash spelling of a `file:` uri is an absolute path.
+                    "file:/etc/Cargo.lock", "file:/Cargo.lock", "file:/x", "FILE:/etc/x",
+                    "file:/src", "file:/",
+                    # A path that climbs is not known to stay: nothing is resolved.
+                    "/src/../outside/Cargo.lock", "/src/..", "/src/a/../b", "/src/../src/x",
+                    "file:///src/../Cargo.lock", "file:/src/../Cargo.lock"):
             with self.subTest(outside=uri):
                 self.assertIs(True, outside(uri))
         for uri in ("/src/Cargo.lock", "file:///src/Cargo.lock", "/src/a/b.py", "/src/",
                     "/src//x", "Cargo.lock", "a/b.py", "src/Cargo.lock", "", "./x", "../x",
-                    "x:y/z", "https://example.invalid/x", "file:x", "file:/x",
+                    "x:y/z", "https://example.invalid/x", "file:x", "file:Cargo.lock",
+                    "file:/src/Cargo.lock", "FILE:/src/a/b.py", "/src/a..b/x", "/src/.../x",
+                    "/src/..x/y", "/src/x../y",
                     "FILE:///src/Cargo.lock", "File:///src/a/b.py",
                     None, 7, ["/x"], b"/x"):
             with self.subTest(inside=uri):
                 self.assertIs(False, outside(uri))
+
+    def test_the_one_slash_file_uri_and_a_climbing_path_carry_the_flag(self):
+        """Gate run at 6a64fc53: both name a file outside the mount, and neither
+        finding said so."""
+        root = _tree(self, "Cargo.lock")
+        for uri in ("file:/etc/Cargo.lock", "file:/Cargo.lock", "/src/../outside/Cargo.lock",
+                    "/src/../Cargo.lock"):
+            for name, document in (("osv-scanner.json", _osv(CARGO, "crates.io", uri)),
+                                   ("trivy.sarif", _trivy(CARGO, uri))):
+                with self.subTest(uri=uri, tool=name):
+                    findings = _ingest(root, name, document)
+                    self.assertEqual(1, len(findings))
+                    self.assertEqual("outside", findings[0]["tool_evidence"].get("uri_base"))
+                    self.assertTrue(evidence.located_outside(findings[0]))
+                    self.assertFalse(evidence.is_first_party_advisory(findings[0]))
+        # The one-slash spelling of a path under the mount is not outside. (Its
+        # location is not a plain path, so the marker still reads no lock for it.)
+        inside = _ingest(root, "osv-scanner.json",
+                         _osv(CARGO, "crates.io", "file:/src/Cargo.lock"))
+        self.assertNotIn("uri_base", inside[0]["tool_evidence"])
+        self.assert_first_party(_ingest(root, "osv-scanner.json",
+                                        _osv(CARGO, "crates.io", "/src/Cargo.lock")))
+
+    def test_an_outside_record_is_never_answered_with_the_one_in_the_tree(self):
+        """Ruling at the resume: one release under one id, located at `/Cargo.lock`
+        (outside) and at `/src/Cargo.lock` (inside). Both normalise to `Cargo.lock`. An
+        advisor can reject the outside one for a reason true only there, so they are
+        two slots: rejecting the outside one leaves the one in the tree unanswered."""
+        root = _tree(self, "Cargo.lock")
+        findings = _ingest(root, "osv-scanner.json", {"results": [
+            _osv(REGISTRY_COPY, "crates.io", "/Cargo.lock", severity="HIGH")["results"][0],
+            _osv(REGISTRY_COPY, "crates.io", "/src/Cargo.lock", severity="HIGH")["results"][0]]})
+        self.assertEqual(["Cargo.lock", "Cargo.lock"], [f["location"]["file"] for f in findings])
+        self.assertEqual([True, False], [evidence.located_outside(f) for f in findings])
+        outside, inside = (f["id"] for f in findings)
+        prepared, _integration = corroborate.prepare_for_queue(copy.deepcopy(findings))
+        self.assertEqual([1, 1], [f["occurrences"] for f in prepared])
+        entries, _cut = evidence.build_verify_queue(prepared)
+        by_id = {entry["finding"]["id"]: entry for entry in entries}
+        self.assertEqual({outside, inside}, set(by_id))
+        self.assertNotEqual(by_id[outside]["queue_id"], by_id[inside]["queue_id"])
+        self.assertEqual([[outside], [inside]],
+                         [by_id[one]["covers"] for one in (outside, inside)])
+        groups = [advisory_groups.group_of(entry["finding"]) for entry in entries]
+        self.assertEqual(["adv-", "out-adv-"], sorted(group.rsplit("-", 1)[0] + "-"
+                                                      for group in groups))
+
+        def judged(answers):
+            verdicts = {by_id[one]["queue_id"]: {"finding_id": one, "verdict": word,
+                                                 "reasoning": "checked"}
+                        for one, word in answers.items()}
+            report = report_mod.build_report(report_mod.ReportInputs(
+                run=report_mod.RunConfig(target="project", fail_on="high",
+                                         timestamp="2026-12-07T00:00:00Z"),
+                findings=findings_mod.FindingSet(findings=copy.deepcopy(findings),
+                                                 verdicts=verdicts, verdicts_supplied=True)))
+            rows = report["findings"] + (report.get("discarded_claims") or [])
+            return (report["summary"]["gate"],
+                    {row["id"]: row["evidence"]["status"] for row in rows},
+                    report["meta"]["coverage"]["verdicts"]["unanswered"])
+        self.assertEqual(("INCONCLUSIVE", {outside: "rejected", inside: "tool_reported"}, 1),
+                         judged({outside: "REJECTED"}))
+        self.assertEqual(("INCONCLUSIVE", {outside: "tool_reported", inside: "rejected"}, 1),
+                         judged({inside: "REJECTED"}))
+        self.assertEqual(("FAIL", {outside: "rejected", inside: "tool_confirmed"}, 0),
+                         judged({outside: "REJECTED", inside: "CONFIRMED"}))
+        # An answer for the outside slot that claims both is refused whole.
+        gate, statuses, unanswered = judged({outside: "REJECTED"})
+        self.assertEqual("tool_reported", statuses[inside])
 
     def test_which_results_are_outside(self):
         outside = sarif_utils.artifact_outside_mount
@@ -1495,7 +1619,11 @@ class TestOneAnswerSettlesOneAdvisory(_Case):
     """Third gate run, required item 1. `aggregate_tool_findings` kept the project's own
     `workspace-app 1.2.3` apart from a registry `workspace-app 0.9.0` by the first-party
     mark alone. Every refusal this change adds takes the mark away, the two became one
-    finding with `occurrences: 2`, and one advisor answer settled both."""
+    finding with `occurrences: 2`, and one advisor answer settled both.
+
+    What tells two advisories apart is now `advisory_groups`' (#3773), from the record
+    each carries; this change adds one thing to it, the outside pool. These are the
+    same outcomes, read through it."""
 
     HIGH = {"tags": ("vulnerability", "security", "HIGH"), "severity": "8.1"}
     LOW = {"tags": ("vulnerability", "security", "LOW"), "severity": "2.0"}
@@ -1648,12 +1776,23 @@ class TestOneAnswerSettlesOneAdvisory(_Case):
             "/src/Cargo.lock", (REGISTRY_COPY, "HIGH"), (REGISTRY_COPY, "HIGH")))
         grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(findings))
         self.assertEqual([2], [g["occurrences"] for g in grouped])
-        # ... and so are two outside records of one version.
-        findings = _ingest(root, "trivy.sarif", _trivy_pair(
-            _trivy(REGISTRY_COPY, "/Cargo.lock", **self.HIGH),
-            _trivy(REGISTRY_COPY, "//Cargo.lock", **self.HIGH)))
+        # ... and so are two outside records of one release (#3773 ruling A: outside
+        # is a pool, and inside it the same rules hold).
+        findings = _ingest(root, "osv-scanner.json", {"results": [
+            _osv(REGISTRY_COPY, "crates.io", "/Cargo.lock", severity="HIGH")["results"][0],
+            _osv(REGISTRY_COPY, "crates.io", "//Cargo.lock", severity="HIGH")["results"][0]]})
+        self.assertEqual([True, True], [evidence.located_outside(f) for f in findings])
         grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(findings))
         self.assertEqual([2], [g["occurrences"] for g in grouped])
+        self.assertEqual(1, len(evidence.slots(evidence.build_verify_queue(grouped)[0])))
+        # Trivy's record names no ecosystem, so it is compared whole (#3773): the same
+        # outside record twice is one, and two spellings of where it is are two.
+        for second, expected in (("/Cargo.lock", [2]), ("//Cargo.lock", [1, 1])):
+            findings = _ingest(root, "trivy.sarif", _trivy_pair(
+                _trivy(REGISTRY_COPY, "/Cargo.lock", **self.HIGH),
+                _trivy(REGISTRY_COPY, second, **self.HIGH)))
+            grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(findings))
+            self.assertEqual(expected, [g["occurrences"] for g in grouped], second)
 
     def test_a_first_party_record_is_still_apart_from_a_registry_one(self):
         # #3655, unchanged: quiet files, the project's own package marked.
@@ -1669,37 +1808,43 @@ class TestOneAnswerSettlesOneAdvisory(_Case):
         unmarked = copy.deepcopy(marked)
         del unmarked["tool_evidence"]["package_origin"]
         self.assertFalse(evidence.is_first_party_advisory(unmarked))
-        self.assertEqual(evidence.advisory_terms(marked)[2:], evidence.advisory_terms(unmarked)[2:])
+        self.assertEqual(evidence.advisory_record(marked), evidence.advisory_record(unmarked))
+        self.assertNotEqual(advisory_groups.group_of(dict(marked)),
+                            advisory_groups.group_of(dict(unmarked)))
         for members in ([marked, unmarked], [unmarked, marked]):
             grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(members))
             self.assertEqual([1, 1], [g["occurrences"] for g in grouped])
             self.assertEqual(2, len(corroborate._by_package(copy.deepcopy(members))))
 
     def test_two_trivy_packages_at_one_version_are_two_advisories(self):
-        # Trivy's adapter records no package, so its term is the package AND the
-        # version of its message: `a 1.0.0` and `b 1.0.0` under one advisory id at one
+        # Trivy's adapter records the package and the version of its message in the
+        # advisory record (#3773): `a 1.0.0` and `b 1.0.0` under one advisory id at one
         # lock are two findings, as two osv records of two packages always were.
         root = _tree(self, "Cargo.lock")
         findings = _ingest(root, "trivy.sarif", _trivy_pair(
             _trivy(("alpha", "1.0.0"), "Cargo.lock", **self.HIGH),
             _trivy(("beta", "1.0.0"), "Cargo.lock", **self.HIGH)))
-        self.assertEqual(["alpha@1.0.0", "beta@1.0.0"],
-                         [evidence.advisory_version_term(f) for f in findings])
+        self.assertEqual([("alpha", "1.0.0"), ("beta", "1.0.0")],
+                         [(record["package"], record["version"])
+                          for record in map(evidence.advisory_record, findings)])
         grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(findings))
         self.assertEqual([1, 1], [g["occurrences"] for g in grouped])
         self.assertEqual(2, len(evidence.build_verify_queue(grouped)[0]))
-        # A message that names no package gives no term, and such records group as
-        # they always did.
+        # A message that names no package gives a record with none, and two such
+        # records of one rule at one place are one, as they always were.
         plain = _ingest(root, "trivy.sarif", _trivy_pair(
             _trivy(CARGO, "Cargo.lock", text="no package here", **self.HIGH),
             _trivy(CARGO, "Cargo.lock", text="none here either", **self.HIGH)))
-        self.assertEqual([None, None], [evidence.advisory_version_term(f) for f in plain])
+        self.assertEqual([None, None],
+                         [evidence.advisory_record(f).get("package") for f in plain])
         self.assertEqual([2], [g["occurrences"] for g in
                                findings_mod.aggregate_tool_findings(copy.deepcopy(plain))])
-        # Only a tool-sourced finding has terms.
+        # Only a tool-sourced finding has a group, or is located outside.
         agent = {"source": "agent:x", "title": "Package: a Installed Version: 1",
-                 "tool_evidence": {"vulnerable_versions": "1", "uri_base": "outside"}}
-        self.assertEqual((None, False, None, None), evidence.advisory_terms(agent))
+                 "tool_evidence": {"vulnerable_versions": "1", "uri_base": "outside",
+                                   "advisory_record": {"kind": "vulnerability", "ids": ["X"]}}}
+        self.assertIsNone(advisory_groups.group_of(agent))
+        self.assertFalse(evidence.located_outside(agent))
 
 
 class TestATrivyRecordThatIsNotAVulnerability(_Case):

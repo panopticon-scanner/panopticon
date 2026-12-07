@@ -1,6 +1,7 @@
 """Tests for scripts.synth.plan: dispatch plans, coverage cells, out-of-scope, the tool
 axis and its loaders.
 """
+import fnmatch
 import contextlib
 import io
 import os
@@ -16,7 +17,6 @@ import scripts.synthesize as syn
 import scripts.ingest_tools as ingest_tools
 import scripts.synth.findings as findings_mod
 import scripts.synth.coverage_io as coverage_io
-import scripts.synth.delta as delta_mod
 import scripts.synth.render as render_mod
 import scripts.html_report as html_report
 import scripts.synth.plan as plan_mod
@@ -712,6 +712,153 @@ class TestTheGroupsShapeGate(unittest.TestCase):
             self.assertEqual(requested, {"semgrep", "gitleaks"})
             self.assertEqual(seen, 2)
 
+    def test_a_scout_file_that_cannot_be_used_is_named(self):
+        """#3780: a scout request that cannot be read was warned about and dropped, and
+        the scanners it asked for were then required by no one."""
+        good = json.dumps({"tools": ["semgrep"]})
+        cases = {
+            "scout-a-torn.json": good[:-1],                   # its last byte missing
+            "scout-b-array.json": "[]",
+            "scout-c-text.json": json.dumps("semgrep"),
+            "scout-d-tools-text.json": json.dumps({"tools": "semgrep"}),
+            "scout-e-tools-object.json": json.dumps({"tools": {"semgrep": True}}),
+            "scout-f-tools-mixed.json": json.dumps({"tools": ["gitleaks", 3]}),
+            "scout-g-empty.json": "",
+            # Falsy and not a list: still a request nobody can read (only an absent or
+            # null `tools` is a decline).
+            "scout-m-tools-empty-text.json": json.dumps({"tools": ""}),
+            "scout-n-tools-false.json": json.dumps({"tools": False}),
+            "scout-o-tools-zero.json": json.dumps({"tools": 0}),
+            "scout-p-tools-empty-object.json": json.dumps({"tools": {}}),
+        }
+        fine = {
+            "scout-h-good.json": good,
+            "scout-i-declined.json": json.dumps({"tools": []}),
+            "scout-j-no-tools.json": json.dumps({"domains": ["COD"]}),
+            "scout-k-null-tools.json": json.dumps({"tools": None}),
+            "scout-l-fenced.json": "```json\n%s\n```\n" % json.dumps({"tools": ["bandit"]}),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in {**cases, **fine}.items():
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            unreadable: list = []
+            with contextlib.redirect_stderr(io.StringIO()):
+                requested, seen = plan_mod.load_scout_requests(d, unreadable=unreadable)
+        self.assertEqual(sorted(cases), unreadable)
+        # What could be read still counts, the mixed list's good entry included.
+        self.assertEqual({"semgrep", "bandit", "gitleaks"}, requested)
+        # A profile is a file that parsed to an object, as before.
+        self.assertEqual(len(fine) + 7, seen)
+
+    def test_the_retry_counter_is_outside_the_scouts_pattern(self):
+        """Seat review of #3797, then its delta. The coverage phase kept its retry
+        counter, `{"<group>": n}`, in `scout-attempts.json`: a name the scouts' pattern
+        matches, and the scout output of a group named `attempts`. It was counted as a
+        scout profile, and for a group named `tools` it read as a request of the wrong
+        type. The counter has a name of its own now."""
+        import scripts.phases.coverage as coverage_phase
+        import scripts.plan_contract as plan_contract
+        self.assertFalse(fnmatch.fnmatch(plan_contract.SCOUT_ATTEMPTS_NAME, "scout-*.json"))
+        self.assertEqual("scout-attempts.json", plan_contract.LEGACY_SCOUT_ATTEMPTS_NAME)
+        with tempfile.TemporaryDirectory() as d:
+            run = os.path.join(d, plan_contract.ARTIFACT_DIR)
+            os.makedirs(run)
+            self.assertEqual(1, coverage_phase._bump_scout_attempts(d, "tools"))
+            self.assertEqual([plan_contract.SCOUT_ATTEMPTS_NAME], os.listdir(run))
+            unreadable: list = []
+            self.assertEqual((set(), 0), plan_mod.load_scout_requests(run, unreadable=unreadable))
+            self.assertEqual([], unreadable)
+
+    def test_a_group_named_attempts_has_its_scout_read(self):
+        """The delta's case: `attempts` is a valid group name, and its scout writes
+        `scout-attempts.json`. Skipping that name dropped the group's request in silence."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "scout-attempts.json"), "w", encoding="utf-8") as fh:
+                json.dump({"domains": ["SEC"], "tools": ["bandit"]}, fh)
+            unreadable: list = []
+            self.assertEqual(({"bandit"}, 1), plan_mod.load_scout_requests(d, unreadable=unreadable))
+            self.assertEqual([], unreadable)
+            # Torn, it is named like any other scout.
+            with open(os.path.join(d, "scout-attempts.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"tools": ["bandit"]')
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual((set(), 0), plan_mod.load_scout_requests(d, unreadable=unreadable))
+            self.assertEqual(["scout-attempts.json"], unreadable)
+
+    def test_a_counter_left_under_the_old_name_is_told_by_its_shape(self):
+        """A run from before the rename can still hold the counter at the old name. A
+        counter is an object of counts with no `tools` or `domains` key; anything else
+        there is a scout's reply and is judged as one."""
+        import scripts.plan_contract as plan_contract
+        legacy = plan_contract.LEGACY_SCOUT_ATTEMPTS_NAME
+        counters = ({"Web": 1}, {"Web": 2, "login-attempts": 3}, {"attempts": 1})
+        replies = (
+            ({"tools": ["bandit"]}, {"bandit"}, 1, []),
+            ({"domains": ["SEC"]}, set(), 1, []),
+            ({"domains": ["SEC"], "tools": ["bandit"], "Web": 1}, {"bandit"}, 1, []),  # main's mix
+            ({}, set(), 1, []),
+            # A count under a key a scout's reply has: it could be either, so it is read.
+            ({"tools": 1}, set(), 1, [legacy]),
+            ({"domains": 2, "Web": 1}, set(), 1, []),
+            ({"Web": True}, set(), 1, []),
+            ({"Web": "1"}, set(), 1, []),
+            ({"Web": 1.5}, set(), 1, []),
+            ({"Web": [1]}, set(), 1, []),
+            # Every value must be a count: one that is not, and it is no counter.
+            ({"Web": 1, "Auth": "x"}, set(), 1, []),
+            ({"Web": 1, "Auth": None}, set(), 1, []),
+            ([1], set(), 0, [legacy]),
+        )
+        for counter in counters:
+            with self.subTest(counter=counter), tempfile.TemporaryDirectory() as d:
+                self.assertTrue(plan_contract.is_legacy_scout_attempts(counter))
+                with open(os.path.join(d, legacy), "w", encoding="utf-8") as fh:
+                    json.dump(counter, fh)
+                with open(os.path.join(d, "scout-Web.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"tools": ["semgrep"]}, fh)
+                unreadable: list = []
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    got = plan_mod.load_scout_requests(d, unreadable=unreadable)
+                self.assertEqual(({"semgrep"}, 1, [], ""), (*got, unreadable, err.getvalue()))
+        for reply, requested, seen, named in replies:
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as d:
+                self.assertFalse(plan_contract.is_legacy_scout_attempts(reply))
+                with open(os.path.join(d, legacy), "w", encoding="utf-8") as fh:
+                    json.dump(reply, fh)
+                unreadable = []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    got = plan_mod.load_scout_requests(d, unreadable=unreadable)
+                self.assertEqual((requested, seen, named), (*got, unreadable))
+        # Only at that name: the same counts in any other scout file are a scout's.
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("scout-attempts-api.json", "scout-login-attempts.json"):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    json.dump({"Web": 1}, fh)
+            self.assertEqual((set(), 2), plan_mod.load_scout_requests(d))
+
+    def test_what_is_said_of_an_unusable_scout_is_inert(self):
+        name = "scout-a\x1b[2Jb\u202e.json"
+        for text in ("[]", json.dumps({"tools": "bandit"})):
+            with self.subTest(scout=text), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                unreadable: list = []
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    plan_mod.load_scout_requests(d, unreadable=unreadable)
+                self.assertEqual([name], unreadable)
+                said = err.getvalue()
+                self.assertIn("scout-a\\x1b[2Jb\\u202e.json", said)
+                self.assertNotIn("\x1b", said)
+                self.assertNotIn("\u202e", said)
+
+    def test_the_list_is_optional_and_the_answer_is_the_same_without_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "scout-a.json"), "w", encoding="utf-8") as fh:
+                fh.write("{{{")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual((set(), 0), plan_mod.load_scout_requests(d))
+
     def test_load_scout_requests_announces_a_silent_decline(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "scout-a.json"), "w") as fh:
@@ -745,6 +892,13 @@ class TestTheGroupsShapeGate(unittest.TestCase):
                 self.assertEqual(
                     plan_mod.ingest_tool_findings(_cli_args(tools_dir=os.path.join(d, "no")))[2],
                     None)
+                # #3766: one that is there and cannot be listed (here, a regular file)
+                # is not "no tool axis". Nothing ran that anyone can read: the empty
+                # set, so a manifest's selection is still held against it.
+                a_file = os.path.join(".panopticon", "tools", "x.json")
+                self.assertEqual(
+                    plan_mod.ingest_tool_findings(_cli_args(tools_dir=a_file))[1:3],
+                    ({}, set()))
 
     def test_ingest_tool_findings_with_an_empty_tools_dir_measures_nothing_ran(self):
         with tempfile.TemporaryDirectory() as d:
@@ -861,6 +1015,119 @@ class TestTheGroupsShapeGate(unittest.TestCase):
             self.assertEqual(pi.coverages, coverage_io.load_coverage_files(d))
             self.assertEqual(pi.resume, group_runner_mod.resume_stats([], None, None, _verdicts={}))
             self.assertEqual(pi.out_of_scope, plan_mod.out_of_scope_findings([], []))
+
+
+class TestTheToolAxisAsItsCallersBuildIt(unittest.TestCase):
+    """#3766, from the gates at 10d3b3fb: what a caller of the tool axis that is not
+    `synthesize.main` gets -- one that builds it positionally, one that has no
+    listing to share, one that shares an empty one."""
+
+    TS = "2026-11-23T00:00:00Z"
+    MAIN_FIELDS = ("policy_mode", "tools_ran", "dispositions", "manifest", "ingested_paths",
+                   "manifest_invalid", "unbound_outputs", "suppressed", "gated_suppressed",
+                   "excluded")
+
+    def test_a_positional_caller_keeps_every_argument_in_its_field(self):
+        # The two new fields were inserted before `suppressed`, so a positional
+        # caller's gate-counted findings landed in another field: FAIL became PASS.
+        import dataclasses
+        names = [f.name for f in dataclasses.fields(tool_axis_mod.ToolAxis)]
+        self.assertEqual(list(self.MAIN_FIELDS), names[:len(self.MAIN_FIELDS)])
+        self.assertEqual(["dir_unlistable", "run_unbound"], names[len(self.MAIN_FIELDS):])
+        gated = [{"id": "T-1", "severity": "CRITICAL"}]
+        axis = tool_axis_mod.ToolAxis(
+            "run", {"bandit"}, {"bandit": {"status": "ok"}}, {"selected": []}, ["f.json"],
+            "why", ["x.sarif"], {"vendored": 2}, gated, {"globs": [], "count": 0})
+        self.assertEqual(("run", {"bandit"}, {"bandit": {"status": "ok"}}, {"selected": []},
+                          ["f.json"], "why", ["x.sarif"], {"vendored": 2}, gated,
+                          {"globs": [], "count": 0}),
+                         tuple(getattr(axis, name) for name in self.MAIN_FIELDS))
+        self.assertIsNone(axis.dir_unlistable)
+        self.assertIs(False, axis.run_unbound)
+
+    def _load(self, listing=None, **args):
+        with tempfile.TemporaryDirectory() as run_dir, \
+                contextlib.redirect_stderr(io.StringIO()):
+            return tool_axis_mod.ToolAxis.load(_cli_args(**args), run_dir, [], {}, None,
+                                               listing=listing)
+
+    def test_a_caller_with_no_listing_gets_the_axis_own_look(self):
+        # "Nobody looked" is not "not there": the rule does not depend on the caller
+        # having a listing to share.
+        with tempfile.TemporaryDirectory() as d:
+            gone = os.path.join(d, "gone")
+            a_file = os.path.join(d, "a-file")
+            with open(a_file, "w", encoding="utf-8"):
+                pass
+            self.assertIs(True, self._load(tools_dir=d).run_unbound)
+            self.assertIs(True, self._load(tools_dir=d, run_id="").run_unbound)
+            self.assertIs(False, self._load(tools_dir=gone).run_unbound)
+            self.assertIs(False, self._load(tools_dir=d, run_id="rid-1").run_unbound)
+            self.assertIs(False, self._load(tools_dir=d, tools_skipped=True).run_unbound)
+            self.assertIs(False, self._load().run_unbound)
+            self.assertIsNone(self._load(tools_dir=d).dir_unlistable)
+            self.assertIsNone(self._load(tools_dir=gone).dir_unlistable)
+            unlistable = self._load(tools_dir=a_file)
+            self.assertIn("Not a directory", unlistable.dir_unlistable)
+            self.assertIs(True, unlistable.run_unbound)
+            # ... and a listing that IS shared is the one read: no second look.
+            said_gone = ingest_tools.ToolsListing((), FileNotFoundError(2, "gone"), True)
+            self.assertIs(False, self._load(listing=said_gone, tools_dir=d).run_unbound)
+            said_there = ingest_tools.ToolsListing(())
+            self.assertIs(True, self._load(listing=said_there, tools_dir=gone).run_unbound)
+            real = os.scandir
+
+            def scandir(path="."):
+                if path == d:
+                    raise AssertionError("looked again")
+                return real(path)
+            with mock.patch("os.scandir", side_effect=scandir):
+                self.assertIs(True, self._load(listing=said_there, tools_dir=d).run_unbound)
+                with self.assertRaises(AssertionError):
+                    self._load(tools_dir=d)
+
+    def test_a_shared_listing_that_names_nothing_is_not_read_again(self):
+        # An empty listing is an answer. Reading the directory again because the
+        # first look named nothing is the second look this was built to remove.
+        with tempfile.TemporaryDirectory() as d, \
+                contextlib.redirect_stderr(io.StringIO()):
+            with open(os.path.join(d, "bandit.sarif"), "w", encoding="utf-8") as fh:
+                json.dump({"version": "2.1.0", "runs": []}, fh)
+            empty = ingest_tools.ToolsListing(())
+            _findings, dispositions, tools_ran, *_rest = plan_mod.ingest_tool_findings(
+                _cli_args(tools_dir=d), listing=empty)
+            self.assertEqual(({}, set()), (dispositions, tools_ran))
+            self.assertEqual([], ingest_tools._output_files(d, listing=empty))
+            unbound = []
+            plan_mod.ingest_tool_findings(_cli_args(tools_dir=d, tools_skipped=True),
+                                          unbound_out=unbound, listing=empty)
+            self.assertEqual([], unbound)
+            # The control: with no listing to share, each takes its own.
+            self.assertEqual(["bandit"], sorted(
+                plan_mod.ingest_tool_findings(_cli_args(tools_dir=d))[1]))
+            self.assertEqual([os.path.join(d, "bandit.sarif")], ingest_tools._output_files(d))
+
+    def test_a_failed_adapter_counts_with_findings_too(self):
+        # A partial capture: pip-audit read some of its report and could not read
+        # the rest. `failed` is the status; the findings it did yield change nothing.
+        for found in (0, 3):
+            with self.subTest(findings=found), tempfile.TemporaryDirectory() as d, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                dispositions = {"pip-audit": {"status": "failed", "findings": found,
+                                              "reason": "2 dependencies were not audited"},
+                                "bandit": {"status": "ok", "findings": 2},
+                                "notes": {"status": "failed", "findings": 0,
+                                          "reason": "no registered adapter"}}
+                axis = tool_axis_mod.ToolAxis.load(_cli_args(), d, [], dispositions,
+                                                   {"bandit"})
+                report = report_mod.build_report(report_mod.ReportInputs(
+                    run=report_mod.RunConfig(target=d, fail_on="high", timestamp=self.TS),
+                    findings=findings_mod.FindingSet(findings=[]),
+                    plan=plan_mod.PlanInputs(), tools=axis))
+                self.assertEqual({"pip-audit": "produced_unusable"},
+                                 report["meta"]["coverage"]["divergence"]["tools"])
+                self.assertFalse(report["summary"]["coverage_certified"])
+                self.assertEqual("INCONCLUSIVE", report["summary"]["gate"])
 
 
 class TestManifestMustDeclareSelected(unittest.TestCase):
@@ -1039,7 +1306,7 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
                                  "summary": "remote code execution"}]}]}]}
 
     def _run(self, security, rel="app/vendor/patched_auth.py", severity="all",
-             delta=False, groups_json=None, tools_exclude=None,
+             groups_json=None, tools_exclude=None,
              tool="bandit", cwe="CWE-259", critical=False, twin=False,
              level="error"):
         """One synthesis over a single tool finding at `rel`.
@@ -1070,15 +1337,10 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
                           else self._sarif(rel, tool, cwe, twin, level), fh)
             with open(os.path.join(d, "tools-manifest.json"), "w",
                       encoding="utf-8") as fh:
-                json.dump({"schema_version": 1, "selected": [adapter],
-                           "produced": [adapter], "missing": []}, fh)
-            hunks = None
-            if delta:
-                # A real diff that touches ANOTHER file: the finding below is
-                # pre-existing, which is what `--gate-scope on-diff` scopes out.
-                hunks = os.path.join(d, "diff-hunks.json")
-                with open(hunks, "w", encoding="utf-8") as fh:
-                    json.dump({"base": "main", "hunks": {"app/other.py": [[1, 3]]}}, fh)
+                # #3766: a run the driver made -- the id and the receipt that bind
+                # this output to it. Without them no call certifies tool coverage.
+                json.dump({"schema_version": 1, "run_id": "rid-1", "selected": [adapter],
+                           "produced": [adapter], "missing": [], "outputs": [name]}, fh)
             if groups_json is not None:
                 # Written to BOTH places a target-reading mutation would look:
                 # the run dir (beside the other run artifacts) and the flat
@@ -1090,8 +1352,7 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
                     with open(path, "w", encoding="utf-8") as fh:
                         json.dump(groups_json, fh)
             args = _cli_args(tools_dir=tools, security=security, fail_on="high",
-                             target=d, run_dir=d, severity=severity,
-                             diff_hunks=hunks, gate_scope="on-diff",
+                             target=d, run_dir=d, severity=severity, run_id="rid-1",
                              tools_exclude=tools_exclude)
             err = io.StringIO()
             with _chdir(d), contextlib.redirect_stderr(err):
@@ -1104,14 +1365,12 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
                     args, groups_json or {}, self.TS) if groups_json is not None \
                     else report_mod.RunConfig(target=d, fail_on="high",
                                               timestamp=self.TS,
-                                              security_mode=security,
-                                              gate_scope="on-diff")
+                                              security_mode=security)
                 report = report_mod.build_report(report_mod.ReportInputs(
                     run=run,
                     findings=findings_mod.FindingSet(
                         findings=prepared[0], doc_policy=prepared[1],
                         catalog=prepared[2]),
-                    delta=delta_mod.DeltaContext.from_args(args),
                     plan=plan_mod.PlanInputs(groups_meta=[
                         {"name": "g", "files": [rel]}]),
                     tools=axis))
@@ -1182,25 +1441,6 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
 
     LIB = "app/lib/patched_auth.py"
 
-    def test_a_pre_existing_vendored_high_is_scoped_out_like_its_twin(self):
-        # `--gate-scope on-diff` over a diff that touches another file: the
-        # finding is pre-existing either way. Before this fix the vendored arm
-        # FAILed while its twin PASSed -- a finding that gates only because of
-        # the directory it is in, which inverts #1578.
-        self.assertEqual(self._gate(rel=self.LIB, delta=True), "PASS")
-        self.assertEqual(self._gate(delta=True), "PASS")
-        # ... and because the gate did NOT count it, the drop is back in the
-        # `suppressed` tally rather than in the gated one. The two always sum
-        # to the ingest's own count, which is what stderr and security_gate say.
-        cov = self._run("redteam", delta=True)[1]["meta"]["coverage"]
-        self.assertEqual(cov["tools_suppressed"], {"vendor": 1})
-        # Fix round 1, ruling 2: NEITHER gate tally may claim it. The delta
-        # filter runs before #1578's policy, so this drop never reached the
-        # policy at all -- counting it as "declined by the rule" would say the
-        # gate saw something it never did.
-        self.assertEqual(cov["tools_suppressed_gated"], {})
-        self.assertEqual(cov["tools_suppressed_not_gated"], {})
-
     def test_a_vendored_finding_below_the_severity_floor_does_not_count(self):
         # `--severity critical` removes the HIGH from the run entirely; the
         # vendored twin must not survive the floor behind a directory name.
@@ -1208,8 +1448,8 @@ class TestRedteamGatesVendoredToolFindings(unittest.TestCase):
         self.assertEqual(self._gate(severity="critical"), "PASS")
         cov = self._run("redteam", severity="critical")[1]["meta"]["coverage"]
         self.assertEqual(cov["tools_suppressed"], {"vendor": 1})
-        # Same rule as the delta case: the operator's floor removed it upstream
-        # of the policy, so neither gate tally may claim it (fix round 1).
+        # The operator's floor removed it upstream of the policy, so neither
+        # gate tally may claim it (fix round 1).
         self.assertEqual(cov["tools_suppressed_gated"], {})
         self.assertEqual(cov["tools_suppressed_not_gated"], {})
 
@@ -1512,48 +1752,30 @@ class TestSuppressedGitDriversReachTheCoverageBlock(unittest.TestCase):
     def test_a_clean_target_publishes_an_empty_list(self):
         self.assertEqual(self._coverage(None)["git_drivers_suppressed"], [])
 
-    def _integrity(self, rows, **run_kw):
-        report = report_mod.build_report(report_mod.ReportInputs(
+    def _report(self, rows, **run_kw):
+        return report_mod.build_report(report_mod.ReportInputs(
             run=report_mod.RunConfig(target="src", fail_on="high",
                                      timestamp="2026-01-01T00:00:00Z", **run_kw),
             findings=findings_mod.FindingSet(findings=[]),
             plan=plan_mod.PlanInputs(git_drivers_suppressed=rows)))
-        return report["meta"]["integrity"]
 
-    def test_a_changes_review_arms_the_delta_scope_caveat(self):
-        # #2013 fix round 1 (review I1): the suppressed comparison chose this
-        # run's reviewed file set, so the caveat is named in meta.integrity.
-        self.assertEqual(
-            self._integrity([{"repo": ".", "key": "filter.lfs.clean"}],
-                            review_type="changes")
-            ["delta_scope_suppressed_git_drivers"], ["filter.lfs.clean"])
+    def test_a_suppressed_driver_is_disclosed_and_sinks_nothing(self):
+        """#3736: the delta-scope caveat went with delta review. On a whole-repository
+        run a suppressed driver costs `target_dirty` and nothing the findings depend
+        on, so it is disclosed in the coverage block and moves no certification.
 
-    def test_a_hunk_scoped_review_arms_it_too(self):
-        # The other limb: a diff-hunks map with a base (--pr / --scope-changed)
-        # is delta-scoped whatever the review_type label says.
-        report = report_mod.build_report(report_mod.ReportInputs(
-            run=report_mod.RunConfig(target="src", fail_on="high",
-                                     timestamp="2026-01-01T00:00:00Z"),
-            findings=findings_mod.FindingSet(findings=[]),
-            delta=delta_mod.DeltaContext(diff_hunks={"base": "main", "hunks": {}}),
-            plan=plan_mod.PlanInputs(
-                git_drivers_suppressed=[{"repo": ".", "key": "diff.external"}])))
-        self.assertEqual(report["meta"]["integrity"]
-                         ["delta_scope_suppressed_git_drivers"], ["diff.external"])
-        self.assertIs(report["summary"]["coverage_certified"], False)
-        # The caveat rides `integrity_ok`, which is what moves the gate.
-        self.assertEqual(report["summary"]["gate"], "INCONCLUSIVE")
-
-    def test_a_full_repo_review_leaves_it_unarmed(self):
-        self.assertIsNone(
-            self._integrity([{"repo": ".", "key": "filter.lfs.clean"}])
-            ["delta_scope_suppressed_git_drivers"])
-
-    def test_a_clean_delta_review_leaves_it_unarmed(self):
-        # Always present, never fabricated: a delta run with nothing suppressed
-        # reads the same as one that could not look.
-        self.assertIsNone(self._integrity([], review_type="changes")
-                          ["delta_scope_suppressed_git_drivers"])
+        A report typed `changes` (an inventory whose mode is `files`; no driver run
+        writes one) armed the removed caveat too: with a suppressed driver it read NOT
+        CERTIFIED, with no diff involved. It certifies now."""
+        rows = [{"repo": ".", "key": "filter.lfs.clean"}]
+        for review_type in ("repo", "changes", "file"):
+            with self.subTest(review_type=review_type):
+                report = self._report(rows, review_type=review_type)
+                self.assertNotIn("delta_scope_suppressed_git_drivers",
+                                 report["meta"]["integrity"])
+                self.assertEqual(rows, report["meta"]["coverage"]["git_drivers_suppressed"])
+                self.assertIs(report["summary"]["coverage_certified"], True)
+                self.assertEqual("PASS", report["summary"]["gate"])
 
     def test_a_malformed_row_is_dropped_at_the_boundary(self):
         rows = self._coverage([{"repo": ".", "key": "filter.lfs.clean"},

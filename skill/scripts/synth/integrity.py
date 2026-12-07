@@ -8,6 +8,7 @@ import os
 import sys
 
 import scripts.group_runner as group_runner
+import scripts.evidence as evidence_mod
 import scripts.findings_contract as findings_contract
 import scripts.integrity_messages as integrity_messages
 import scripts.tools.base as tool_base
@@ -290,9 +291,24 @@ def load_verify_queue(run_dir):
         loaded = artifacts_mod.read_json(path)
     except (OSError, ValueError) as exc:
         return None, "cannot read verify queue: %s" % exc
-    if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-        return loaded, None
-    return None, "verify queue has no entries list"
+    if not (isinstance(loaded, dict) and isinstance(loaded.get("entries"), list)):
+        return None, "verify queue has no entries list"
+    # #3773: a queue written before `schema_version` 2 is refused, never read as one.
+    # Its advisory ids are not this version's, and nothing in it says which findings
+    # an entry covers. The emit pass writes a new one.
+    version = loaded.get("schema_version")
+    if type(version) is not int or version != evidence_mod.QUEUE_SCHEMA_VERSION:
+        return None, ("verify queue is not schema_version %d (it was written by another "
+                      "version); run --emit-verify-queue again"
+                      % evidence_mod.QUEUE_SCHEMA_VERSION)
+    # ... and a version 2 queue always says which run wrote it (`write_verify_queue`).
+    # The run id is what binds a verdict to this queue and what says the run owed its
+    # findings an answer (`verdicts._verify_owed`), so a queue without one is not read
+    # as a queue that asked for nothing (#3835 gate 3).
+    run_id = loaded.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None, "verify queue has no run_id"
+    return loaded, None
 
 
 def _discovery_disclosures(discovery):
@@ -320,7 +336,7 @@ def _discovery_disclosures(discovery):
 def integrity_section(plan_lists, files, run_dir, plans_seen, invalid_plans,
                       invalid_verify_queue, plan_owed=False, plan_sha256=None,
                       snapshot_sha256=None, discovery=None, coverage_files_skipped=None,
-                      groups_meta=None):
+                      groups_meta=None, scout_files_unreadable=None):
     """`meta.integrity` as main() assembled it (WS-0 S3): planned-vs-ingested
     findings files, out_file collisions, mislabeled / cross-domain files, the
     unenforced ack (+ its #493 staleness check), the #493 R4 content-hash
@@ -492,7 +508,10 @@ def integrity_section(plan_lists, files, run_dir, plans_seen, invalid_plans,
                  # #2271: published on every report like every other key here,
                  # `None` where this run measured nothing.
                  "discovery_git_failure": discovery_git_failure,
-                 "discovery_files_truncated": discovery_files_truncated}
+                 "discovery_files_truncated": discovery_files_truncated,
+                 # #3780: scout files whose tool request could not be read. Last, so
+                 # the order every earlier key is published in does not move.
+                 "scout_files_unreadable": scout_files_unreadable or []}
     if ack:
         # Surface the Bash-coverage disclosure fields written by dispatch so
         # they appear in meta.integrity in the final report (#680).

@@ -860,6 +860,7 @@ class TestTheMergeRanksByThePublishedSeverity(_Verdicts):
         scanner finding would have won anyway. Here main shows the claim at its own
         severity, so it comes back beside the scanner's row."""
         for severity in ("HIGH", "CRITICAL"):
+            published = "HIGH"      # #3754: a TST-coded claim is published at HIGH at most
             scanner = ("the scanner's", "findings", "MEDIUM")
             for label, how, status, tool_status in (
                     ("no verify phase", dict(verify=False), "unverified", "tool_reported"),
@@ -871,10 +872,10 @@ class TestTheMergeRanksByThePublishedSeverity(_Verdicts):
                                          tool_says="NEEDS_MORE_INFO"),
                      "needs_more_info", "needs_more_info")):
                 with self.subTest(label, severity=severity):
-                    self.assertEqual([("the claim", "findings", severity, status),
+                    self.assertEqual([("the claim", "findings", published, status),
                                       scanner + (tool_status,)], self.uncapped_claim(severity, **how))
             with self.subTest("the claim alone", severity=severity):
-                self.assertEqual([("the claim", "findings", severity, "unverified")],
+                self.assertEqual([("the claim", "findings", published, "unverified")],
                                  self.uncapped_claim(severity, scanner=False))
             # A scanner finding an advisor CONFIRMED keeps its severity: a tie, one row.
             with self.subTest("the scanner confirmed", severity=severity):
@@ -1505,7 +1506,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         self.assertEqual(25, silent["summary"]["health"]["weighted_defect"])    # once, the heavier
 
     def test_a_range_that_ends_before_it_starts_is_one_line(self):
-        """`line_end: 1` on a claim at line 52. The delta classifier read the end line and
+        """`line_end: 1` on a claim at line 52. One reader took the end line and
         the health weight did not; the loader now leaves no such range."""
         path = os.path.join(self.run_dir, "findings-g1-SEC.json")
         with open(path, "w", encoding="utf-8") as fh:
@@ -1667,11 +1668,10 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         statuses = ("advisor_confirmed", "tool_confirmed", evidence_mod.BACKUP_SCOPE_LIMITED,
                     "tool_reported", "unverified", "needs_more_info", "rejected")
         for gate_unverified in (False, True):
-            run = types.SimpleNamespace(gate_unverified=gate_unverified, gate_scope="all")
+            run = types.SimpleNamespace(gate_unverified=gate_unverified)
             for status in statuses:
                 finding = {"evidence": {"status": status}}
-                parts = verdicts_mod._partition_gate(
-                    [finding], types.SimpleNamespace(active=False), run)
+                parts = verdicts_mod._partition_gate([finding], run)
                 self.assertEqual(bool(parts.gate_eligible),
                                  verdicts_mod.counts_on_its_own(status, run), status)
         self.assertEqual(
@@ -1985,7 +1985,8 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
     def final_of(self, finding, said, capped=True):
         """The severity this finding is published at, by the rule: an override with no
         reason resets it to its code's default; then a `TST-A1*` claim on a file that is
-        not Python, or a scanner finding nobody confirmed, is capped at MEDIUM."""
+        not Python, or a scanner finding nobody confirmed, is capped at MEDIUM; and a
+        claim coded in a ceilinged domain is held to its ceiling (#3754)."""
         severity = finding["severity"]
         override = finding.get("severity_override")
         if isinstance(override, dict) and not override.get("reason"):
@@ -1996,6 +1997,11 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
             return self.CAPPED_TO.get(severity, severity) if unconfirmed else severity
         if finding["code"] == "TST-A1A" and not self.LINE_FILE.endswith(".py"):
             return self.CAPPED_TO.get(severity, severity)
+        # #3754: a claim whose code is in a ceilinged domain is published at most at
+        # that domain's ceiling.
+        ceiling = ocrdb.DOMAIN_CEILINGS.get(str(finding.get("code"))[:3])
+        if ceiling and self.RANK[severity] > self.RANK[ceiling]:
+            return ceiling
         return severity
 
     def write(self, cells, tool, skip=None):
@@ -2042,7 +2048,12 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
             if said and self.tool_asked:
                 with open(os.path.join(self.verdicts, "%s.json" % evidence_mod.finding_fingerprint(
                         finding)), "w", encoding="utf-8") as fh:
-                    json.dump({"finding_id": finding["id"], "verdict": said, "reasoning": "r"}, fh)
+                    # #3756: the advisor names every hit of the rule it judged, so
+                    # its REJECTED rejects the scanner finding, as this property means.
+                    hits = [finding] + ([self.second_hit] if self.second_hit is not None else [])
+                    json.dump({"finding_id": finding["id"], "verdict": said, "reasoning": "r",
+                               "judged_loci": [hit["location"]["line_start"] for hit in hits]},
+                              fh)
         return loaded
 
     @staticmethod

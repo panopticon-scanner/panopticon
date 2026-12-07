@@ -1,6 +1,8 @@
 """Shared integrity-key membership and operator-facing sentences."""
 from dataclasses import dataclass
 
+import scripts.inert as inert
+
 
 # Mirrors tools.base.INERT_TEXT_MAX. Kept local so this sentence module stays
 # free of the tools package; tests pin the two equal.
@@ -9,7 +11,11 @@ HTML_DETAIL_CUT = "…"
 # #2990: how many finding ids `unknown_severity_findings`' sentence names
 # (and, #3245, how many group names `sec_less_groups`' does).
 UNKNOWN_SEVERITY_IDS_SHOWN = 10
-_NAMED_LISTS = {"unknown_severity_findings": "finding(s)", "sec_less_groups": "group(s)"}
+_NAMED_LISTS = {"unknown_severity_findings": "finding(s)", "sec_less_groups": "group(s)",
+                "scout_files_unreadable": "scout file(s)"}
+# #3780: one name in such a list, at most. The names are a target's (a file name, a
+# group name, a finding id), and the HTML only escapes what this module hands it.
+NAMED_ROW_MAX = 80
 
 
 @dataclass(frozen=True)
@@ -33,7 +39,7 @@ class IntegrityKey:
 # hand-written `or` chain, and `render.render_summary` named four -- one of
 # which deliberately does not gate. So ten of the fourteen sinking keys had no
 # line of their own on the TERMINAL SUMMARY `render_summary` prints -- nine of
-# them named nowhere on it, the tenth (`delta_scope_suppressed_git_drivers`)
+# them named nowhere on it, the tenth (a delta-review key, removed with it in 5.5)
 # only inside `coverage_note` -- and it said the bare word "incomplete" instead.
 # That is the exact hole #1644 closed for `tools_manifest_invalid` alone. The
 # reasons went to stderr; the summary an operator reads did not have them.
@@ -119,6 +125,12 @@ INTEGRITY_KEYS: dict[str, IntegrityKey] = {
     "coverage_files_skipped": IntegrityKey(
         True, "COVERAGE FILES SKIPPED — %s (coverage evidence could not be used "
               "for the floor audit; run not certified)"),
+    # #3780: with no tools manifest the scouts' requests are the only required set, so a
+    # request that cannot be read is one nobody can hold the run to. With a manifest it
+    # is still a run artifact that is damaged (#1644: corruption is not absence).
+    "scout_files_unreadable": IntegrityKey(
+        True, "SCOUT FILES UNREADABLE — %s (the scanners they requested are unknown; "
+              "run not certified)"),
     "duplicate_out_files": IntegrityKey(
         True, "DUPLICATE out_file — %s (two reviewers share a write target; one "
               "overwrote the other; run not certified)"),
@@ -189,12 +201,20 @@ INTEGRITY_KEYS: dict[str, IntegrityKey] = {
     "unbound_tool_outputs": IntegrityKey(
         True, "UNBOUND TOOL OUTPUT — %s (not named by this run's exact output "
               "receipt, so it was not ingested; run not certified)"),
-    # #2013 fix round 1: a delta whose scope was chosen by a suppressed
-    # comparison -- raw worktree bytes against a filtered index blob.
-    "delta_scope_suppressed_git_drivers": IntegrityKey(
-        True, "DELTA SCOPE INFLATED — %s (git driver(s) this scan emptied, so "
-              "the diff that chose the reviewed files and the gate's scope "
-              "compared raw bytes against a filtered blob; run not certified)"),
+    # #3766: a tools directory that was given, is there, and could not be listed.
+    # Its captures were present and unreadable; an empty listing is what "no scanner
+    # output" looks like, so without this the run certified over them.
+    "tools_dir_unlistable": IntegrityKey(
+        True, "TOOLS DIRECTORY UNREADABLE — %s (it could not be listed, so no "
+              "scanner output in it was read and tool coverage is unknown; run "
+              "not certified)"),
+    # #3766 (owner ruling): no run id, no certification. A tools directory that is
+    # there, on a call that names no run: nothing binds its output, or a manifest
+    # beside it, to this call.
+    "tools_run_unbound": IntegrityKey(
+        True, "NO RUN ID — nothing binds the tools directory's output to this call, "
+              "so tool coverage is not certified (a certified result comes from a "
+              "driver run, which passes --run-id)"),
 }
 
 
@@ -236,8 +256,12 @@ def raw_evidence_text(key, value):
                 by.items(), key=lambda item: (item[0][0] or "", item[0][1] or ""))))
     elif key in _NAMED_LISTS and isinstance(value, list):
         shown = value[:UNKNOWN_SEVERITY_IDS_SHOWN]
+        # Each name spelled inert and cut here, for every renderer: the terminal's
+        # wrapper bounds only the whole line, and the HTML escapes without spelling.
         text = "%d %s — %s%s" % (
-            len(value), _NAMED_LISTS[key], ", ".join(str(row) for row in shown),
+            len(value), _NAMED_LISTS[key],
+            ", ".join(_marked_prefix(inert.inert_spelling(str(row)), NAMED_ROW_MAX)
+                      for row in shown),
             ", …" if len(value) > len(shown) else "")
     elif isinstance(value, list):
         text = ", ".join(_row_evidence(key, row) for row in value)

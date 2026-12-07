@@ -25,14 +25,16 @@ every mode below (`driver run [target]` is the single-step primitive it calls) �
 - `-f <path>` / `--file <path>` — single-file scope.
 - `-d <dir>` / `--directory <dir>` — directory scope.
 - `-g <name>` / `--group <name>` — one committed group.
-- **Delta review is withdrawn in 5.4 (#3735).** `-c` / `--changes`, `--pr <n>`, `--base <ref>` and
-  `--gate-scope` are refused at the command line, on every verb, before anything is launched or
-  written: exit 2, with one message. Reviewing a diff was never calibrated or stress-tested, and the
-  five-gate review found a `--pr` run that passed, certified, with a new finding on a changed line.
-  Panopticon 5.4 is a whole-repository audit; scope one with `-f`, `-d`, `-g` or `--files`. A run
-  folder that was started as a delta review is not resumed (`--reset` discards it and starts a
-  whole-repository run). The delta code is still in the tree, unreachable, and is deleted in 5.5
-  (#3736); delta review returns when it has been rebuilt and measured.
+- **Delta review was withdrawn in 5.4 (#3735) and its code removed in 5.5 (#3736).** `-c` /
+  `--changes`, `--pr <n>`, `--base <ref>`, `--gate-scope` and `--diff-context` are refused at the
+  command line, on every verb, before anything is launched or written: exit 2, with one message
+  naming the flag.
+  Reviewing a diff was never calibrated or stress-tested, and the five-gate review found a `--pr`
+  run that passed, certified, with a new finding on a changed line. Panopticon is a
+  whole-repository audit; scope one with `-f`, `-d`, `-g` or `--files`. A run folder that was
+  started as a delta review is not resumed (`--reset` discards it and starts a whole-repository
+  run). A report an earlier version made by a delta review still renders, with one line saying
+  that it was one and that its gate judged only changed lines.
 - `driver setup [target] [--max-per-group N] [--max-groups N]` — one-time bootstrap: proposes
   `panopticon.yml.draft` at the repo root and writes `.panopticon/setup-report.md`. See Driver setup
   (5.2) below.
@@ -47,11 +49,12 @@ findings at or above the threshold), `--out PATH`, `--tools` (require tool scan)
 tool scan), `--reset` (discard the current run's working artifacts and start a NEW run — keeps every
 durable tag-named report on disk, only reclaims `.panopticon/runs/<tag>/` and the run-manifest, so
 it is safe to run on a finished review), `--epss` (enrich CVE citations), `--gate-unverified`
-(unverified findings drive grades/gate), `--max-verify N` (cap the verify queue; every finding is
-queued, tool claims included, unless you cap it), `--max-per-group N` (files per review chunk
+(unverified findings drive health and the gate), `--max-verify N` (cap the verify queue; every finding is
+queued, tool claims included, unless you cap it, and a run that cut any finding is not
+certified), `--max-per-group N` (files per review chunk
 at run time, default 48; a positive integer, pinned in the run-manifest on the first run so a resume
 never repartitions cells that are already done; a full review at any other value reports its
-letter as provisional, since the group size changes how much a scan finds (#1495) — `driver
+health score as provisional, since the group size changes how much a scan finds (#1495) — `driver
 setup` takes the same flag for the setup-time cap, see Driver setup), `--include-fixtures` (keep
 tool findings under test-fixture corpora;
 default prunes them in every mode — incl. redteam, #1055 — for parity with the review-side prune,
@@ -64,7 +67,8 @@ severity, redteam bypasses entirely, and every downgrade is disclosed at
 `--target`), spelled with no `.`, `..` or empty component and reached through no symlink, is
 downgraded; a doc-glob match that names no such file keeps its severity and is counted in
 `doc_policy.not_a_doc_file` (#3207). `--files` is a normal whole-file review of the files it names.
-`--base`, `--diff-context` and `--gate-scope` belonged to delta review and are refused (#3735).
+`--base`, `--diff-context` and `--gate-scope` belonged to delta review and are refused (#3735,
+#3736).
 
 ## Contents
 
@@ -84,6 +88,6 @@ downgraded; a doc-glob match that names no such file keeps its severity and is c
 - [Testing scanner fixtures (optional)](guide/testing-scanner-fixtures.md) — the local Docker
   fixture suite for validating scanner adapters against intentionally vulnerable applications.
 - [Evidence](guide/evidence.md) — the two independent axes a finding carries, severity and
-  `evidence.status`; what the grades and the gate count, and how citations are treated.
+  `evidence.status`; what health and the gate count, and how citations are treated.
 - [Notes](guide/notes.md) — reviewer confinement: the write guard, the read guard, hostile-content
   review, and the two refusals that cover a prepared tree.

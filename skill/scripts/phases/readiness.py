@@ -47,6 +47,7 @@ import scripts.delta_withdrawn as delta_withdrawn
 import scripts.discovery as discovery
 import scripts.grouping_engine as grouping_engine
 import scripts.host_disclosure as host_disclosure
+import scripts.inert as inert
 import scripts.hosts as hosts
 import scripts.plan_contract as plan_contract
 import scripts.repo_config as repo_config
@@ -94,8 +95,8 @@ def _git_root_row(review_root):
     """`setup_preflight._check_git_root`, recorded but NOT gating.
 
     `runio.resolve_review_root` supports a non-git target BY DESIGN -- it falls
-    back to reviewing the directory itself, and what degrades is delta scoping
-    (`-c`/`--pr`/`--base`) and the clean-tree baseline, not the review. A
+    back to reviewing the directory itself, and what degrades is the
+    clean-tree baseline, not the review. A
     readiness step that refused one would invent a restriction the engine does
     not have, which is a product change rather than a preflight. `driver
     setup`'s own readiness keeps it gating, and should: setup is where an
@@ -112,6 +113,9 @@ def _git_root_row(review_root):
 def _checks(review_root, manifest):
     tools_flag = (manifest.get("flags") or {}).get("tools")
     checks = list(readiness_checks._docker_checks(tools_flag))
+    # #3798: how old the image's advisory data is, asked before the first dispatch.
+    checks.append(readiness_checks.advisory_data_row(
+        tools_flag, any(name == "tools-image" and ok is True for name, ok, _detail in checks)))
     if (manifest.get("flags") or {}).get("online"):
         proxy = readiness_checks.egress_proxy_row(True, tools_flag)
         checks.append(("egress-proxy", "warn" if proxy["level"] == "warn" else proxy["ok"],
@@ -132,6 +136,35 @@ def _checks(review_root, manifest):
         checks.append(("host-auth", False,
                        setup_preflight.HAZARD_MESSAGES[hazard_code]))
     return checks
+
+
+# How many warnings one status carries, and how long each may be. A warning is this
+# module's own sentence, so the bounds are a belt: nothing here is a target's text.
+_WARNINGS_MAX = 8
+_WARNING_CHARS = 600
+
+
+def warnings(review_root):
+    """The readiness warnings of this run, for every status the driver prints (#3798).
+
+    A `warn` row was only ever said on stderr and in `readiness.json`. A host agent
+    reads the status JSON, and the phase that warned is done long before the first
+    checkpoint is printed, so the rows are read back from the artifact and carried on
+    each status as `warnings`: the host shows them to the operator before it dispatches
+    anything. Empty when there are none, and the status then has no such key.
+
+    The artifact is in the run folder, and the host shows these to a person, so each
+    line has its control and direction-override characters spelled out before it is
+    bounded: a row cannot carry a terminal sequence into the status."""
+    body = runio._load_json(runio._pano(review_root, READINESS))
+    rows = body.get("checks") if isinstance(body, dict) else None
+    found = []
+    for row in rows if isinstance(rows, list) else []:
+        if (isinstance(row, dict) and row.get("level") == "warn"
+                and isinstance(row.get("name"), str) and isinstance(row.get("detail"), str)):
+            found.append(inert.inert_spelling(
+                "[%s] %s" % (row["name"], row["detail"]))[:_WARNING_CHARS])
+    return found[:_WARNINGS_MAX]
 
 
 def _refusal(failed):
@@ -261,7 +294,7 @@ NOT_MEASURED_ON_HOST = ("not measured on host %s — the stored run measured ano
                         "`driver run` probes")
 
 # Fix round 1, F4: `tools_image`'s remedy names `--no-tools`, and this one has
-# to name its own way out for the same reason. `-f`/`-d`/`-g`/`--pr` reviews run
+# to name its own way out for the same reason. `-f`/`-d`/`-g` reviews run
 # fine with no committed matrix (`discovery._declares_groups`' adopt-all
 # fallback); only the whole-repo scope degrades to `<directory>_N` chunking. The verb
 # shares no scope flag -- deliberately -- so it reports the whole-repo answer
@@ -494,8 +527,8 @@ def _existing_run_row(review_root):
 
     `status` is the last state RECORDED for that run: `complete` (a durable
     report exists), `error` (the run stopped at the readiness checkpoint, which
-    wrote its verdict; or it was started as a delta review, which 5.4 does not
-    resume, #3735), `checkpoint` (a dispatch request with entries still
+    wrote its verdict; or it was started as a delta review, which is not
+    resumed, #3735), `checkpoint` (a dispatch request with entries still
     pending), and `started` for a run folder that exists but has recorded none
     of those yet.
 
@@ -520,8 +553,8 @@ def _existing_run_row(review_root):
         # #3735: `driver loop` refuses to resume it, so this row must not say it would.
         return {"tag": tag, "status": "error", "pending": 0,
                 "detail": "%s was started as a delta review and cannot be resumed: delta "
-                          "review is withdrawn in 5.4 (#3735); `--reset` starts a "
-                          "whole-repository run" % tag}
+                          "review was withdrawn in 5.4 (#3735) and removed in 5.5 (#3736); "
+                          "`--reset` starts a whole-repository run" % tag}
     if tag and not os.path.isdir(os.path.join(runs, tag)):
         # Our own manifest, and the folder it names is gone: not a run to resume, and not
         # something the target shipped either.
@@ -664,7 +697,7 @@ def preflight(target=".", host=None, online=None, plan=None):
     machine was fine" is only useful if the operator can see which host it
     meant.
     """
-    review_root = runio.resolve_review_root(target)[0]
+    review_root = runio.resolve_review_root(target)
     reset = bool((plan or {}).get("reset"))
     # `reset` as `driver loop` passes it: a `--reset` run is minted from argv, so the outgoing
     # manifest's host must not be the host this document is about (#3671).
@@ -778,7 +811,7 @@ def emit_preflight(target=".", host=None, as_json=False, stream=None, online=Non
     # planted one (a symlink, a non-directory, an escape) is refused here, before
     # `preflight` reads -- and prints -- anything through it. Not ready: 1.
     try:
-        plan_contract.artifact_root(runio.resolve_review_root(target)[0])
+        plan_contract.artifact_root(runio.resolve_review_root(target))
     except ValueError as exc:
         print("driver readiness: %s" % exc, file=sys.stderr)
         return 1

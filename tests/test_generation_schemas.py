@@ -205,7 +205,8 @@ def _as_required(name, reply):
 
 def _verify_reply(stage="primary", missing=False):
     return _as_required(stage, {
-        "verdicts": [_verdict(stage == "backup", missing)],
+        # #3754: the domain advisor's severity view, null when it has none.
+        "verdicts": [dict(_verdict(stage == "backup", missing), severity_assessed=None)],
         "_panopticon": {
             "run_id": "RID", "role": "domain_advisor", "domain": "COD",
             "group": "app", "stage": stage,
@@ -217,6 +218,8 @@ def _tool_reply(missing=()):
     verdict = _verdict()
     verdict.pop("code")
     verdict["missing_evidence"] = list(missing)
+    verdict["judged_loci"] = []        # #3756: required by the closed projection
+    verdict["covers"] = []             # #3773: and so is the list an answer is for
     if missing:
         verdict["verdict"] = "NEEDS_MORE_INFO"
     return _as_required("tool", verdict)

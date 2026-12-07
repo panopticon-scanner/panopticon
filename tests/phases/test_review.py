@@ -10,6 +10,7 @@ from scripts import hosts
 from scripts import native_unparsed
 from scripts import read_guard_hook
 from tests._test_helpers import write_host_evidence
+import scripts.plan_contract as plan_contract
 import scripts.findings_contract as findings_contract
 import scripts.group_runner as group_runner
 import scripts.phases.runio as runio
@@ -820,7 +821,7 @@ class TestTornRetryLedgerIsNotAnEmptyOne(unittest.TestCase):
              lambda: verify._verify_attempts(self.root, "Auth", "SEC", "primary"), 0),
             ("verify._bump_verify_attempts", runio._pano(self.root, verify._VERIFY_ATTEMPTS_FILE),
              lambda: verify._bump_verify_attempts(self.root, "Auth", "SEC", "primary"), 1),
-            ("coverage._bump_scout_attempts", runio._pano(self.root, "scout-attempts.json"),
+            ("coverage._bump_scout_attempts", runio._pano(self.root, plan_contract.SCOUT_ATTEMPTS_NAME),
              lambda: coverage._bump_scout_attempts(self.root, "Auth"), 1),
             ("discovery._bump_discovery_attempts",
              runio._pano(self.root, "discovery-attempts.json"),
@@ -913,8 +914,8 @@ class TestTheTerminalBlockAnswersATornLedgerWithAStatus(unittest.TestCase):
         complete = {"status": "complete", "phase": None, "checkpoint": None,
                     "group": None, "dispatch_request": None, "advanced": [],
                     "message": "all phases complete"}
-        with mock.patch("scripts.driver._establish_host_posture", return_value=None),                 mock.patch("scripts.phases.validate.capture_tree_baseline"),                 mock.patch("scripts.phases.validate._finalize_worktree"),                 mock.patch("scripts.phases.engine.run_engine", return_value=complete):
-            return driver.run(args, resolved=(self.root, None, None))
+        with mock.patch("scripts.driver._establish_host_posture", return_value=None),                 mock.patch("scripts.phases.validate.capture_tree_baseline"),                 mock.patch("scripts.phases.engine.run_engine", return_value=complete):
+            return driver.run(args, resolved=self.root)
 
     def test_a_torn_ledger_in_the_terminal_block_is_an_error_status(self):
         first = self._run()                       # mints this run's manifest

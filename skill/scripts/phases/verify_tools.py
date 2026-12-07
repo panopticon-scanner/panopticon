@@ -28,6 +28,7 @@ tests spell it this way. The dependency runs one way: nothing here reads
 import json
 import os
 
+import scripts.advisory_groups as advisory_groups
 import scripts.claim_scope as claim_scope
 import scripts.dispatch as dispatch
 import scripts.evidence as evidence
@@ -41,6 +42,7 @@ import scripts.loop_batch as loop_batch
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 from scripts import read_guard_hook
+from . import budget
 from . import coverage
 from . import engine
 from . import evidence_scope
@@ -82,11 +84,28 @@ def _tools_include_fixtures(manifest):
     flags = manifest.get("flags") or {}
     return bool(flags.get("include_fixtures"))
 
+#: #3773: on the finding a tool advisor is handed, the ids of every finding its one
+#: answer is for (`_covers`). Private: never part of the claim the advisor reads.
+COVERS_FIELD = "_covers"
+
+
+def _covers(finding):
+    """The ids of every finding the answer about `finding` is for, when it leads an
+    advisory group's slot (#3773), else None."""
+    covers = finding.get(COVERS_FIELD) if isinstance(finding, dict) else None
+    return list(covers) if isinstance(covers, list) else None
+
+
 def _tool_verify_queue(review_root, manifest):
     """The tool-sourced verify-queue entries, computed EXACTLY as synthesize
     will, so their queue_ids AND finding ids match synthesize's for the same
-    tool output. Returns a list of (queue_id, finding); [] when the tool scan
-    did not run.
+    tool output. Returns a list of (queue_id, finding), one per advisor slot; []
+    when the tool scan did not run.
+
+    #3773: one advisory against one release, at two files or from two scanners, is
+    ONE slot. `finding` is the one its advisor is handed, and carries the ids of
+    every finding the answer is for (`_covers`). Any other finding is a slot of its
+    own and carries none.
 
     Runs synthesize's OWN combined pipeline (agent findings from the cell files
     PLUS the ingested tool findings) -> prepare_for_queue -> build_verify_queue,
@@ -119,9 +138,6 @@ def _tool_verify_queue(review_root, manifest):
     tools_dir = runio._pano(review_root, "tools")
     if not ran or not os.path.isdir(tools_dir):
         return []
-    # Match synthesis before fingerprinting: a redacted agent title changes
-    # the combined queue's ordering and therefore its max-verify cut (#1660).
-    findings = redact.redact_tree(findings_mod.load_findings(runio._findings_files(review_root)))
     tool_findings, _disp = ingest_tools.ingest_dir_detailed(
         tools_dir, None,
         exclude_globs=runio.committed_exclude_paths(review_root),
@@ -134,10 +150,35 @@ def _tool_verify_queue(review_root, manifest):
         security_mode=manifest.get("security_mode", "standard"),
         allowed_outputs=tools.tool_output_receipt(
             review_root, manifest.get("run_id")))
-    for tf in tool_findings:
-        findings.append(findings_mod.normalize_finding(tf))
-    prepared, _integration = corroborate_mod.prepare_for_queue(findings)
     flags = manifest.get("flags") or {}
+    # #3739: synthesis's own list, by synthesis's own function: the docs-tree policy
+    # and the `--severity` floor decide which findings pair and aggregate, so a queue
+    # built without them asked about findings the report does not carry. The mode,
+    # the floor and the root are the ones `synthesize_execute` passes the child
+    # (`--security`, `--severity`, `--root`); it passes no `--doc-paths` and no `--epss`.
+    try:
+        findings, _doc_policy, _catalog = findings_mod.prepared_list(
+            runio._findings_files(review_root), tool_findings,
+            manifest.get("security_mode", "standard"), flags.get("severity"),
+            root=review_root)
+    except ValueError as exc:
+        raise runio.DriverError("the run's --severity is not a severity level: %s"
+                                % redact.redact_diagnostic(str(exc), 200)) from exc
+    # Match synthesis before fingerprinting, at the point synthesis does it (after the
+    # policy and the floor, which read a finding as it was written): a redacted agent
+    # finding changes the combined queue's ordering and therefore its max-verify cut
+    # (#1660).
+    #
+    # The REVIEWERS' findings only, as before #3739. Synthesis redacts the scanner
+    # findings as well, and here they are left as ingested on purpose: the finding in
+    # this queue is what the tool advisor is handed, and its `location.file` is the
+    # file the advisor is scoped to. A scanner finding whose path or rule id itself
+    # reads as a credential (`src/ghp_....py`) therefore still gets one queue id here
+    # and another in the report, and reads as unanswered. That fails closed, and is
+    # left so: redacting here would hand the advisor a path that names no file.
+    findings = [finding if evidence.is_tool_sourced(finding) else redact.redact_tree(finding)
+                for finding in findings]
+    prepared, _integration = corroborate_mod.prepare_for_queue(findings)
     # #18: match synthesize's --max-verify DEFAULT (None = uncapped), not a
     # hardcoded 100. build_verify_queue caps the COMBINED queue and this method
     # only then filters to tool-sourced entries -- so a 100 cap, with agent
@@ -150,8 +191,10 @@ def _tool_verify_queue(review_root, manifest):
     # real run by construction, so the cap existed only for tests).
     max_verify = flags.get("max_verify")
     queue, _cut = evidence.build_verify_queue(prepared, max_verify=max_verify)
-    return [(e["queue_id"], e["finding"]) for e in queue
-            if evidence.is_tool_sourced(e["finding"])]
+    return [(e["queue_id"],
+             dict(e["finding"], **{COVERS_FIELD: list(e["covers"])}) if "covers" in e
+             else e["finding"])
+            for e in evidence.slots(queue) if evidence.is_tool_sourced(e["finding"])]
 
 def _tool_verdict_out_file(review_root, queue_id):
     """Where a tool finding's advisor verdict lands: verdicts/<queue_id>.json --
@@ -174,7 +217,7 @@ def _lift_dir():
     return persist.LIFT_DIR
 
 
-def _valid_verdict_at(path, finding_id=None):
+def _valid_verdict_at(path, finding_id=None, covers=None):
     try:
         with open(path, encoding="utf-8") as fh:
             data = evidence.load_json_tolerant(fh.read())
@@ -183,7 +226,8 @@ def _valid_verdict_at(path, finding_id=None):
     return (isinstance(data, dict)
             and str(data.get("verdict", "")).upper() in evidence.VERDICT_VALUES
             and not findings_contract.schema_version_defect(data)   # #2104
-            and (finding_id is None or echo_matches({"finding_id": finding_id}, data)[0]))
+            and (finding_id is None
+                 or echo_matches({"finding_id": finding_id, "covers": covers}, data)[0]))
 
 
 def echo_matches(entry, data):
@@ -195,10 +239,13 @@ def echo_matches(entry, data):
     checked; `match_verdict` still is."""
     expected = entry.get("finding_id")
     echoed = data.get("finding_id") if isinstance(data, dict) else None
-    if expected is None or (echoed is not None and str(echoed) == str(expected)):
-        return True, ""
-    return False, "verdict echoes finding_id %s, expected %s" % (
-        redact._reason_repr(echoed), redact._reason_repr(expected))
+    if expected is not None and (echoed is None or str(echoed) != str(expected)):
+        return False, "verdict echoes finding_id %s, expected %s" % (
+            redact._reason_repr(echoed), redact._reason_repr(expected))
+    # #3773: an advisory group's answer names every finding it is for, as
+    # `match_verdict` will require. The reason is fixed text: it echoes no id.
+    defect = evidence.covers_defect(entry.get("covers"), data)
+    return (False, "verdict " + defect) if defect else (True, "")
 
 
 def _promote_lifts(review_root, queue_ids):
@@ -212,6 +259,10 @@ def _promote_lifts(review_root, queue_ids):
     for qid in queue_ids:
         lift = _tool_lift_out_file(review_root, qid)
         if os.path.isfile(lift) and _valid_verdict_at(lift):
+            # #3740: the second ask has ended, and the move puts its file back where it
+            # was when the ask was handed out. Said first: stopped between the two, the
+            # next pass still promotes; the other way round it would ask a third time.
+            budget.handouts_ended(review_root, [{"id": TOOL_ENTRY_PREFIX + qid}])
             os.replace(lift, _tool_verdict_out_file(review_root, qid))
 
 
@@ -227,7 +278,8 @@ def _tool_verdict_done(review_root, queue_id, finding=None):
     truncated/garbled return re-dispatches rather than reading as done. With `finding`, the
     verdict must also echo its id (#3235), exactly as `match_verdict` will require."""
     return _valid_verdict_at(_tool_verdict_out_file(review_root, queue_id),
-                             None if finding is None else str(finding.get("id")))
+                             None if finding is None else str(finding.get("id")),
+                             _covers(finding))
 
 # The tool advisor's entry id prefix, one spelling for the entry built here and
 # for `verify._dispatch_key`, which reads its budget key back off a dispatched id.
@@ -258,7 +310,12 @@ def _tool_lift(review_root, queue_id):
     (`persist.rollback_markers`) makes it one again, so an interrupted lift is owed
     again rather than lost. An item whose first dispatch came back unusable has spent
     a second dispatch on its retry, so it gets no lift even with budget left
-    (`_MAX_VERIFY_ATTEMPTS` is 3)."""
+    (`_MAX_VERIFY_ATTEMPTS` is 3).
+
+    #3740: and owed still while the lift's own dispatch, the second, is handed out and
+    has not ended. Planned and then not launched (a run stopped at its budget cap), or
+    re-entered by a session before the second answer landed, the count read two and the
+    lift was dropped with its dispatch charged and never run."""
     try:
         with open(_tool_verdict_out_file(review_root, queue_id), encoding="utf-8") as fh:
             data = evidence.load_json_tolerant(fh.read())
@@ -268,7 +325,10 @@ def _tool_lift(review_root, queue_id):
         return None
     named = evidence.scope_limited_paths(evidence._agent_verdict(data))
     from . import verify
-    if not named or verify._verify_attempts_key(review_root, "tool/%s" % queue_id) != 1:
+    key = "tool/%s" % queue_id
+    spent = verify._verify_attempts_key(review_root, key)
+    if not named or not (spent == 1 or (
+            spent == 2 and budget.outstanding(review_root, verify._BUDGET + key))):
         return None
     return named
 
@@ -351,6 +411,11 @@ def _tool_verify_entry(review_root, manifest, queue_id, finding, host, lift=None
                 else _tool_verdict_out_file(review_root, queue_id))
     # #run8 ARC-F2A: confine the tool finding's location too -- _tool_verify_entry
     # embeds the whole finding dict verbatim into the unconfined advisor's claim.
+    covers = _covers(finding)
+    if isinstance(finding, dict):
+        # The controller's own carriers are not part of the claim (#3773).
+        finding = {key: value for key, value in finding.items()
+                   if key not in (COVERS_FIELD, advisory_groups.GROUP_FIELD)}
     safe_finding = finding
     if isinstance(finding, dict) and isinstance(finding.get("location"), dict):
         safe_finding = dict(finding)
@@ -363,6 +428,7 @@ def _tool_verify_entry(review_root, manifest, queue_id, finding, host, lift=None
     prompt = dispatch.render_prompt("advisor.md", {"claim_json": claim}, host)
     prompt = claim_scope.root_pin_paragraph(review_root) + prompt
     prompt = tools.partial_audit_note(review_root, safe_finding) + prompt
+    prompt = dispatch.covers_paragraph(covers) + prompt
     host_ev = runio.host_evidence(review_root)
     enforced = loop_batch.expected_enforced(review_root, host)
     # #1344 F4 (a): derived, not a literal -- advisor.md grants no Write, so
@@ -398,6 +464,8 @@ def _tool_verify_entry(review_root, manifest, queue_id, finding, host, lift=None
             "marker": read_guard_hook.marker_line(entry_id),
             "out_file": out_file, "finding_id": str(finding.get("id")),
             "scope": requests.scope(files=abs_files)}
+    if covers is not None:
+        entry["covers"] = list(covers)
     if mode:
         entry["delivery"] = mode
     return entry

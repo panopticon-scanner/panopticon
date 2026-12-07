@@ -2,10 +2,11 @@
 from __future__ import annotations
 import contextvars
 import os
+import re
 import stat
 import sys
 
-from .base import (as_list, cve_ids, has_any_file, make_finding, normalize_severity,
+from .base import (ADVISORY_RECORD, advisory_record, as_list, cve_ids, has_any_file, make_finding, normalize_severity,
                    omit_none, parse_json_bytes, scratch_cwd,
                    target_root_cv)
 from .exec import run_tool
@@ -68,6 +69,17 @@ def _staged_bytes(path: str) -> bytes | None:
         raise ValueError("%s is over %d bytes" % (name, MAX_STAGED_BYTES))
     return data
 
+
+#: #3773: the OSV name of the one ecosystem npm audits, and the one URL shape a v2
+#: advisory's GHSA is read from -- exactly, and nothing looser.
+NPM = "npm"
+_GHSA_URL = re.compile(r"https://github\.com/advisories/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})")
+
+
+def _ghsa_of(url):
+    """The GHSA id an npm v2 advisory URL names, or None for any other URL."""
+    match = _GHSA_URL.fullmatch(url) if isinstance(url, str) else None
+    return match.group(1) if match else None
 
 class NpmAuditAdapter:
     name = "npm-audit"
@@ -193,6 +205,8 @@ class NpmAuditAdapter:
             fix = vuln.get("fixAvailable")
             fixed_version = fix.get("version") if isinstance(fix, dict) else None
             for via in self._advisories(vuln):
+                listed = via.get("cves")
+                cves: list = listed if isinstance(listed, list) else []
                 advisory_range = via.get("range")
                 affected_range = (advisory_range if advisory_range is not None
                                   else vuln.get("range"))
@@ -209,6 +223,13 @@ class NpmAuditAdapter:
                     cves=via.get("cves"),
                     rule_id=str(via.get("source")) if via.get("source") is not None else None,
                     fixed_version=fixed_version,
+                    # #3773: v2 writes no installed version (only affected ranges),
+                    # so the record has none. Its id is GitHub's database row
+                    # number, which no other scanner uses: the ids are the GHSA in
+                    # its own advisory URL and any CVEs it lists.
+                    record=advisory_record(
+                        ids=[_ghsa_of(via.get("url")), *cves],
+                        ecosystem=NPM, package=vuln.get("name")),
                 ))
                 n += 1
 
@@ -216,7 +237,7 @@ class NpmAuditAdapter:
 
     def _finding_from(self, n, group, manifest, *, name, versions_title, versions_evidence,
                        severity_raw, title, description, remediation, url, cves,
-                       rule_id, fixed_version) -> dict:
+                       rule_id, fixed_version, record=None) -> dict:
         """Assemble one npm-audit finding shared by both the legacy (v1
         advisories) and current (v2 vulnerabilities) report loops.
 
@@ -252,6 +273,8 @@ class NpmAuditAdapter:
                 "package_name": name,
                 "vulnerable_versions": versions_evidence,
                 "fixed_version": fixed_version,
+                # #3773: v1 (no capture in the repository) carries none: unjoined.
+                ADVISORY_RECORD: record,
             }),
         )
 

@@ -112,7 +112,9 @@ class PlanInputs:
                   file=sys.stderr)
         fan_out = group_runner.fan_out_coverage(plan) if plan else None
         resume = group_runner.resume_stats(plan, queue_obj, verdicts_dir, _verdicts=verdicts)
-        scout_requested, scout_profiles_seen = load_scout_requests(run_dir)
+        scout_files_unreadable: list[str] = []
+        scout_requested, scout_profiles_seen = load_scout_requests(
+            run_dir, unreadable=scout_files_unreadable)
         # 5.0 (matrix Sec5.1): auto-discover <run_dir>/coverage-<group>.json the
         # same way groups.json/scout-*.json are -- fed to audit_floor_cells in
         # reconcile along with the ingested paths.
@@ -123,6 +125,7 @@ class PlanInputs:
             plan_owed=plan_owed, plan_sha256=plan_sha256,
             snapshot_sha256=snapshot_sha256, discovery=discovery,
             coverage_files_skipped=coverage_files_skipped,
+            scout_files_unreadable=scout_files_unreadable,
             groups_meta=groups_meta if raw_groups is None else raw_groups)
         return cls(groups_meta=groups_meta, groups_valid=groups_valid, fan_out=fan_out,
                    scout_requested=sorted(scout_requested),
@@ -475,23 +478,52 @@ def load_test_inventory(run_dir):
     return out
 
 
-def load_scout_requests(run_dir):
+def load_scout_requests(run_dir, unreadable=None):
     """(tools requested, profiles seen) across <run_dir>/scout-*.json. #471: a
     scout can return tools:[] -- a silent decline of the tool layer -- so the
-    profile count is recorded separately and the decline is announced."""
+    profile count is recorded separately and the decline is announced.
+
+    #3780: every file whose request cannot be told is appended, by name, to
+    `unreadable` when the caller supplies one: the read failed (a fenced return still
+    reads), the content is not an object, or `tools` is there and is not a list of
+    strings. Such a file was warned about and dropped, and with no tools manifest the
+    scanners it asked for were then required by no one. `PlanInputs.load` publishes the
+    list as an integrity failure. What could be read still counts as requested.
+    The coverage phase's retry counter no longer matches the pattern. One left under
+    its old name by an earlier build (`plan_contract.is_legacy_scout_attempts`) is not a
+    scout: it is neither judged nor counted as a profile."""
     requested: set[str] = set()
     profiles_seen = 0
-    for sp in safe_glob.under(run_dir, "scout-*.json"):
+    unusable: list[str] = []
+    for sp in sorted(safe_glob.under(run_dir, "scout-*.json")):
+        name = os.path.basename(sp)
         try:
             sd = artifacts_mod.read_json(sp, tolerant=True, announce=True)
         except (OSError, ValueError):  # tolerant by design: never abort a run
+            unusable.append(name)
+            continue
+        if (name == plan_contract.LEGACY_SCOUT_ATTEMPTS_NAME
+                and plan_contract.is_legacy_scout_attempts(sd)):
+            # A run from before the counter was renamed left its counter here. It is
+            # not a scout's reply and was never a profile. The same name is group
+            # `attempts`'s scout output, which is read like any other.
             continue
         if not isinstance(sd, dict):
+            unusable.append(name)
+            print("synthesize: scout: %s is not an object; its tool request is unknown"
+                  % inert.inert_spelling(name), file=sys.stderr)
             continue
         profiles_seen += 1
         tools = sd.get("tools")
         if isinstance(tools, list):
             requested.update(t for t in tools if isinstance(t, str))
+        if tools is not None and not (isinstance(tools, list)
+                                      and all(isinstance(t, str) for t in tools)):
+            unusable.append(name)
+            print("synthesize: scout: %s: `tools` is not a list of names; its tool request "
+                  "is unknown" % inert.inert_spelling(name), file=sys.stderr)
+    if unreadable is not None:
+        unreadable.extend(unusable)
     if profiles_seen and not requested:
         print("synthesize: %d scout profile(s) requested NO tools (tools:[]) "
               "-- the tool layer ran on default triggers only, not scout "
@@ -527,7 +559,7 @@ def gate_counts_suppressed(args):
     return gate_security_mode(args) == REDTEAM
 
 
-def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None):
+def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None, listing=None):
     """The --tools-dir ingest (WS-0 S3): (raw tool findings, per-adapter
     dispositions, tools_ran, the `{reason: count}` of source-scope drops
     -- the findings themselves stay suppressed -- the #1701 subset of those
@@ -550,12 +582,21 @@ def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None):
     applied HERE, the same place and with the same arithmetic
     `FindingSet.prepare` applies it to the kept findings, because a run told to
     look only at CRITICAL must not have a HIGH gate it from behind a suppression
-    rule. The delta / `gate_scope` filter is applied where the real population
-    gets it, in `verdicts.resolve_findings`. The `{segment: count}` returned
+    rule. The `{segment: count}` returned
     here stays the FULL ingest tally either way; `reconcile` splits it into what
     the gate counted and what stayed suppressed from it, so the two published
     numbers still sum to what stderr and `security_gate` print.
+
+    #3766: `listing` is the one look at the tools directory this call ingests
+    from, `ingest_tools.list_tools_dir`'s; a caller that also judges the
+    directory (`ToolAxis`) passes its own so both read the same answer. Only a
+    directory that is NOT THERE is "no tool axis" (`tools_ran` None). One that is
+    there and could not be listed ingests nothing and measures that nothing ran
+    (the empty set), so a bound manifest's selection is still held against it,
+    as on main; the `ToolAxis` names why it could not be listed.
     """
+    if listing is None and args.tools_dir:
+        listing = ingest_tools.list_tools_dir(args.tools_dir)
     if getattr(args, "tools_skipped", False):
         # #3197: an operator's `--no-tools` run has no receipt BY DESIGN, so
         # nothing in the directory is this run's. Ingest nothing; name every
@@ -564,7 +605,7 @@ def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None):
         # leave every other part of the report as a run with no tool axis.
         if args.tools_dir and unbound_out is not None:
             ingest_tools._output_files(args.tools_dir, allowed_outputs=(),
-                                       unbound_out=unbound_out)
+                                       unbound_out=unbound_out, listing=listing)
         return [], {}, None, None, [], excluded_block(args, 0)
     if not args.tools_dir:
         default_tools = os.path.join(plan_contract.ARTIFACT_DIR, "tools")
@@ -572,7 +613,7 @@ def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None):
             print("synthesize: %s appears un-ingested — pass --tools-dir %s to "
                   "include tool findings in this report"
                   % (default_tools, default_tools), file=sys.stderr)
-    if not (args.tools_dir and os.path.isdir(args.tools_dir)):
+    if not args.tools_dir or listing.missing:
         return [], {}, None, None, [], excluded_block(args, 0)
     dropped: list[dict[str, Any]] = []     # source-scope drops, for count/gate
     excluded: list[dict[str, Any]] = []    # #1740 fix round 2: the operator's own glob drops
@@ -591,7 +632,7 @@ def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None):
         # answer `security_gate` uses, from the same function this module's own
         # gate decisions read.
         security_mode=gate_security_mode(args), allowed_outputs=allowed_outputs,
-        unbound_out=unbound_out)
+        unbound_out=unbound_out, listing=listing)
     gated = []
     if gate_counts_suppressed(args):
         gated = [findings_mod.normalize_finding(f) for f in dropped]

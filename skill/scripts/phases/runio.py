@@ -1,14 +1,15 @@
 """Driver I/O core: paths, artifact reads/writes, child processes, the review root."""
+import contextlib
 import copy
 import functools
 import json
 import os
 import subprocess
 import sys
+import threading
 
 import scripts.claim_scope as claim_scope
 import scripts.config_schema as config_schema
-import scripts.diff_map as diff_map
 import scripts.evidence as evidence
 import scripts.executable as executable
 import scripts.groups_schema as groups_schema
@@ -70,9 +71,61 @@ _TOP_LEVEL = frozenset({
 
 HOST_CAPABILITIES = "host-capabilities.json"
 
+#: real review root -> [scopes open on it, the run tag captured for them or None] (#3779).
+_CAPTURED: dict = {}
+#: Held for every change to it: `driver persist` takes no run lock, so scopes on one root
+#: can open and close on several threads of one process.
+_SCOPES = threading.Lock()
+
+
+@contextlib.contextmanager
+def paths_scope(review_root):
+    """One invocation's hold on `review_root`'s run paths (#3779): `driver run`, `driver
+    loop` and `driver persist` each open one. Inside it `capture_paths` records the run
+    tag, and every path lookup answers from that record. When the outermost scope on a
+    root ends, nothing is captured for it.
+
+    `_run_tag` read the manifest again on every lookup, and a failed read is "no
+    manifest": the flat path, without a word. One such read between two lookups sent
+    the synthesize child to the flat report path, the usability check to the tagged
+    report of an earlier attempt, and the relink onto the fresh file.
+
+    Keyed by the root's real path, so a second root in the same process never answers
+    from the first. Outside a scope nothing changes: a phase function called directly
+    reads the disk on every lookup, as before."""
+    key = os.path.realpath(review_root)
+    with _SCOPES:
+        entry = _CAPTURED.setdefault(key, [0, None])
+        entry[0] += 1
+    try:
+        yield
+    finally:
+        with _SCOPES:
+            entry[0] -= 1
+            if not entry[0]:
+                _CAPTURED.pop(key, None)
+
+
+def capture_paths(review_root, manifest):
+    """Record `manifest`'s run tag as `review_root`'s, for the scope open on it; with no
+    manifest, drop what was recorded. Outside a scope this does nothing."""
+    if not _CAPTURED:
+        return
+    key, tag = os.path.realpath(review_root), run_manifest.run_tag(manifest)
+    with _SCOPES:
+        entry = _CAPTURED.get(key)
+        if entry is not None:
+            entry[1] = tag
+
+
 def _run_tag(review_root):
     """The active run's folder name from the manifest, or None before one exists
-    (setup / pre-discovery) — callers then fall back to the flat top-level."""
+    (setup / pre-discovery) — callers then fall back to the flat top-level. Inside an
+    invocation that captured it (`paths_scope`), the captured one, with no read."""
+    if _CAPTURED:
+        entry = _CAPTURED.get(os.path.realpath(review_root))
+        if entry is not None and entry[1] is not None:
+            return entry[1]
     return run_manifest.run_tag(run_manifest.load_manifest(review_root))
 
 def _pano(review_root, *parts):
@@ -228,7 +281,7 @@ def _abs_files(review_root, files):
 
 def _abs_file_list(review_root, files):
     """Bullet list of a cell's files absolutized against review_root (#975): the
-    reviewer subagent inherits the HOST's cwd, not review_root/the --pr worktree,
+    reviewer subagent inherits the HOST's cwd, not review_root,
     so a bare-relative path resolves against the wrong tree. File-list specific —
     do NOT route tests or other bullet lists through this; they stay
     repo-relative. Paths are prompt-sanitized (#1190) so a control char in a
@@ -416,7 +469,7 @@ def _load_return_json(path):
     try:
         with open(path, encoding="utf-8") as fh:
             body = fh.read()
-    except OSError:
+    except (OSError, UnicodeDecodeError):      # #3741: bytes that are not text are no reply
         return None
     try:
         return evidence.load_json_tolerant(body)
@@ -522,33 +575,29 @@ def _load_ocrdb_bundle():
     DriverError so a corrupt bundle is a clean status:error, not a raw traceback
     that crashes the driver mid-phase (#1034)."""
     try:
-        return ocrdb.load_bundle()
+        bundle = ocrdb.load_bundle()
     except ValueError as exc:
         raise DriverError("OCRDb bundle unreadable: %s" % exc)
+    if bundle is None:
+        # #3741: refused, not run without. See `ocrdb.MISSING`.
+        raise DriverError(ocrdb.MISSING % ocrdb.DEFAULT_BUNDLE_PATH)
+    return bundle
 
-def resolve_review_root(target, base=None, pr=None, runner=subprocess.run):
+def resolve_review_root(target, runner=subprocess.run):
     """`_resolve_review_root`, then the first-contact PATH check (#3270): a
     PATH entry inside the reviewed tree halts the run before any phase."""
-    resolved = _resolve_review_root(target, base, pr, runner)
-    executable.refuse_target_path(resolved[0])
-    return resolved
+    review_root = _resolve_review_root(target, runner)
+    executable.refuse_target_path(review_root)
+    return review_root
 
 
-def _resolve_review_root(target, base, pr, runner):
+def _resolve_review_root(target, runner):
     """Resolve the single review root, pinned once in the manifest (spec §5).
 
-    - pr given: acquire the deterministic PR worktree (diff_map); its path is
-      the root.
     - git repo: `git rev-parse --show-toplevel` from the target.
-    - non-git: the target directory itself, symlinks resolved (#1640) -- every
-      branch returns a resolved path, so nothing downstream has to ask.
-    Returns (review_root, worktree, pr_base): worktree is the PR worktree to
-    release at validate (else None); pr_base is the PR's base branch as read
-    by the acquire (else None), for `run()` to pin as the manifest base.
+    - non-git: the target directory itself, symlinks resolved (#1640) -- both
+      branches return a resolved path, so nothing downstream has to ask.
     """
-    if pr is not None:
-        info = diff_map.acquire_pr(pr, repo=target, runner=runner)
-        return info["worktree"], info["worktree"], info["base"]
     target = os.path.abspath(target)
     start = target if os.path.isdir(target) else os.path.dirname(target)
     try:
@@ -561,16 +610,16 @@ def _resolve_review_root(target, base, pr, runner):
         # existing non-git return.
         proc = safe_git.probe(start, ["rev-parse", "--show-toplevel"], runner=runner)
         if proc.returncode == 0 and proc.stdout.strip():
-            return os.path.realpath(proc.stdout.strip()), None, None
+            return os.path.realpath(proc.stdout.strip())
     except (OSError, subprocess.SubprocessError):
         pass
-    # #1640: RESOLVED, like the git branch above (and like the --pr branch, whose worktree sits
-    # under that resolved repo). This fallback used to hand the root back as given, so a non-git
+    # #1640: RESOLVED, like the git branch above. This fallback used to hand the root back as
+    # given, so a non-git
     # directory reviewed through a symlink (`~/work/proj -> /Volumes/x/proj`) produced findings
     # paths whose review-root component was itself a link -- which the write guard now refuses by
     # name, for what is the operator's own path rather than an attack. Resolving here is what makes
     # the guard's rule and the driver's own path derivation agree, on every branch of this function.
-    return os.path.realpath(start if os.path.isdir(start) else target), None, None
+    return os.path.realpath(start if os.path.isdir(start) else target)
 
 # The claim-path confinement lives in `scripts.claim_scope` (#1767): the CLI advisor renderer in
 # `dispatch` needs the same predicate, and `dispatch` is imported by `runners/*`, which layout rule

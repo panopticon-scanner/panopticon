@@ -12,8 +12,8 @@ import scripts.tools_manifest as tools_manifest
 from . import backups as backups_mod
 from . import coverage_io
 from . import health_basis
-from . import delta as delta_mod
 from . import findings as findings_mod
+from . import severity_cap as severity_cap_mod
 from . import verdict_scope as verdict_scope_mod
 
 
@@ -36,6 +36,18 @@ def grade(findings):
         return "B"
     return "A"
 
+# #3672: the rollup letter back to what it stands for. A person is shown the severity;
+# the report JSON keeps the letter (`panel_grades`) for one release.
+_WORST_SEVERITY = {"F": "CRITICAL", "D": "HIGH", "C": "MEDIUM", "B": "LOW", "A": "none"}
+
+
+def worst_severity_of(letter):
+    """The worst gate-eligible severity a `grade()` letter stands for: CRITICAL, HIGH,
+    MEDIUM, LOW, or "none" (nothing at LOW or above). "unknown" for anything `grade`
+    does not assign, so a damaged report never reads as clean."""
+    return _WORST_SEVERITY.get(letter, "unknown") if isinstance(letter, str) else "unknown"
+
+
 def risk_level(findings):
     """Determine overall risk level (CRITICAL/HIGH/MEDIUM/LOW) from findings."""
     for sev in ("CRITICAL", "HIGH", "MEDIUM"):
@@ -46,9 +58,7 @@ def risk_level(findings):
 def gate_verdict(findings, fail_on):
     """Return CI gate verdict (PASS/FAIL/OFF) based on findings and threshold.
 
-    The threshold itself is `findings.severity_floor_admits` (#2222), shared with
-    `delta.zero_hunk_population` -- the count of what this gate WOULD have judged
-    on a zero-hunk delta run -- so the two cannot disagree about the floor."""
+    The threshold itself is `findings.severity_floor_admits` (#2222)."""
     if not fail_on:
         return "OFF"
     # Resolve the floor BEFORE any verdict: an unknown `--fail-on` raises here
@@ -87,22 +97,13 @@ def gate_severity_roles(gate_eligible, fail_on):
     return {"fail_on": name, "in_play": in_play,
             "contributing": [sev for sev in in_play if sev in present]}
 
-# #2013 fix round 1 (review I1): the MEASURED effect of emptying a driver, in
-# one place, so the note, the HTML line, the stderr line and the schema cannot
-# drift into describing different costs. Measured on the canonical git-lfs
-# shape: index blob `ptr payload`, worktree `BIG payload`, plain `git status`
-# clean, probe `status` ` M big.bin`, and `collect_changed_files`/`hunk_map`
-# gaining a file nobody edited.
-_SUPPRESSED_DRIVER_EFFECT = ("paths under a suppressed driver compare as "
-                             "modified: dirtiness for them is unknown and a "
-                             "delta may include them")
 NO_SCA_COVERAGE_NOTE = "no SCA tool produced output on an applicable tree"
 
 
 def unaudited_notes(dependency_audit):
     """#3648: one fixed sentence per ecosystem the repaired SCA receipt records as
-    unaudited, in ecosystem order; [] for a receipt without the record. Disclosure
-    only: nothing here moves the gate or certification."""
+    unaudited, in ecosystem order; [] for a receipt without the record. The words
+    only: which of them stop certification is `unaudited_gap`'s."""
     rows = (dependency_audit or {}).get("unaudited") if isinstance(dependency_audit, dict) else None
     if not isinstance(rows, dict):
         return []
@@ -111,9 +112,24 @@ def unaudited_notes(dependency_audit):
     return [sentence for sentence in sentences if sentence]
 
 
+def unaudited_gap(dependency_audit):
+    """#3700: the ecosystems that stop certification, in ecosystem order: recorded as
+    unaudited for a reason in `tools_manifest.UNAUDITED_UNCERTIFIED`, and one the fixed
+    sentences can name. [] for a receipt without the record, or one this cannot read
+    (the read repairs a malformed record to the whole-tree fallback, which is a gap of
+    its own). Owner's ruling, 2026-11-20: an applicable ecosystem whose auditor did not
+    run, or needed `--online`, is a tree nobody audited in part."""
+    rows = (dependency_audit or {}).get("unaudited") if isinstance(dependency_audit, dict) else None
+    if not isinstance(rows, dict):
+        return []
+    return [ecosystem for ecosystem in sorted(key for key in rows if isinstance(key, str))
+            if rows[ecosystem] in tools_manifest.UNAUDITED_UNCERTIFIED
+            and tools_manifest.unaudited_sentence(ecosystem, rows[ecosystem])]
+
+
 # What NOT CERTIFIED says when a gate-relevant gap names no reason of its own.
 GATE_GAP_NOTE = "gate-relevant coverage did not complete"
-PROVISIONAL_PREFIX = "grade provisional: "
+PROVISIONAL_PREFIX = "health provisional: "
 
 
 _VERIFY_CELL_STAGE = re.compile(r"(?:primary|backup)(?:-part[0-9]+)?$")
@@ -260,18 +276,39 @@ def grade_shortfalls(resolved, backups=None, verify_ledger=None):
     # #3702: verdicts an advisor wrote that were not counted are undone work too:
     # whatever they said, nobody the controller asked has said it.
     host = verify_host_shortfall(resolved, verify_ledger)
-    return (reasons + backups_mod.shortfall_reasons(backups)
+    return (reasons + cut_reasons(getattr(resolved, "verdict_stats", None))
+            + backups_mod.shortfall_reasons(backups)
             + verdict_scope_mod.reasons(getattr(resolved, "verdict_stats", None))
             + ([host] if host else []))
+
+
+def cut_reasons(verdict_stats):
+    """The `grade_shortfalls` reason for findings `--max-verify` cut from the verify
+    queue (#3733, owner ruling 2026-11-20); [] when nothing was cut.
+
+    A cut finding is never asked about, so it is `unverified` and cannot gate. That
+    was no shortfall: with a cap smaller than the queue, a finding its own advisor
+    would have CONFIRMED was cut behind more severe claims (three decoys a hostile
+    cell filed at CRITICAL were enough) and the run read PASS, certified, where the
+    uncapped run is FAIL. A cut is verify work the operator chose not to do; it is
+    undone all the same, and the report must not read as though it had been done."""
+    stats = verdict_stats if isinstance(verdict_stats, dict) else {}
+    cut = backups_mod._count(stats.get("cut"))
+    if not cut:
+        return []
+    gating = min(backups_mod._count(stats.get("cut_at_gate_level")) or 0, cut)
+    return ["%d finding%s cut from verification by --max-verify%s" % (
+        cut, "" if cut == 1 else "s",
+        " (%d at or above the --fail-on level)" % gating if gating else "")]
 
 
 def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_absent,
             integrity_ok=True, verdicts_unloadable=0, verdicts_unanswered=0,
             missing_floor=0, tools_manifest_invalid=None, tools_network_excluded=None,
-            delta_scope_suppressed_git_drivers=None, tools_file_partial=None,
-            delta_zero_hunks=None, dependency_audit_gap=False, custom_profile=None,
+            tools_file_partial=None,
+            dependency_audit_gap=False, custom_profile=None,
             config_notes=None, native_unparsed_gap=None, shortfalls=(),
-            dependency_unaudited=()):
+            dependency_unaudited=(), unaudited_uncertified=False):
     """Coverage-aware certification. Gate keys on high-value-panel completeness
     (+ requested-absent tools + artifact integrity + verdict loadability +
     missing FLOOR review cells); grade is holistic (provisional on ANY gap).
@@ -297,39 +334,6 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
     target-writable file the cheapest way to turn an INCONCLUSIVE run into a
     PASS, on identical findings. It stays in `coverage_certified` too, so a
     caller that passes only the reason still cannot certify.
-    `delta_scope_suppressed_git_drivers` (#2013 fix round 1) is the same
-    two-channel shape: the keys whose suppression scoped a DELTA run. Emptying
-    the target's clean filter makes git compare raw worktree bytes against a
-    filtered index blob, so paths nobody touched read as modified -- on a
-    delta-scoped run that inflated comparison chose the reviewed file set and
-    the gate's scope, which is certification-grade. `reconcile` records it in
-    `meta.integrity`, so `integrity_ok` is what moves the gate; this argument is
-    what NAMES the caveat in `coverage_note`, and it sinks
-    `coverage_certified` on its own so a caller that passes only the reason
-    cannot certify either. `None` on a full-repo run, where suppression costs
-    provenance and nothing the findings depend on.
-    `delta_zero_hunks` (#2178, owner ruling 2026-09-27) is the REASON an ACTIVE
-    delta review's diff-hunks map carried no ranges while GATE-ELIGIBLE findings
-    existed under `--gate-scope on-diff` -- `delta.zero_hunk_population`, i.e.
-    active past the evidence policy and any `--fail-on` floor, which is the
-    population this gate would have judged under the wider scope (#2222, owner
-    ruling 2026-09-28): the gate scoped against something that is not a measured
-    diff, so it must not report PASS. `delta.zero_hunk_gate_gap` owns
-    that decision and this is only its answer; None means no gap. Unlike the two
-    reasons above it is a ONE-channel fact -- nothing else in the report moves the
-    gate for it -- so it joins `gate_relevant_gap` directly (PASS -> INCONCLUSIVE,
-    FAIL and OFF untouched) and sinks `coverage_certified` through that, rather
-    than being named a second time in the expression.
-
-    Since #2405 (owner ruling 2026-10-01) this same channel also carries
-    `delta.broken_artifact_gate_gap`'s reason: a map that CARRIES ranges and is
-    provably damaged anyway -- `paths_emptied_by_drops`, `ranges_dropped`,
-    `paths_dropped` (#2517) or `payload_malformed` -- chose this gate's scope,
-    which is the same doubt about the same artifact and so the same posture.
-    `delta.delta_gate_gap` picks which rule spoke; the parameter keeps its name
-    because nothing about how `certify` treats the reason changes, and a second
-    argument would have two channels doing one job.
-
     `shortfalls` (#3667) is `grade_shortfalls`' list: undone verify work. Any
     entry is gate-relevant, holds the letter back exactly as an incomplete panel
     does, and is named in the note.
@@ -343,9 +347,12 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
     gate_relevant_gap = (bool(high_value_incomplete) or bool(tools_absent)
                          or not integrity_ok or bool(verdicts_unloadable)
                          or bool(verdicts_unanswered) or bool(missing_floor)
-                         or bool(tools_network_excluded) or bool(delta_zero_hunks)
+                         or bool(tools_network_excluded)
                          or dependency_audit_gap or bool(native_unparsed_gap)
-                         or bool(shortfalls))
+                         or bool(shortfalls)
+                         # #3700: an applicable ecosystem whose auditor did not run. Its
+                         # sentence is in `dependency_unaudited`, which the note carries.
+                         or bool(unaudited_uncertified))
     any_incomplete = bool(panels_incomplete)
 
     if base_gate == "PASS" and gate_relevant_gap:
@@ -367,8 +374,7 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
         cert_grade, provisional = overall_grade, None
 
     coverage_certified = not (gate_relevant_gap or any_incomplete
-                              or tools_manifest_invalid
-                              or delta_scope_suppressed_git_drivers or tools_file_partial)
+                              or tools_manifest_invalid or tools_file_partial)
 
     note = None
     if tools_manifest_invalid:
@@ -383,13 +389,18 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
                 "computed: %s" % tools_manifest_invalid)
     elif any_incomplete and not gate_relevant_gap:
         tail = sorted(p for p in panels_incomplete if p not in findings_mod.HIGH_VALUE_PANELS)
-        note = ("gate certified; grade provisional — low-value panel(s) incomplete: %s"
+        note = ("gate certified; health provisional — low-value panel(s) incomplete: %s"
                 % ", ".join(tail))
     if custom_profile:
         # #1495 review: the profile reason sits BESIDE any coverage reason, never in its place.
         # A gate-relevant gap with no named reason gets the generic one here, or the profile text
         # would become the whole NOT CERTIFIED reason and blame the gate on the group size.
         lead = note if note is not None or not gate_relevant_gap else GATE_GAP_NOTE
+        if note is None and unaudited_uncertified and not dependency_audit_gap:
+            # #3700: this gap has a name, so its own sentences lead and the generic one
+            # is not said. (The whole-tree gap keeps its #3648 order, below.)
+            lead = "; ".join(dependency_unaudited) or GATE_GAP_NOTE
+            dependency_unaudited = ()
         reason = (custom_profile if lead and PROVISIONAL_PREFIX.rstrip(": ") in lead
                   else PROVISIONAL_PREFIX + custom_profile)
         note = "; ".join(filter(None, (lead, reason)))
@@ -398,29 +409,15 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
     if dependency_audit_gap:
         # #3648: which ecosystem, and why, beside the bare "no SCA output".
         note = "; ".join(filter(None, (note, NO_SCA_COVERAGE_NOTE, *dependency_unaudited)))
-    if delta_zero_hunks:
-        # Directly after the manifest note and before every other caveat: an
-        # empty gate scope invalidates the gate WHOLESALE, where a missing online
-        # scanner or a partial capture qualifies it. The manifest note still
-        # reads first -- it names a BROKEN FILE, and until that is fixed no
-        # coverage number in this report means anything.
-        note = "%s; %s" % (note, delta_zero_hunks) if note else delta_zero_hunks
     if tools_network_excluded:
         gap = "safe network unavailable — online scanner coverage missing: %s" % ", ".join(
             sorted(tools_network_excluded))
-        note = "%s; %s" % (note, gap) if note else gap
-    if delta_scope_suppressed_git_drivers:
-        # Composed, never substituted: this run may also have an unreadable
-        # manifest or a missing network, and an operator needs every reason.
-        gap = ("delta scope inflated by suppressed git drivers — %s: %s"
-               % (_SUPPRESSED_DRIVER_EFFECT,
-                  ", ".join(sorted(delta_scope_suppressed_git_drivers))))
         note = "%s; %s" % (note, gap) if note else gap
     if native_unparsed_gap:
         note = "%s; %s" % (note, native_unparsed_gap) if note else native_unparsed_gap
 
     if tools_file_partial:
-        # Valid scanner captures retain their findings and delta eligibility.
+        # Valid scanner captures retain their findings.
         # File gaps qualify coverage, independently of the finding-based gate.
         gap = "partial scanner file coverage: %s" % ", ".join(sorted(tools_file_partial))
         dockerfile_unanalyzed = sum(
@@ -459,7 +456,8 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
     note = coverage_model.with_asset_skip_note(note, asset_skips)     # #3283: disclosed, not counted
     if not dependency_audit_gap:
         # #3648 (ruling b): an ecosystem no auditor read is named even when another
-        # ecosystem's auditor answered and the tree certifies. It moves nothing.
+        # ecosystem's auditor answered. Naming it moves nothing; whether the tree still
+        # certifies is `unaudited_uncertified`'s (#3700).
         note = "; ".join(filter(None, (note, *dependency_unaudited))) or None
     # #3548: config disclosures that move nothing (a scout-only exclude, `exclude_paths:`).
     note = "; ".join(filter(None, (note, *(config_notes or ())))) or None
@@ -803,6 +801,61 @@ def apply_severity_cap(band_grade, cap):
         "note": "capped from %s by %d confirmed %s" % (band_grade, cap["count"],
                                                       cap["severity"])}
 
+# #3750: how many ids `summary.if_confirmed` names, worst first. `total` is always exact.
+IF_CONFIRMED_IDS = 50
+_WORST_FIRST = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+# The cap an advisor's CONFIRMED lifts (#3231), so a confirmed finding has the severity
+# it names.
+_LIFTED_BY_CONFIRMATION = severity_cap_mod.UNVERIFIED_TOOL
+
+
+def _as_confirmed(finding):
+    """A copy of `finding` as an advisor's CONFIRMED would leave it: confirmed, and at
+    the scanner's own severity when only the want of a confirmation capped it (#3231)."""
+    cap = finding.get("severity_cap")
+    severity = finding.get("severity")
+    # Only a scanner's finding carries this cap (#3231); an agent's is forbidden at the
+    # loader (#3811 r1 M-1), and is not read here either way.
+    if (evidence_mod.is_tool_sourced(finding)
+            and isinstance(cap, dict) and cap.get("reason") == _LIFTED_BY_CONFIRMATION
+            and cap.get("from") in HEALTH_WEIGHTS):
+        severity = cap["from"]
+    return dict(finding, severity=severity,
+                evidence=dict(finding.get("evidence") or {}, status="advisor_confirmed"))
+
+
+def if_confirmed(score, total_loc, gate_eligible, unconfirmed):
+    """#3750: `summary.if_confirmed`, or None.
+
+    Health and the letter read only what counts (`gate_eligible`), so one CRITICAL an
+    advisor answered NEEDS_MORE_INFO in one run and CONFIRMED in the next moved the
+    letter two bands. This restates both, by the same functions, with every finding
+    in `unconfirmed` taken as confirmed (`verdicts._partition_gate` chose them: in the
+    active, so not rejected, and not kept out by where it is). Present only when the
+    score or the letter would differ; None when there is no score (#3220). It is a
+    disclosure: nothing reads it to decide anything."""
+    if score is None or not unconfirmed:
+        return None
+    taken = [_as_confirmed(f) for f in unconfirmed]
+    everything = list(gate_eligible) + taken
+    health = health_stats(total_loc, everything)["score"]
+    grade, _cap = apply_severity_cap(health_grade(health), severity_cap(everything))
+    now, _cap = apply_severity_cap(health_grade(score), severity_cap(gate_eligible))
+    if health == score and grade == now:
+        return None
+    taken.sort(key=lambda f: (_WORST_FIRST.index(f["severity"])
+                              if f.get("severity") in _WORST_FIRST else len(_WORST_FIRST),
+                              str(f.get("id"))))
+    worst = taken[0].get("severity")
+    count = sum(1 for f in taken if f.get("severity") == worst)
+    said = ("%d unconfirmed %s" % (count, worst) if count == len(taken)
+            else "%d unconfirmed (worst: %d %s)" % (len(taken), count, worst))
+    return {"health": health, "grade": grade, "severity": worst, "count": count,
+            "total": len(taken),
+            "ids": [f.get("id") for f in taken[:IF_CONFIRMED_IDS]],
+            "note": "%s: health %s (grade %s) if confirmed" % (said, health, grade)}
+
+
 def _parent_of(g):
     """Resolve a groups_meta entry's parent review-unit.
 
@@ -869,28 +922,17 @@ def _roll_up_to_parent(group_objs, groups_meta, by_panel):
         node["subgroups"] = subs
     return rolled
 
-def grade_cap_note(summary):
-    """#3652: "capped from A by 2 confirmed CRITICAL" for a summary whose letter the
-    severity cap lowered, else None. One sentence for the terminal and HTML."""
-    cap = summary.get("grade_cap")
-    note = cap.get("note") if isinstance(cap, dict) else None
-    return note if isinstance(note, str) and note else None
-
-
 _GATE_ROLE_NOTE = {
     "contributing": "**FAILS THE GATE**",
     "in_play": "in play, nothing confirmed here",
 }
 
 
-def grade_report(run, resolved, reconciled, delta=None, verify_ledger=None):
+def grade_report(run, resolved, reconciled, verify_ledger=None):
     """The grading cluster (WS-0 S2): per-group panel grades, the health index,
     certification and the gate, from the resolved findings and the reconciled
     plan. Severity is never mutated here; grades and the gate are computed
-    from gate-eligible findings only.
-
-    `delta` is the run's `DeltaContext` -- needed because the GATE's own scope
-    can be un-measured (#2178). None from a caller with no delta stage."""
+    from gate-eligible findings only."""
     # #1701: under `--security redteam` a directory-NAME exclusion may keep a
     # tool finding out of the report BODY, but not out of the gate -- a payload
     # parked at `app/vendor/patched_auth.rb` passing a merge gate on the
@@ -953,22 +995,8 @@ def grade_report(run, resolved, reconciled, delta=None, verify_ledger=None):
         risk = None
     overall, grade_cap = apply_severity_cap(health_grade(health["score"]),
                                             severity_cap(gate_eligible))
-    # #2178: computed HERE, from the same delta context `resolve_findings`
-    # classified against, the same active list it partitioned, and this run's own
-    # `gate_scope` -- the three inputs the refusal is a statement about. #2222
-    # narrows the count to the population the GATE would have judged:
-    # `zero_hunk_population` re-applies this run's evidence policy and
-    # `--fail-on` floor to that active list, minus the delta scoping the empty
-    # map broke.
-    # #2405: `delta_gate_gap` composes the two rules over the same three inputs
-    # -- the zero-hunk refusal, and the broken-artifact one when the map carries
-    # a range and is damaged anyway -- and answers with one reason.
-    delta_zero_hunks = None
-    if delta is not None:
-        would_have_judged = delta_mod.zero_hunk_population(
-            resolved.active, run.fail_on, run.gate_unverified)
-        delta_zero_hunks = delta_mod.delta_gate_gap(
-            delta, len(would_have_judged), run.gate_scope)
+    restated = if_confirmed(health["score"], health["total_loc"], gate_eligible,
+                            getattr(resolved, "unconfirmed", ()))
     coverages = getattr(reconciled, "coverages", None)
     shortfalls = grade_shortfalls(resolved, (getattr(reconciled, "coverage", None) or {})
                                   .get("backups"), verify_ledger)
@@ -980,17 +1008,16 @@ def grade_report(run, resolved, reconciled, delta=None, verify_ledger=None):
                    missing_floor=len(reconciled.cell_audit["missing_floor"]),
                    tools_manifest_invalid=reconciled.tools_manifest_invalid,
                    tools_network_excluded=reconciled.tools_network_excluded,
-                   delta_scope_suppressed_git_drivers=(
-                       reconciled.delta_scope_suppressed_git_drivers),
                    tools_file_partial=reconciled.coverage.get("tools_file_partial"),
-                   delta_zero_hunks=delta_zero_hunks,
                    dependency_audit_gap=getattr(reconciled, "dependency_audit_gap", False),
                    native_unparsed_gap=getattr(reconciled, "native_unparsed_gap", None),
                    custom_profile=health_basis.custom_profile_reasons(run, coverages),
                    config_notes=health_basis.config_notes(run, coverages),
                    shortfalls=shortfalls,
                    dependency_unaudited=unaudited_notes(
-                       (getattr(reconciled, "coverage", None) or {}).get("dependency_audit")))
+                       (getattr(reconciled, "coverage", None) or {}).get("dependency_audit")),
+                   unaudited_uncertified=bool(unaudited_gap(
+                       (getattr(reconciled, "coverage", None) or {}).get("dependency_audit"))))
     summary = {
         "overall_grade": cert["overall_grade"],
         "provisional_grade": cert["provisional_grade"],
@@ -1022,6 +1049,8 @@ def grade_report(run, resolved, reconciled, delta=None, verify_ledger=None):
         # The health score uses gate-eligible defects and the reviewed scope's
         # non-blank LoC; the same score supplies the headline letter above.
         "health": health,
+        # #3750: what the unconfirmed findings would do to health and the letter.
+        **({"if_confirmed": restated} if restated else {}),
         "evidence_stats": findings_mod.evidence_stats(resolved.findings),
         "evidence_stats_population": "all",
         "counts": {
@@ -1029,8 +1058,5 @@ def grade_report(run, resolved, reconciled, delta=None, verify_ledger=None):
             "discarded": len(resolved.rejected),
             "total": len(resolved.findings),
         },
-        "delta": ({"on_diff": severity_stats(resolved.on_diff_active),
-                   "pre_existing": severity_stats(resolved.pre_existing_active)}
-                  if resolved.delta_mode else None),
     }
     return Graded(summary=summary, groups=group_objs)

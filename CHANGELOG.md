@@ -68,6 +68,704 @@
     and the report schema's `kind` enum gains that value. It is not part of the fingerprint
     or reconcile key.
 
+- **One scanner advisory against one release is asked about once, and its answer is bound to
+  what it was asked about (#3773, PR B of 3).** Which advisories are one is now decided in one
+  place, from the record each scanner finding carries, and no longer from the rule id, the
+  package name and the first-party mark at three separate stages.
+  - Two reports are one when they name the same release (equal ecosystem, package and version)
+    and share an advisory id. A chain is never one: two reports with no id in common stay apart
+    whatever a third holds. Reports with no ecosystem or no installed version (Trivy, npm-audit)
+    are never joined with another scanner's.
+  - Rows stay one per file. One release at two files, or from two scanners, is one advisor
+    question. `verify-queue.json` is now `schema_version: 2`: an entry lists the finding ids its
+    answer is for (`covers`), and the advisor echoes that list. An answer that echoes any other
+    list is refused whole. A queue file written by an earlier version is refused by name.
+  - An advisory's queue id is a digest of the release and the shared id. It no longer carries
+    an ordinal that followed input order. **Advisor answers saved before this change are not
+    used:** a resumed run asks its tool advisors again.
+  - `--max-verify` counts questions, not rows, and a question it cuts is cut for every row.
+  - A reviewer's claim at an advisory's file and line is no longer merged into the advisory.
+    Both rows are reported.
+  - A run that wrote a verify queue and is finished with no `--verdicts-dir` is no longer
+    certified; its unanswered findings are counted.
+  - A report in which redaction masked the package, the version, an advisory id, the rule or
+    the file is joined with nothing. Two versions that held different tokens read alike once
+    masked, so each such report is its own row and its own question, whether or not its record
+    still parses. An answer saved for one binds to that finding as the report shows it, id
+    included: after the scanner's output is written again in another order it binds to nothing.
+  - A `verify-queue.json` with no `run_id` is refused, and the run is not certified.
+  - A PyPI name or version that is not ASCII is compared as written, never normalised.
+  - Stated limits. Versions are compared as written outside PyPI, so `1.2` and `1.2.0` are two
+    questions; that costs an advisor and never joins two releases. A Cargo path or git crate
+    has no ecosystem in cargo-audit's report, so cargo-audit and osv-scanner report it as two
+    rows.
+- **`devtools/matrix_effect.py` scores what a different setup draft does to a review (#3729).**
+  It reads a folder of finished reports laid out `<repo>/<draft>/<run>/` and compares pairs of
+  runs of one draft (the review's own noise) with pairs of runs of different drafts. Per repo it
+  gives the Jaccard similarity of the HIGH+CRITICAL sets, gate changes, and the differences in
+  health score, CRITICAL count and HIGH count, with the between mean minus the within mean as the
+  headline. Its output is aggregates only: no finding title, path, code, target name or commit.
+  A report that does not match the schema, or a `panopticon.yml` that is not the one its report
+  ran under, is refused. So are runs that do not share one version, security mode, gate
+  security mode, gate policy, `--fail-on` and profile, a continuation part that does not hold
+  the findings its report records for it, and a report whose gate counted findings it does not
+  hold (a redteam run's suppressed ones). A draft's runs must name one commit; two drafts may
+  name two, and the output says it cannot check that they differ only in the config. A report
+  records that its tree was dirty and not what was dirty, so a dirty tree under a committed
+  config is refused unless the operator passes `--dirt-is-state-folder`; the output then says
+  the runs were scored on the operator's word. `--out` is written beside its destination and
+  moved into place, so a symlink there is never written through. Dev tooling only; no scan
+  behaviour changes.
+- **Each scanner advisory now says what it is, from the scanner's own output (#3773, PR A of
+  3).** Advisory adapters set `tool_evidence.advisory_record`. It holds the advisory ids (the
+  primary id and the aliases the scanner wrote), the ecosystem in OSV's names, the package, the
+  installed version, and `scanner_location` where the scanner wrote one. Nothing reads it yet:
+  grouping and verdict binding (PR B) and the advisory count (PR C) come next.
+  - Beside the fingerprint, not in it. Fingerprints, reconcile keys, first-party marking and the
+    captures do not move.
+  - Only what the scanner wrote. A missing field is absent, not defaulted. A value the display
+    neutralizer would change (a control character, over 2,000 characters) is dropped, not cut. A
+    record with more than 32 distinct ids carries their number (`ids_over_bound`) and no ids.
+  - The ecosystem: as written by osv-scanner. A constant for the one-ecosystem tools: `PyPI`
+    (pip-audit), `RubyGems` (bundler-audit), `npm` (npm-audit), and `crates.io` (cargo-audit,
+    only for the crates.io registry source). For dependency-check, from its one purl at the
+    highest confidence, through a fixed type table. Maven is written `namespace:name`, as OSV
+    does, and a purl with `%`, `?`, `#`, no version or no Maven namespace is refused, not decoded.
+    Its ecosystem, package and version come together or not at all. Trivy's SARIF names none.
+  - Trivy's package and installed version are read from its raw message before the display
+    limit, each from one whole line; a line the message holds twice is left out, an empty second line
+    included. Only rules tagged `vulnerability` (and not `secret`) get a record.
+  - Trivy's `scanner_location` is its base joined to the artifact URI as a URI. An artifact URI
+    that is already absolute or has a `.` or `..` segment, or a base that does not end in `/` or
+    has a query or a fragment, gives no location.
+  - A record the reader would refuse never fails the report. Just before the report is written,
+    such a record is dropped and its finding kept: redaction can mask two distinct ids alike,
+    and a reviewer's finding can carry a malformed record. Before, either ended the run on a
+    schema error (exit 4).
+  - bundler-audit's `cve` and `ghsa` get their prefixes back only in their exact shape
+    (`2026-33168`, `v55j-83pf-r9cq`); any other value is dropped.
+  - No record: npm-audit v1 and bundler-audit's text fallback and `insecure_source` (none has a
+    capture here), Trivy secrets and misconfigurations, and osv-scanner's informational
+    advisories (`unmaintained`, `unsound`), as cargo-audit's warnings have none. A `MAL-`
+    advisory is a vulnerability. npm-audit v2 has ids and no version
+    (it writes ranges), so it is never one release with another scanner's report.
+  - `evidence.advisory_record` reads it from tool-sourced findings only, refuses any record the
+    report schema would refuse, and returns a copy. It also refuses the two things a schema
+    cannot state: unsorted ids, and a bound written as a float. An agent's finding
+    carrying one reads as none, through `agent_finding` and the loader alike.
+- **Tools closure re-resolved: semgrep 1.186.0 (supersedes Dependabot #3816 and #3813).**
+  - Taken as offered: semgrep 1.185.0 -> 1.186.0, with the Dockerfile `SEMGREP_VERSION` moved to
+    match; bracex 3.2.2 -> 3.2.4; cachecontrol 0.14.4 -> 0.15.0; certifi 2026.10.23 ->
+    2026.11.20; charset-normalizer 3.5.2 -> 3.5.3; click-option-group 0.5.9 -> 0.5.10; filelock
+    4.2.10 -> 4.3.1; packaging 26.3 -> 26.4 (tools and fixtures images); platformdirs 4.14.5 ->
+    4.14.8; pydantic 2.14.3 -> 2.14.4; pydantic-settings 2.16.2 -> 2.16.3; python-multipart
+    0.0.33 -> 0.0.34; pyyaml 6.0.3 -> 6.0.4 (tools image and the security gate's file);
+    sse-starlette 3.7.0 -> 3.7.1. In pyproject the pyyaml floor is now 6.0.4, the ruff floor
+    0.17.6, and zizmor is 1.33.1.
+  - One pin moved that Dependabot did not offer: pydantic 2.14.4 requires exactly pydantic-core
+    2.50.5 (was 2.50.4). The closure is still 92 packages.
+  - Semgrep 1.186.0 has the same requirements as 1.185.0, so the advisories its pins hold open
+    are unchanged (`mcp==1.29.0`, `opentelemetry-api~=1.37.0`, `wcmatch~=8.3`).
+  - Semgrep's SARIF writer, its error ids, its target selection and its rule reader are
+    byte-identical between the two releases. On this repo's own fixtures the two give the same
+    findings. One line of rule metadata differs, which nothing here reads: the pinned rule pack
+    defines `csharp.lang.security.ssrf.ssrf` in four files, and 1.186.0 lists another of the
+    four descriptions for it.
+  - The closure was re-resolved with `uv pip compile` for Python 3.12 on both linux architectures
+    (identical results), and `bump_pins.py requirements --write` wrote the digests.
+- **The report says what the unconfirmed findings would do (#3750).** Health and the letter read
+  only the findings an advisor confirmed, so in the 5.4.0 sweep one CRITICAL answered CONFIRMED in
+  five runs and NEEDS_MORE_INFO in one moved the letter between D and B. `summary.if_confirmed`
+  now gives the score and the letter with every unconfirmed finding taken as confirmed, with the
+  worst severity, the counts and the ids. It is present only when something would differ.
+  - Unconfirmed: active (not rejected), not kept out by the path-context
+    rule (#3755), and not counted now (`needs_more_info`, `unverified`, `tool_reported`,
+    `corroborated` under the default policy; nothing under `--gate-unverified`). A scanner hit
+    capped at MEDIUM for want of a confirmation (#3231) counts at the scanner's severity.
+  - The terminal and the page print it in the headline's block:
+    `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter stays in the JSON.
+  - A reviewer cannot write `severity_cap` itself: it is stripped from an agent finding on load,
+    and only a scanner finding's cap is lifted.
+  - Not changed: the gate, certification, health, the letter, `provisional_grade`.
+- **Tools image: two Node advisories closed (#3819).** They turned the scheduled security scan
+  red from 2026-12-02. ESLint, its security plugin and the SARIF formatter report as before.
+  - `minimatch` 11.0.1 to 11.0.9, through the image's own override. 11.0.0 to 11.0.6 compile a
+    long wildcard pattern in quadratic time (GHSA-cf2h-pxjq-68xw). 11.0.9 is also past the
+    `escape()` advisory that 11.0.7 still carries (GHSA-c859-jr93-m5j4).
+  - `cross-spawn` 7.0.6 to 7.1.2: command injection when spawning a batch file on Windows
+    (GHSA-ghv9-86vm-4v8m). The image is Linux, so that path never ran.
+  - `@isaacs/nonrecursive-glob-match` 1.0.3 to 1.1.0, which the new `minimatch` requires.
+- **Codex: `gpt-6.2-sol` and `gpt-6.2-astra` can be named for a role (#3768).** Set
+  `PANOPTICON_MODEL_<ROLE>` to either ID, or to
+  `{"model":"gpt-6.2-sol","model_reasoning_effort":"xhigh"}` to name the effort too. No default
+  changes: scout stays on `gpt-6-luna` and every other Codex role on `gpt-6.1-sol`. Panopticon
+  keeps no list of allowed Codex models, so no code changed; the tests and the guide now cover both
+  IDs. A Codex CLI whose catalog lacks the ID, or lists it without the effort, refuses the entry
+  and names what to set. The model named is the model requested: Codex reports no model identity,
+  so `model_binding` stays unclaimed and `unknown`.
+- **A test-quality or hygiene finding can no longer be rated CRITICAL by its reviewer alone
+  (#3754).** The shipped OCRDb catalog (0.6.0) has no severity ranges, so a reviewer's severity
+  stood whatever its code. In the 5.4.0 sweep one run rated four test-quality findings CRITICAL
+  (one a copy-pasted docstring), the advisor confirmed three, and the run graded F.
+  - **This changes results.** An agent finding whose catalog code is in test quality (TST),
+    accessibility (ACC) or operations and CI hygiene (OPS) is published at HIGH at most, and one
+    in code quality (QAL) at MEDIUM at most. These are the highest ceilings of those domains'
+    codes in the 0.7 catalog; the table goes when 0.7 ships. Such a finding carries
+    `severity_ceiling` and is listed in `meta.severity_ceiling`; the summary and the page say so.
+    A TST-coded CRITICAL no longer fails the default gate (`--fail-on critical`).
+  - A claim with no code, or one the catalog does not know, keeps its severity, so a real defect
+    filed without a code is not lowered by which reviewer found it. When its reviewer's domain is
+    one of the four and the rating is above that domain's ceiling, it is flagged
+    `severity_outside_range` (and in `meta.severity_outside_range`).
+  - The domain advisor now says, for a CRITICAL or HIGH claim, which severity it would assign
+    when the claim's does not fit (`severity_assessed`). It is recorded beside the finding and
+    applied to nothing in 5.5. The advisor verdict schema and the verdict bundle accept any object
+    there (a malformed one is not recorded, and never refuses the bundle); the Codex verify
+    projections require it, nullable. The reason is redacted, made inert and cut at 400.
+  - A reviewer cannot write `severity_ceiling`, `severity_outside_range` or `severity_assessed`
+    itself: all three are stripped from an agent finding on load.
+  - Not changed: scanner findings; codes in SEC, COD, AGT, DAT, ARC and LNG.
+- **Five smaller recovery faults from the 5.4 review (#3741).**
+  - "synthesize produced no usable report.json" quotes the last line the child printed, where
+    the cause is. It quoted the first 400 characters, which are warnings. A last line over
+    400 characters keeps its start and its end, with the middle cut and marked ` [...] `;
+    "synthesize wrote no report" quotes its last line the same way.
+  - A `.panopticon/report.json` (or `report.json.html`) link that could not be made when a run
+    ended is made by the next run. It was never retried: the next run said "already complete"
+    with the documented path missing or still on an older report. When it still cannot be
+    made, the message names the tag-named report itself.
+  - A missing OCRDb catalog is refused. The driver ran on without it and the report was
+    certified, with only `meta.ocrdb_version: null` to show that no finding's code had been
+    checked. The driver now stops with "OCRDb bundle missing at <path>", and `synthesize.py`
+    exits 3. A catalog that cannot be opened, or is nested past the stack, is "OCRDb bundle
+    unreadable" like a corrupt one; it was an unnamed `PermissionError` or a `RecursionError`.
+  - JSON nested past the stack is refused as malformed where it was a `RecursionError`
+    traceback: a report, a continuation part or a discarded-claims file read back by
+    `synthesize.py` (its own re-read, and `--compare`), by `compare_runs` and
+    `matrix_stability`, and a SARIF file read by `code_scanning_reports`. A returned reply that
+    is not UTF-8 reads as no reply; it raised `UnicodeDecodeError`.
+  - The gemini runner no longer raises when its run home cannot be written: the entry fails
+    with "could not launch gemini". Its launch-failure branch and its entry timeout (the whole
+    process tree ends) have tests now, as the other families' do.
+- **Three crash points recover on their own (#3741).** They were the "need a hand" items in the
+  5.4.0 notes. Each failed closed.
+  - **A write failure at the loop's teardown is a status, not a traceback.** With the disk full or
+    the run folder read-only, disarming the guards raised `OSError` out of `driver loop`: a
+    traceback and no status document. The status message now says `guards not disarmed: <error>`;
+    a `complete` keeps its `teardown` field, and a session host gets one on `error` and `paused`.
+    Nothing after the teardown can raise out of the loop either.
+  - **An empty batch record no longer needs `--reset`.** A loop killed between reserving
+    `batch-N.json` and writing it left a 0-byte record. Every later run said "cannot recover stale
+    batch", and `--discard-batch N` was refused too, though nothing had been launched. The record
+    is now created whole (written beside its name and linked into place, still exclusive), so the
+    crash leaves no record at all. An empty record already on disk is refused by name, and
+    `--discard-batch N` removes it; it is not removed automatically, because an empty record has
+    no owner stamp to judge.
+  - **A driver killed between the content snapshot and its stamp no longer reads as tampering.**
+    `out-file-hashes.json` on disk with no stamp in the run manifest is what a pre-planted
+    snapshot looks like, and it is also what that crash left: the re-run completed NOT CERTIFIED,
+    "CONTENT SNAPSHOT CHANGED ... substituted or pre-planted evidence". The driver now records
+    in the manifest that it has begun the snapshot (`out_file_snapshot_begun`) before it opens
+    the file. Begun and not stamped is its own interrupted write, and the next pass takes the
+    snapshot again and stamps it, before any advisor runs. A snapshot that is there with no
+    such record is still reported as tampering, and a stamped snapshot that is gone is still
+    never re-taken.
+  - **A run folder from 5.4 that crashed there** has no "begun" record, so it still reads as
+    tampering: it cannot be told from a planted snapshot. The remedy is the one in the 5.4
+    notes: before re-running, delete `.panopticon/runs/<run-tag>/out-file-hashes.json` when
+    `run-manifest.json` has no `out_file_snapshot` key; after a re-run that already reported
+    it, `--reset`.
+- **A dispatch is charged when it is handed out, not each time it is planned (#3740).** A review
+  cell, a verify cell or backup, and a tool advisor each have a three-dispatch retry budget. The
+  charge was made at planning, on every `driver run`, whether or not anything was then launched.
+  This was the known issue in the 5.4.0 notes.
+  - **Session mode:** re-running `driver loop --mode session` (or `driver run`) before the agents
+    had finished charged every pending entry again. Three re-entries and every cell read 3 with no
+    agent run; the fourth ended `complete`, `cells_exhausted`, exit 1. Only `--reset` recovered.
+  - **Headless:** a loop stopped before its launch (`--max-budget-usd` already reached,
+    `--max-iterations`, a refused request) did the same. Three stopped runs exhausted the cells,
+    and raising the cap then completed with "no review cell answered".
+  - **Now:** an entry emitted again with nothing changed on disk since it was handed out is the
+    same dispatch, and is charged once. The next one is charged when the last has ended: the
+    headless loop launched it, whatever came of it; or an output landed and the entry is still
+    pending; or `driver persist` refused its reply and kept it; or the charge was given back (a
+    pause, an outage, an interrupt); or the loop takes for done an entry the phase still emits
+    (so that disagreement is still ended by the budget, as before).
+  - **A budget is not spent while its last dispatch is still out.** A cell at 3 whose third
+    dispatch was planned and never launched, or is still running, is not exhausted.
+  - **The cap is still on:** a headless child that fails every time is exhausted after three
+    launches, and so is a session agent that writes a bad file, or whose reply is refused, each
+    round.
+  - **The limit:** in session mode an agent that returns and writes nothing is the same on disk
+    as one that has not finished. It is never charged, so the retry budget does not bound it; the
+    session host's own loop does. The `dispatch` status makes it visible: `dispatches` carries,
+    per pending entry, `left` and `reemitted`, and the message says "re-emitted N times,
+    unchanged since handed out".
+  - **On disk:** the counters (`cell-attempts.json`, `verify-attempts.json`) keep their shape. The
+    marks are a new file in the run folder, `dispatch-handouts.json`; present but unreadable it
+    refuses, naming `--reset`, like the counters. A run folder written by 5.4 has none: nothing is
+    outstanding, the next planning charges once, and an old count stands, including any a 5.4
+    re-entry over-charged.
+- **The tool-verify queue and the report are built from one list (#3739).** The driver asks an
+  advisor about each scanner finding the report will carry, so it builds the queue the way
+  synthesis does. Synthesis applied the docs-tree severity policy and the `--severity` floor before
+  merging findings; the driver's queue applied neither, so the two could pair, aggregate and number
+  findings differently, and a verdict written under one queue id was looked up under another. Both
+  forms failed closed. This was the known issue in the 5.4.0 notes.
+  - One rule firing LOW at line 10 and CRITICAL at line 300, CONFIRMED by its advisor: FAIL with no
+    flag, but under `--severity medium`, `high` or `critical` the run read INCONCLUSIVE, the
+    CRITICAL was shown as MEDIUM `tool_reported`, with "1 tool finding unanswered" and
+    `verdicts.misrouted` 1. It is FAIL now, `tool_confirmed`.
+  - A reviewer's CRITICAL claim on a scanner HIGH's line under `docs/`: the scanner finding read as
+    unanswered. It is asked about and bound now.
+  - A cell's claim with a scanner finding's fingerprint, plus a LOW filler at the line, moved a
+    confirmed scanner CRITICAL to another queue id under `--severity medium`. It no longer does.
+  - Both sides now call `synth.findings.prepared_list`. The driver no longer pays an advisor
+    dispatch for a finding below the floor. The report's own findings do not change.
+  - Still open, and still failing closed: a scanner finding whose path or rule id itself reads as
+    a credential (a file named `ghp_….py`) is published with that text redacted, while its advisor
+    is asked about it under the real path, so it reads as unanswered.
+  - A scanner finding under a docs tree is handed to its advisor at the severity the report
+    publishes (INFO), where the advisor's prompt used to state the scanner's.
+- **A finding cut by `--max-verify` is a shortfall: a run that cut anything is not certified (#3733,
+  owner's ruling 2026-11-20).** The verify queue is sorted by claimed severity and `--max-verify N`
+  cuts its tail. No advisor is asked about a cut finding, so it stays `unverified` and cannot gate,
+  and that was not counted as undone work.
+  - With `--max-verify 3`, three claims one cell filed at CRITICAL (which its own advisor rejected)
+    pushed another cell's HIGH out of the queue. That finding's CONFIRMED was never bound: the run
+    read PASS, certified, with no shortfall, where the uncapped run is FAIL.
+  - It needed no hostile cell: any cap smaller than the queue could do it, and `--max-verify 0`
+    certified a run that verified nothing.
+  - Under the default `--fail-on critical`, three confirmed HIGH findings cut from the queue took
+    the weighted defect from 75 to 0, certified.
+  - Now any cut finding is a `summary.grade_shortfalls` reason, like the other undone verify work
+    (#3667): the run is NOT CERTIFIED, its health is provisional, a PASS gate reads INCONCLUSIVE,
+    and the reason is named: `3 findings cut from verification by --max-verify (2 at or above the
+    --fail-on level)`. A FAIL stays a FAIL.
+  - `meta.coverage.verdicts.cut_at_gate_level` (new) counts the cut findings at or above the
+    `--fail-on` level, by the severity the queue was sorted on; 0 with the gate off.
+  - **This changes results.** A capped run that cut a finding and read PASS, certified, now reads
+    INCONCLUSIVE, not certified. A cap that cuts nothing changes nothing. The queue order and the
+    queue ids are unchanged.
+- **A rejected claim no longer shows a scanner's lines as its own (#3786).** When a reviewer's claim
+  outranks an aggregated scanner finding at the same line, the claim's row carries the scanner's
+  other lines and its count, because the scanner member leaves the report. If the claim is then
+  REJECTED, or is unsure, the scanner finding comes back as its own row with all its lines (#3716),
+  and the claim kept them too.
+  - A rejected claim about one line was published in `discarded_claims` with the scanner's
+    `occurrences` and `additional_loci`: it read as a rejection of every flagged line, while those
+    lines were also in `findings[]` under the scanner's own row.
+  - Under a NEEDS_MORE_INFO claim the hits were shown on two rows, once at the claim's severity.
+  - A member that comes back now takes its lines with it: the claim's row holds its own line only.
+    A claim whose scanner member stays merged (confirmed, or not answered) carries them as before.
+  - The gate and certification do not change. #3786 as filed said the rejection discarded the
+    carried lines; it does not, and tests now pin that the scanner finding returns whole, with
+    its own tool, rule and severity, not verified.
+- **The report says how old its advisory data is, and a run warns before it starts when the data is
+  stale (#3798).** The scanners run offline against advisory data frozen in the tools image when it
+  was built, so a run can only report an advisory that data already held. Nothing said how old it
+  was: a run on a month-old image read exactly like a run on today's.
+  - **The image records each source's date** at build time, in `/opt/panopticon/advisory-data.json`:
+    NVD (`nvd.api.last.modified`), Trivy (`UpdatedAt`), and the download time of each OSV ecosystem
+    database, of the RustSec advisory database and of ruby-advisory-db.
+  - **The report carries them.** `meta.coverage.advisory_data`: per source the date, its age in days
+    at scan time, and `current`, `stale` or `unknown`. The terminal summary and the HTML page show
+    one line, for example `Advisory data: NVD 2026-11-23, OSV 2026-11-23, Trivy 2026-11-22, RustSec
+    2026-11-23, ruby-advisory-db 2026-11-23`. The OSV date is its oldest ecosystem's, and OSV is
+    `unknown` when any ecosystem database the image is meant to carry has no readable date.
+  - **A run warns at its start**, before any agent is dispatched, when a source is older than 7 days
+    or its date cannot be read: `readiness: WARN [advisory-data] …` on stderr, a row in
+    `readiness.json`, and a new `warnings` list on every status the driver prints, which the host is
+    told to show before it dispatches. The same warning is in the report.
+  - **It is a warning only.** The gate, certification, the grade and health do not read it. A run
+    with no warning has no `warnings` key, and a report with no advisory block is unchanged.
+  - **A source with no readable date says `unknown`, never a date.** An image built before this
+    change has no file, so it reads `unknown` for every source and warns. So does a read that fails
+    or times out; it never fails the run.
+  - **One new container launch** at readiness and one in `run_tools`, each a few hundred
+    milliseconds: `docker run --rm --network none --read-only … <image> head …` with the scanners'
+    privilege drop and nothing mounted. `driver readiness`, the verb, still launches nothing.
+  - **Local images.** A local `docker build` keeps its cached data layers and the pinned NVD data.
+    The README and `DEVELOPMENT.md` give the command that refreshes one.
+- **The advisories Semgrep's pins hold open are assessed; none is exploitable in a scan (#3762).**
+  Semgrep 1.185.0 pins `mcp==1.29.0`, `opentelemetry-api~=1.37.0` and `wcmatch~=8.3`, so the
+  tools image carries eight published advisories that cannot be bumped away (#3619). Each was
+  checked against the adapter's exact Semgrep command and container, from Semgrep's own source.
+  - **mcp (five) and opentelemetry-api (two): not reached.** The mcp ones need the SDK's client
+    side, which Semgrep never calls, or an MCP HTTP server, which only `semgrep mcp` starts. The
+    OpenTelemetry parser is called only under `--trace`, on environment variables the adapter
+    does not pass.
+  - **wcmatch: reached, and now held by the image build.** Semgrep matches every target file
+    name against each rule's `paths` patterns with wcmatch, which is polynomial in the number of
+    `*` in a pattern. The vendored rules have at most two per path component (worst match
+    measured: 1.8 ms; the advisory's four-star shape: 1.7 s for one file name). The build now
+    runs `tools-image/semgrep/check_rule_paths.py` and fails if a rule carries a pattern with
+    more than two `*` in one path component, or a rule file it cannot read. No scan result
+    changes.
+  - `DEVELOPMENT.md` ("Advisories Semgrep's pins hold open") has the table, what was not
+    determined, and what to watch upstream before retrying #3619.
+- **Delta review's code is deleted (#3736).** Delta review was a review of a diff: `--pr`,
+  `--changes` (`-c`), `--base` and the on-diff gate scope. 5.4 withdrew it (#3735) and left its
+  code in the tree behind a refusal. The code is now gone: `diff_map.py`, `synth/delta.py`, the
+  PR worktree, the hunk map, the on-diff and off-diff classifier and the gate's diff scope.
+  **A whole-repository run is unchanged**: its report is the same byte for byte, minus the
+  removed fields below.
+  - **The flags are still refused, by name.** `--pr`, `--changes` (`-c`), `--base`,
+    `--gate-scope` and `--diff-context` on `driver run`, `loop`, `readiness` and `persist`, and
+    the delta flags of `discovery.py` and `synthesize.py`, stop with exit 2 before anything is
+    launched or written: "delta review was withdrawn in 5.4 (#3735) and removed in 5.5 (#3736):
+    --pr is refused. Run a whole-repository review, or scope one with -f, -d, -g or --files."
+    Never "unrecognized arguments".
+    - Three spellings that used to get argparse's own error now get this message: a value the
+      flag never took (`--gate-scope changed`, `--pr abc`), a flag typed with no value at all
+      (`driver run . --pr`, `synthesize.py --diff-hunks`), and a delta flag typed beside a
+      scope flag (`-c -d src`, `synthesize.py --repo --changes`).
+    - A run folder that was started as a delta review is still not resumed (`--reset` discards
+      it). The discovery phase now refuses such a manifest itself as well.
+  - **Report JSON: the delta fields are removed from the schema.** `findings[].delta`,
+    `summary.delta`, `meta.coverage.delta`, `meta.coverage.delta_artifact` and
+    `meta.integrity.delta_scope_suppressed_git_drivers`. No report written by 5.5 carries them.
+    - **An old report that carries them still renders.** The terminal summary and the HTML page
+      (its compare panels too) each show one fixed line: "Delta review: this report was made by
+      a delta review, which was withdrawn in 5.4 and removed in 5.5. It reviewed a diff, and by
+      default its gate judged only findings on changed lines. It is not a whole-repository
+      result." Nothing else is drawn from those fields: the "On-diff" and "Pre-existing"
+      sections are gone.
+    - `meta.review_type: "pr"` stays valid in the schema for such a report. 5.5 writes it in
+      none.
+  - **Config: `gate_scope` and `diff_context` are retired keys.** A committed `panopticon.yml`
+    that still has one is not broken by it. The key is valid, is ignored whatever its value, and
+    is disclosed: "ignored since 5.5: delta review was removed (#3736), and every audit is
+    whole-repository". (`gate_scope: all` used to be honoured as a tightening; `diff_context`
+    used to be refused as operator-only.)
+  - **A hand-made `mode: "files"` inventory with a suppressed Git driver certifies now.** A
+    `synthesize.py` run whose `groups.json` says `mode: "files"`, and that was passed
+    `--git-drivers-suppressed`, is typed `changes`, the type a delta run had. The delta rule
+    applied to it with no diff involved: NOT CERTIFIED, gate INCONCLUSIVE. With no diff an
+    emptied driver cannot inflate what was reviewed, so the suppression is disclosed
+    (`meta.coverage.git_drivers_suppressed`) and the run certifies. No driver run reaches this:
+    discovery writes `mode: "repo"` for every scope, `--files` included.
+  - **Run manifest.** `base`, `pr`, `pr_base`, `worktree`, `flags.gate_scope` and
+    `flags.diff_context` are no longer written. A manifest from before that holds them and was
+    not a delta run still resumes.
+  - **Panopticon makes no Git write to a target repository.** The write door of the Git probe
+    (`safe_git.mutate`, for `git worktree add` and `update-ref -d`) and the one fetch that kept
+    the operator's environment served only `--pr`, and are removed. A write shape is refused by
+    name.
+  - **Wording.** The suppressed-driver disclosure (HTML page, run-start stderr) ended "and a
+    delta may include them"; it now ends at "dirtiness for them is unknown". `groups.json`'s
+    `discovery.surface` is always `repo`.
+  - **Not changed.** `summary.health.basis.review_type` still reads `delta` for a report typed
+    `changes` (the hand-made inventory above), as it did. The CI security gate's own
+    "pre-existing" baseline (`security_gate.py`) is a different thing and is untouched.
+- **A scout request that cannot be read no longer drops its scanners silently (#3780).** With no
+  tools manifest the scouts' requests are the only required scanner set. A `scout-*.json` that
+  failed to parse was warned about and ignored, so the scanners it asked for were required by
+  no one: the run passed, certified, where the intact file gives INCONCLUSIVE. Reachable on a
+  driver run with no tools manifest whose scout file is damaged after the coverage phase, and
+  on any direct `synthesize` call.
+  - Such a file is now an integrity failure: `meta.integrity.scout_files_unreadable` lists it,
+    the run is NOT CERTIFIED, a PASS gate is INCONCLUSIVE, and the terminal and the HTML name
+    the files ("SCOUT FILES UNREADABLE — …"). With a manifest too.
+  - "Cannot be read" is: the read or parse fails, the content is not an object, or `tools` is
+    present and is not a list of names. `tools: []` and a missing `tools` are still a decline.
+  - What the other scout files asked for still counts.
+  - **The coverage phase's scout retry counter is renamed** `scout_attempts.json` (it was
+    `scout-attempts.json`). The old name matched the scouts' file pattern and is the scout
+    output of a group named `attempts`, a valid name: the two shared one file and overwrote
+    each other, and the counter was counted as a scout profile. So
+    `meta.coverage.scout_profiles_seen` is lower by one on a run that retried a scout.
+    - A run resumed across the upgrade keeps what it spent: the coverage phase moves a
+      counter it finds under the old name to the new one.
+    - Synthesis tells a counter left under the old name by its shape (an object of counts
+      with no `tools` or `domains` key) and passes it over; anything else there is read as a
+      scout's reply.
+    - The one case that reads worse: a run in flight at the upgrade, with a group named
+      `tools` or `domains` whose scout had been retried. Its old counter (`{"tools": 1}`)
+      cannot be told from a scout's reply and is named as unreadable. Delete
+      `scout-attempts.json` from the run folder, or re-run with `--reset`.
+  - In the Integrity line and on the page, each name in a named list (these files, the
+    groups with no SEC cell, the findings with an unknown severity) is now spelled inert and
+    cut at 80 characters.
+- **More than one capture for one scanner is that scanner's failure (#3780).** Ingest keyed
+  its record by the capture's name without the extension, so with `bandit.json` and
+  `bandit.sarif` both present the file read last decided: a clean capture overwrote the record
+  of a failed one.
+  - The runner writes one output per scanner, so a second capture is not this run's and which
+    one is the scan cannot be told. The scanner's record is `failed`, reason "more than one
+    capture for one adapter: bandit.json, bandit.sarif", in whatever order the files are read.
+  - **This changes results on direct ingestion:** two captures that both parse cleanly now read
+    `failed`. The findings of every capture that parsed are still reported.
+
+- **The letter grade leaves everything a person reads; the health score leads (#3672).** Owner's
+  ruling, 2026-11-23. Measured runs scoring from the mid-30s to 70 all landed on C, D or F, so
+  the letter hid progress and headed nearly every first report with a low mark. Nothing is
+  recomputed: the health score, the gate and certification are what they were.
+  - **Terminal summary:** the headline is `**Health:** 63.2 / 100  **Risk:** HIGH  **Gate:** FAIL`
+    (was `**Grade:** D …  **Risk:** …  **Gate:** …  **Health:** 63.2 / 100`). `**Grade basis:**`
+    is `**Health basis:**` and `**Grade provisional:**` is `**Health provisional:**`.
+  - **HTML report:** no Grade badge; the Health badge is first, in the header and in each
+    `--compare` panel. A report with no score shows `Health: n/a`.
+  - **A held-back result still says so, beside the score,** on the condition the letter used and
+    with the same reasons: `63.2 / 100 (provisional; 145 tool findings unanswered by their
+    advisors)`. With no score it reads `n/a (provisional)`.
+  - **The cap sentence is gone** ("capped from A by 2 confirmed CRITICAL"). It described the
+    letter; Risk names the worst confirmed severity.
+  - **Groups section:** each panel shows the worst gate-eligible severity
+    (`security CRITICAL / code none`) where it showed an A to F rollup letter.
+  - **New:** a certified run that carries a `coverage_note` prints it as `**Coverage note:**`
+    (terminal) and `Coverage note:` (HTML). Before, only the JSON showed it.
+  - **The JSON keeps the letter for one release.** `summary.overall_grade`, `provisional_grade`,
+    `grade_cap`, `grade_shortfalls` and each group's `panel_grades` are unchanged in name and
+    value. **The letter fields are removed in 5.6**; anything scripted against them should read
+    `summary.health.score`, `summary.gate` and `summary.coverage_certified`.
+  - **Stored sentences reworded.** No key changed, but these string values did, in
+    `summary.coverage_note` and wherever it is printed. Anything matching on the old text:
+    - `grade provisional: <reason>` is now `health provisional: <reason>`;
+    - `gate certified; grade provisional — low-value panel(s) incomplete: …` is now
+      `gate certified; health provisional — low-value panel(s) incomplete: …`;
+    - `no review cell answered: health and grade are unknown, and …` is now
+      `no review cell answered: health is unknown, and …`;
+    - `… A letter is certified only at the default scan settings, …` and
+      `… A letter is certified only when every applicable review area ran, …` now begin
+      `A health score is certified only …`.
+  - **Printed lines reworded:** "not counted toward the gate, grade or health" is "… the gate or
+    health"; "not counted by the gate or the grade" (rejected scanner findings) is "… the gate
+    or health"; "risk level and health grade anyway" is "risk level and health anyway"; the
+    terminal's provisional line no longer repeats the note's own "health provisional: "; the HTML
+    class `provisional-grade` is `provisional-health` and `badge grade` is gone; `synthesize
+    --help` no longer says "grades".
+  - Not in this change: the health bar, the trend since the last run and the next-step list.
+    They follow in their own change once their spec is approved. `devtools/compare_runs.py` and
+    `devtools/matrix_stability.py` still print the letter from the JSON until 5.6. The sample
+    run under `docs/samples/` is from before this change and still shows a letter; its page
+    says so.
+
+- **A tree with an ecosystem no auditor ran on is no longer certified (#3700).** A tree whose
+  JavaScript lockfile osv-scanner audited, and whose `pyproject.toml` only pip-audit reads and
+  only under `--online`, certified offline with PASS: the unaudited ecosystem was named in
+  `coverage_note`, which the terminal and the HTML show only beside NOT CERTIFIED.
+  - An applicable ecosystem recorded as `needs_online` or `not_run` is now a gate-relevant gap
+    (owner's ruling, 2026-11-20): coverage is NOT CERTIFIED, a PASS gate is INCONCLUSIVE (exit
+    2). The letter stands, as for a missing scanner or the whole-tree gap. A FAIL stays FAIL.
+  - `no_auditable_file` (a `package.json` with no lockfile) is still disclosure only.
+  - **This changes results:** an offline run of such a tree is INCONCLUSIVE until it runs with
+    `--online`.
+  - `security_gate.py` (the CI gate) does not read the dependency-audit receipt and is not
+    changed (#3791).
+
+- **An advisor's rejection no longer discards scanner hits it did not judge (#3756).** A scanner
+  rule that fires several times in one file is one finding with several lines. The advisor was
+  given all of them with nothing saying they were one claim, and one REJECTED discarded them all.
+  In the 5.4.0 stability sweep a real command injection was lost this way in every run: nine hits,
+  five judged safe (correctly), the real one named as "outside the claim" and discarded with the
+  rest.
+  - The advisor is now told that every hit is part of the claim, and its verdict names the lines
+    it examined in a new field, `judged_loci`. REJECTED takes effect only when that list names
+    every line of the finding. Otherwise the finding stays in the report as `needs_more_info`,
+    with the lines nobody judged in `evidence.unjudged_loci` and a count at the start of
+    `evidence.reasoning`.
+  - **This changes results.** A scanner finding with more than one hit that an advisor rejected
+    without naming every line is no longer in `discarded_claims`. It is in `findings`, not
+    verified, capped at MEDIUM like any unverified pattern hit (kept at its own severity, and
+    gating, under `--gate-unverified`). That includes every verdict written before this release:
+    a resumed run or a replay of an archived run shows such findings again.
+  - Not changed: CONFIRMED and NEEDS_MORE_INFO; a finding with one hit; an agent's claim.
+  - Limits: a rule that fires on many lines of one file can be confirmed and will rarely be
+    rejected, since every line must be named. A hit with no line number cannot be named, so a
+    finding that holds one cannot be rejected.
+  - The advisor verdict schema and the Codex generation schema gain `judged_loci`; the report
+    schema gains `evidence.unjudged_loci`.
+  - **A rejected scanner HIGH or CRITICAL is now shown as rejected.** A rejection takes a
+    finding out of the gate and the grade, and it was visible only as a count on the terminal
+    and inside the collapsed "Discarded claims" block of the page. Such findings are now listed
+    in the terminal summary and, open, on the page, each with its location, scanner, rule, hit
+    count and the advisor's reasoning. The report gains `meta.rejected_scanner_findings`
+    (`count`, and up to 50 `rows`), which stays in the main report file when
+    `discarded_claims` moves to a sibling file. Nothing counts differently.
+
+- **A requirement with no pinned version is no longer scanned as version 0.0.0 (#3749).**
+  osv-scanner reports a requirements-file entry that has no `==` pin as version `0.0.0`, and
+  every advisory whose range starts at zero then matches. In the 5.4 batch that was 135 rows:
+  the advisor rejected 120 and 15 stayed in reports as findings, some of them HIGH.
+  - Such a match is not a claim about an installed version. It is no longer a finding: it is
+    not in `findings[]` or `discarded_claims`, it is never put to an advisor, and the gate,
+    grade and health read as if the scanner had not said it.
+  - The report says what was left out, per manifest: `meta.coverage.tools_unpinned`, and one
+    line in the summary and the HTML page, with the packages, the number of advisories and up
+    to 20 advisory ids. Certification is unchanged.
+  - An advisory with no fix is true of whatever version gets installed, so it stays a
+    finding: a malicious-package record (`MAL-…`), or one whose range for the package never
+    ends. Only an advisory whose ranges for the package all end (`fixed`, `last_affected` or
+    `limit`) is left out; one whose ranges cannot be read stays.
+  - Only osv-scanner's PyPI rows from a `.txt` requirements manifest at exactly `0.0.0`. A
+    requirement really pinned at `==0.0.0` (or `===0.0.0`) is kept. Lockfiles, other
+    ecosystems and other scanners are untouched.
+  - To have an unpinned requirement audited, pin it.
+- **A scanner finding in a test path or a dev-only manifest no longer decides the gate by which
+  way its advisor leaned (#3755).** Whether a path is a test path is a fact, but each advisor
+  decided it again ("or is it test scaffolding"). In the 5.4.0 sweep one repository failed its
+  gate in every run on private keys under a test directory, each confirmed in only some runs, and
+  another's only CRITICAL, an advisory in a test-tooling lockfile, was confirmed in five runs and
+  rejected in the sixth, which graded two bands higher.
+  - The controller now states the fact at ingest, as `tool_evidence.path_context`: `test` under
+    a test directory (`test`, `tests`, `spec`, `__tests__`, `e2e`, `testdata`, `fixtures`,
+    `__fixtures__`), `dev_manifest` for a dependency advisory in a manifest under one or in a
+    development requirements file. It is decided from the path inside the review root.
+  - A requirements file is dev-only only when every file it includes (`-r`, `-c`, followed to
+    the end) is dev-only too. `requirements-dev.txt` holding `-r requirements-prod.txt` is not
+    marked: the scanner labels production's advisories with the file it was pointed at. When
+    the included files cannot all be read, there is no mark.
+  - The advisor is told the fact as settled, and judges only whether the claim is true of what
+    is at the location.
+  - **The rule (owner's ruling, 2026-11-23).** In `--security standard` such a finding is
+    reported and not gate-eligible: out of the gate, the grade and health. In `--security
+    redteam` it gates only when CRITICAL or secret-class (#1578 policy C). Severity is unchanged.
+  - The report shows it: the row carries `gate: {"eligible": false, "rule": ...}`,
+    `meta.coverage.tools_context_not_gated` counts per rule, and the summary and HTML say so.
+  - **This changes results.** A run that failed its gate only on scanner findings in test
+    paths now passes in standard mode; use `--security redteam` to gate on secrets and
+    CRITICALs there.
+  - A reviewer's own claim at the same line as such a scanner finding stays a separate row.
+    Merged into one, the scanner finding was in the gate whenever the claim was the more severe.
+  - Not covered: a file only named like a test, an agent's own finding in a test path, and
+    dev-only packages inside a shared lockfile.
+- **A run's paths are settled once per invocation (#3779, part 2).** Every path lookup read
+  `run-manifest.json` again, and a failed read meant "no manifest": the flat `.panopticon/` path,
+  with no error. One failed read in the middle of synthesis sent the synthesize step to
+  `.panopticon/report.json` while the driver checked the tagged report of an earlier attempt
+  and then pointed the flat link at it.
+  - `driver run` now reads the manifest once, when it starts or resumes the run, and uses that
+    run's tag for every path until it returns. `driver loop` does so in each step and keeps the
+    last step's tag between steps; `driver persist` reads it once for its paths. A phase
+    function called directly, outside the driver, reads the manifest on every lookup as before.
+  - **A new run does not take a tag an earlier run's files already use.** The tag holds eight
+    characters of the run id, so two runs sharing them, with one host, mode, scope and date,
+    shared every durable file name, and one could take the other's report for its own. A new run
+    whose tag is on disk (`runs/<tag>` or any `<tag>-*` file) draws another id before it writes
+    its manifest. After eight draws it stops with the reason.
+- **Two drivers can no longer work on one review root at the same time (#3779, part 1).** Nothing
+  stopped a second `driver run`, `loop` or `setup` on a root where one was already running. Each
+  reads `.panopticon/`, decides and writes, so the second acted on what the first was changing: a
+  second driver's `--reset` deleted the run folder under the first, and a driver that woke after
+  a newer run had finished set that run's report aside.
+  - Each of the three verbs now holds a lock on the review root from before it first reads
+    `.panopticon/` until it returns. A second one changes nothing and ends in `error`: `another
+    driver is running on this review root (pid <n>, `driver loop`, since <time>): wait for it to
+    finish, or stop it, then run again`.
+  - The lock is `flock` on a file under `$PANOPTICON_STATE_DIR/locks/`, outside the reviewed tree,
+    named by the root directory's device and inode numbers: a link to the root, or the same
+    directory typed in another letter case, is the same lock. The operating system releases it
+    when the process exits, so a killed driver leaves no stale lock.
+  - **The state directory must now be writable** for `run`, `loop` and `setup`. A read-only one,
+    from which the stamp key alone could be read, is refused with the reason.
+  - The driver's child steps hold the same lock. A synthesis step that outlives a killed driver
+    keeps the root until it exits, so a retry cannot start beside it; the refusal names its pid
+    and says `kill <pid>`. Reviewer agents and scanner containers never hold the lock.
+  - A lock that cannot be used (a state directory that cannot be written, is not yours, or is on
+    a filesystem that refuses `flock`) stops the driver before it touches the tree, with the
+    reason and the remedy.
+  - Not covered: `driver persist`, `driver readiness` and `driver migrate-config` take no lock,
+    nor does an entry script run by hand (`synthesize.py`, `discovery.py`,
+    `devtools/replay_report.py`). Two state directories (two machines or two users on one shared
+    tree) do not exclude each other. A lock file deleted or replaced while it is held lets a
+    second driver in, and so does replacing the root directory itself.
+- **A tool finding is no longer dropped because its location spells a fixture, vendored or
+  generated directory it is not in (#3771).** Suppression by path name read the scanner's reported
+  location as text. A location carrying URI syntax or dot segments, such as
+  `#/tests/fixtures/Cargo.lock`, `tests/fixtures/../../Cargo.lock` or its percent-escaped form,
+  spelled a suppressed directory around a file that is not in one, and a HIGH finding there was
+  dropped as `fixture-corpus`. The same held for vendored directories, virtualenvs, run artifacts
+  and bytecode, and for an operator's `exclude_paths:` globs.
+  - Suppression and exclusion by path now apply only to a plain path: no `..` segment, no `%`,
+    `?`, `#`, backslash or control character, and no leading scheme or drive. A finding at any
+    other location is kept and reported.
+  - Plain paths are suppressed as before, including `./vendor/lib.js` and names with spaces,
+    `@`, `+` or non-ASCII letters.
+- **A synthesis retry that dies without writing a report no longer ends the run on an earlier
+  attempt's (#3769).** The driver took any usable report at the run's report path for the one its
+  synthesize step had just written. When an attempt had published a report and then not finished
+  (an artifact that failed validation, a marker that could not be cleared, an interrupt), the
+  retry's step could die before writing anything, with an uncaught exception (status 1) or a
+  refusal (status 2), and the driver read that as a gate FAIL or INCONCLUSIVE beside a report:
+  it cleared its retry marker and finished `complete` on the earlier attempt's verdict. A status 4
+  without a report ended in `error`, with `.panopticon/report.json` pointed at the earlier report.
+  #3706 closed this for status 3 and for statuses outside the list.
+  - Before the step runs, the driver now moves what an earlier attempt published (the report,
+    its HTML page, the X0X and its failure log) into `.panopticon/runs/<tag>/earlier-attempt/`.
+    A report found afterwards is this attempt's. A step that publishes none ends the run in
+    `error`, with the retry marker kept, whatever its status. The earlier files are kept in the
+    run folder, which `--reset` clears; a later retry replaces them.
+  - **A new run whose synthesis fails no longer leaves `.panopticon/report.json` on the run
+    before it (#3778).** The flat `report.json` and `report.json.html` links stayed on the
+    previous run's report, beside this run's `error`, so a reader of the flat path read another
+    run's verdict. The driver now removes both links first, before anything is moved and
+    whatever they point at. Until the attempt publishes, the two paths do not exist. The
+    previous run's tag-named files are not touched. A regular file at a flat name, as a
+    pre-5.1 run left, is moved with the earlier attempt's files.
+  - A name that cannot be looked at, a link that cannot be removed or a file that cannot be
+    moved stops the attempt before the step runs, with the reason, for example
+    `synthesize could not set aside an earlier attempt's <file>: <reason>`. Only "no such
+    file" counts as nothing there. Only regular files are moved. A link, a directory or a FIFO
+    at a name the step publishes at is left for the step, which refuses it as before, and the
+    driver takes no report through a link.
+  - Not changed: split parts and a discarded-claims file of the earlier attempt stay where they
+    are, since only a report names them. A split report that was set aside cannot be read whole
+    from there.
+
+- **No run id, no certification (#3766).** A `synthesize` call that is given a tools directory
+  and no `--run-id` has nothing that binds the directory's scanner output to it. Such a call could
+  read PASS, certified: with no `tools-manifest.json` a scanner nobody requested could fail
+  (unparseable output, an adapter that raised, pip-audit's empty capture when it refuses to audit)
+  and not count, and with a manifest the manifest's own lists decided what was required.
+  - **This changes a verdict that was PASS.** A call with a tools directory that is there, without
+    `--tools-skipped` and without a run id, never certifies tool coverage. It reports the new
+    `meta.integrity.tools_run_unbound: true` and `summary.coverage_certified: false`. The gate is
+    INCONCLUSIVE (exit 2) unless a finding already makes it FAIL (exit 1) or `--fail-on off`
+    turns it off (exit 0). An empty `--run-id ""` is read as no run id: the driver sends it for a
+    run manifest that carries no `run_id`.
+  - Findings are still ingested and reported, and `meta.coverage` still says what was produced,
+    failed or absent. A hand `run_tools.py` + `synthesize.py` pair has no run id and reads
+    INCONCLUSIVE for coverage. A certified result comes from a driver run, which passes the run
+    id.
+  - Not changed by this rule: a run with a run id; a `--tools-skipped` run; a call with no tools
+    directory, or one that is not there. A tools directory that cannot be listed is a separate
+    change, below, and applies to each of these that is given one. A tools manifest is looked for
+    in the run directory (`--run-dir`, or the directory of `--groups`), never in the tools
+    directory. A `tools-manifest.json` inside `--tools-dir` is read as a JSON file with no
+    registered adapter.
+  - Two existing tests asserted the old exit code of such a hand call and now assert exit 2:
+    `TestReport.test_main_tools_exclude_and_fixture_prune_wired_end_to_end` (was 0 or 1) and
+    `TestToolsDirIntegration.test_direct_run_without_root_reclassifies_against_the_ingest_root`
+    (was 0). Twelve more keep every assertion and run with a run id and its receipt, as the
+    driver's runs do (`TestRedteamGatesVendoredToolFindings`, and
+    `test_valid_zero_finding_output_still_certifies` in `TestUnusableScannerCertification`).
+  - With no manifest, every registered adapter with a `failed` disposition is now named as lost
+    coverage, `produced_unusable` in `meta.coverage.divergence.tools`. A `.json` or `.sarif` file
+    with no registered adapter is listed as before and is not named there.
+  - **A tools directory that cannot be listed is lost coverage.** A `--tools-dir` whose entries
+    cannot be read looked like a directory with no scanner output, and the run was certified. It
+    now reports the new `meta.integrity.tools_dir_unlistable` (the directory and the error,
+    redacted, on one line) and is not certified, on every path: with a run id, without one, and
+    with `--tools-skipped`, which was PASS, certified, and is INCONCLUSIVE. With a run id and its
+    manifest, the scanners the manifest selected are still `requested_absent`, as before. This is
+    any failure to list it except "no such file" when the directory is opened. An error part way
+    through the entries counts, "no such file" included (that path was a traceback and no report).
+    A directory that is not there is unchanged. The directory is listed once, and that listing is
+    the one both the ingest and the report use. The report schema gains the key.
+  - Tool names on the summary's coverage line are spelled on one line, control characters
+    escaped.
+  - Exposure: a driver run always passes a run id unless its run manifest has lost the key, so
+    in practice this was a standalone `synthesize` call. The output guide says what such a call
+    reports.
+
+- **A local Python package with an over-long version number stays with the advisor (#3776).** A
+  version holding a number past Python's integer digit limit (more than 4,300 digits) cannot be
+  compared with other spellings of the same release, so a registry copy spelled differently was
+  never found and the local package's advisory was confirmed as first-party. Such an identity is
+  now unknown, for that package alone; the rest of the lock is read as before. Also pinned by a
+  test, with no change in behaviour: a registry copy is recognised as the same release across
+  spellings of the package name (`lib-x` and `Lib_X`).
 - **A target whose path holds `[`, `*` or `?` is reviewed like any other (#3701).** The run looked
   for its own files with `glob`, and passed the run folder's path as part of the pattern. Under a
   review root such as `repo[x]/`, `[x]` was read as a character class, so nothing matched: the

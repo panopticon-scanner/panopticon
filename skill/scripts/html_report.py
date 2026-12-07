@@ -7,6 +7,7 @@ import html
 import json
 import re
 
+import scripts.advisory_data as advisory_data
 import scripts.config_schema as config_schema
 import scripts.evidence as evidence
 import scripts.evidence_sections as evidence_sections
@@ -68,7 +69,6 @@ h2 { font-size: 18px; font-weight: 600; }
 .sev-medium { background: #b98d28; color: #131418; }
 .sev-low { background: #3d6da8; color: #faf8f2; }
 .sev-info { background: #4e6375; color: #faf8f2; }
-.badge.grade { background: transparent; color: var(--accent); border: 1px solid var(--accent-border); }
 .badge.health { background: transparent; color: var(--muted); border: 1px solid var(--border2); }
 .health-basis { margin-top: .45rem; color: var(--muted); font-size: .78rem; }
 /* Health explainer. CSS-only, and keyed on :focus-within as well as :hover so it
@@ -287,19 +287,14 @@ _JS = """(function () {
 _JS_SHA256 = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).decode("ascii")
 
 
-def _grade_badge(summary):
-    """The grade badge text. #490: never the literal "None", and an uncertified grade says
-    PROVISIONAL. #1495: a letter held back as `provisional_grade` (an incomplete panel, a
-    non-default scan profile) is shown with that label, as the terminal summary shows it."""
-    certified, provisional = summary.get("overall_grade"), summary.get("provisional_grade")
-    letter = certified or provisional or "-"
-    held = (not certified and bool(provisional)) or summary.get("coverage_certified") is False
-    # #3667: undone verify work is named beside the letter, as in the terminal.
-    reasons = render_mod.shortfall_list(summary) if held else []
-    # #3652: the band letter a confirmed CRITICAL/HIGH lowered, beside the cap.
-    cap = grading.grade_cap_note(summary) if letter != "-" else None
-    qualifiers = (["provisional"] if held else []) + reasons + ([cap] if cap else [])
-    return letter + (" (%s)" % "; ".join(qualifiers) if qualifiers else "")
+def _health_badge(summary):
+    """The health badge text (#3672: the headline, where the letter was): "63.2 / 100",
+    or "n/a" when the report has no score, never the literal "None" (#490). A result held
+    back (#1495: an incomplete panel, a non-default scan profile; #3667: undone verify
+    work, named) or one whose coverage is not certified says PROVISIONAL beside the score,
+    as the letter did."""
+    held = render_mod.held_back(summary) or summary.get("coverage_certified") is False
+    return "Health: " + render_mod.health_score_text(summary, held)
 
 
 def _escape(value):
@@ -552,6 +547,15 @@ def _gate_mode_label(meta):
     return " (%s)" % _escape(mode) if mode else ""
 
 
+def _render_delta_review_note(report):
+    """#3736: the one thing said of a report an earlier build made by a delta review.
+    Fixed text (`render.DELTA_REVIEW_NOTE`); nothing from the report is drawn."""
+    if not render_mod.was_delta_review(report):
+        return ""
+    return ("<div class='not-certified' role='note'>Delta review: %s</div>"
+            % _escape(render_mod.DELTA_REVIEW_NOTE))
+
+
 def _render_header(report):
     meta = report.get("meta", {})
     summary = report.get("summary", {})
@@ -566,20 +570,18 @@ def _render_header(report):
         *("<div class='gate-notice' role='alert'>%s</div>" % _escape(notice)
           for notice in config_schema.gate_notices(summary, meta.get("config"))),
         "<div class='badges'>",
-        # #490: a report with no grade must not render the literal "None",
-        # and an uncertified grade is PROVISIONAL, not settled.
-        f"<span class='badge grade'>Grade: {_escape(_grade_badge(summary))}</span>",
-        f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",
-        f"<span class='badge {_gate_class(summary.get('gate', 'OFF'))}'>Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>",
     ]
-    # Health never affects the gate (#1057). Across six calibration targets every grade was D/F while
-    # health ranged 35.68-70.45, too small a sample for healthy/fair/poor bands, so the number and
-    # inputs show how much of the measured codebase is clean without a qualitative label.
+    # #3672: the health score leads; no letter. Health never affects the gate (#1057). Across
+    # six calibration targets health ranged 35.68-70.45, too small a sample for
+    # healthy/fair/poor bands, so the number and inputs show how much of the measured
+    # codebase is clean without a qualitative label.
     health = summary.get("health")
-    if isinstance(health, dict) and health.get("score") is not None:
+    if not (isinstance(health, dict) and health.get("score") is not None):
+        parts.append("<span class='badge health'>%s</span>" % _escape(_health_badge(summary)))
+    else:
         parts.append(
             "<span class='health-help'>"
-            "<span class='badge health'>Health: %s / 100</span>"
+            "<span class='badge health'>%s</span>"
             "<button type='button' class='health-q' aria-label='What is the health score?'>?</button>"
             "<span class='health-pop' role='note'>"
             "<b>Health</b> is the share of the reviewed codebase not under "
@@ -593,20 +595,27 @@ def _render_header(report):
             "Each finding contributes its weight multiplied by the lines it spans%s, "
             "so a wide CRITICAL costs far more than a one-line LOW."
             "<span class='hp-note'>Counts gate-eligible findings only &mdash; "
-            "rejected and unverified ones do not drag it down. It is reported "
-            "beside the grade but <b>never affects the gate</b>: the letter grade "
-            "is a worst-severity rollup and stays the pass/fail signal, while "
+            "rejected and unverified ones do not drag it down. It "
+            "<b>never affects the gate</b>: the gate is the pass/fail signal and "
+            "keys on the severity of confirmed findings, while "
             "health shows how localised the damage is. There are deliberately no "
             "healthy/fair/poor bands yet &mdash; too few measured codebases to "
             "draw thresholds honestly.</span>"
             "</span></span>" % (
-                _escape(str(health["score"])),                      # badge
+                _escape(_health_badge(summary)),                    # badge
                 _escape("{:,}".format(health.get("total_loc", 0))),
                 _escape("{:,}".format(health.get("weighted_defect", 0))),
                 _escape(str(health["score"])),                      # popover
                 _escape(" (at most %s)" % cap if isinstance(cap := health.get("span_cap"), int) else "")))
-    parts.append("</div>")
-    # #3528: this stays in the header, beside every displayed letter/score.
+    parts.extend([
+        f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",
+        f"<span class='badge {_gate_class(summary.get('gate', 'OFF'))}'>Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>",
+        "</div>"])
+    # #3750: what the unconfirmed findings would do to the score, under the badges.
+    unconfirmed = render_mod.unconfirmed_text(summary)
+    if unconfirmed:
+        parts.append("<div class='unconfirmed-note'>Unconfirmed: %s</div>" % _escape(unconfirmed))
+    # #3528: this stays in the header, beside every displayed score.
     # Older report envelopes remain renderable and say why no basis exists.
     parts.append("<div class='health-basis'>%s</div>" % _escape(
         health_basis.rendered_note(health)))
@@ -620,11 +629,18 @@ def _render_header(report):
             for sentence in integrity_messages.sinking_sentences(meta.get("integrity")))
         parts.append("<div class='not-certified'>NOT CERTIFIED &mdash; %s%s</div>"
                      % (_escape(note), details))
-    elif (summary.get("provisional_grade") and not summary.get("overall_grade")
-          and summary.get("coverage_note")):
-        # #1495: certified coverage, letter held back (a non-default scan profile).
-        parts.append("<div class='provisional-grade'>%s</div>"
+    elif render_mod.held_back(summary) and summary.get("coverage_note"):
+        # #1495: certified coverage, result held back (a non-default scan profile).
+        parts.append("<div class='provisional-health'>%s</div>"
                      % _escape(summary["coverage_note"]))
+    elif render_mod.coverage_note_text(summary):
+        # #3672 (from #3648): a certified run's note, which only the JSON showed.
+        parts.append("<div class='coverage-note'>Coverage note: %s</div>"
+                     % _escape(render_mod.coverage_note_text(summary)))
+    # #3736: a report made by a delta review, before that was removed. Appended only
+    # when there is one: an empty part is an empty line on every other page.
+    if _render_delta_review_note(report):
+        parts.append(_render_delta_review_note(report))
     # #3667: the JSON report beside this page was split; say where its findings sit.
     split = render_mod.parts_line(report)
     if split:
@@ -661,10 +677,15 @@ def _render_header(report):
     parts.append(_render_test_inventory(meta))
     # #2013: what the TARGET's own git config would have run, and did not.
     parts.append(_render_suppressed_git_drivers(meta))
+    # #3798: how old the scanners' advisory data was. Appended only when there is a
+    # block, so every other page is unchanged.
+    parts.extend(_render_advisory_data(meta))
     # #1701: the gated count first -- a suppression that moved this run's gate
     # outranks one that did not.
     parts.append(_render_suppressed_gated_tools(meta))
     parts.append(_render_suppressed_tools(meta))
+    parts.append(_render_context_not_gated(meta))
+    parts.append(_render_unpinned(meta))
     parts.append(_render_sec_carve_out(meta))   # #1757: ABOVE, as the md ranks it
     parts.append(_render_excluded_tools(meta))
     parts.append(_render_model_fallbacks(meta))   # #3582
@@ -840,6 +861,21 @@ def _render_test_inventory(meta):
                "one of these groups" if len(flagged) > 1 else "this group"))
 
 
+def _render_advisory_data(meta):
+    """The advisory-data line, and the warning above it when a source is stale or of
+    unknown age (#3798). Both are this module's fixed words around dates
+    `advisory_data` rebuilt from the block; nothing of the block is copied. A warning,
+    not a failure: it uses no failure styling and moves nothing."""
+    block = (meta.get("coverage") or {}).get("advisory_data") if isinstance(meta, dict) else None
+    dates = advisory_data.line(block)
+    if not dates:
+        return []
+    stale = advisory_data.warning(block)
+    found = ["<div class='coverage' role='note'>Advisory data warning: %s</div>" % _escape(stale)
+             ] if stale else []
+    return found + ["<div class='coverage'>Advisory data: %s</div>" % _escape(dates)]
+
+
 def _render_suppressed_git_drivers(meta):
     """#2013: the TARGET's own Git driver commands this scan ran with emptied.
 
@@ -853,9 +889,7 @@ def _render_suppressed_git_drivers(meta):
     worktree; the probe never checks anything out). A clean filter is what makes
     the index blob equal the worktree, so with it emptied git compares raw
     worktree bytes against a filtered index blob: paths under a suppressed
-    driver compare as modified, dirtiness for them is unknown, and a delta may
-    include them. On a delta-scoped run that also sinks certification -- the
-    caveat is in `meta.integrity` and the note says so.
+    driver compare as modified, and dirtiness for them is unknown.
 
     KEYS only, never values: a driver's value is a command line the target
     authored. The key carries a target-authored subsection, so it is escaped.
@@ -882,8 +916,7 @@ def _render_suppressed_git_drivers(meta):
     return ("<div class='coverage'>Target git drivers suppressed: %d (%s) "
             "&mdash; the reviewed tree configured these commands and this scan "
             "ran with them emptied: paths under a suppressed driver compare as "
-            "modified, so dirtiness for them is unknown and a delta may "
-            "include them</div>"
+            "modified, so dirtiness for them is unknown</div>"
             % (len(labels), ", ".join(_escape(label) for label in labels)))
 
 
@@ -991,6 +1024,35 @@ def _suppressed_rows(value):
             and not isinstance(n, bool) and n > 0]
 
 
+_UNPINNED_BLOCK = ("<div class='coverage'>Unpinned requirements (<code>%s</code>): %s. These "
+                   "are not findings: pin the requirement to have it audited</div>")
+
+
+def _render_unpinned(meta):
+    """#3749: the advisories a scanner matched against a version nobody has, per
+    manifest. The sentences are `synth.render.unpinned_rows`', so the page and the
+    terminal say the same thing; everything in them is escaped here."""
+    rows = render_mod.unpinned_rows((meta.get("coverage") or {}).get("tools_unpinned"))
+    return "".join(_UNPINNED_BLOCK % (html.escape(tool), html.escape(sentence))
+                   for tool, sentence in rows)
+
+
+def _render_context_not_gated(meta):
+    """#3755: scanner findings that ARE in the table and that this run's gate did not
+    count, because of where they are. The rule names are the controller's own two; the
+    rows are read as tolerantly as the suppression blocks' are."""
+    rows = _suppressed_rows((meta.get("coverage") or {}).get("tools_context_not_gated"))
+    if not rows:
+        return ""
+    total = sum(n for _rule, n in rows)
+    return ("<div class='coverage'>Not counted toward the gate: %d scanner finding%s in a "
+            "test path or dev-only manifest %s reported and not counted toward the gate "
+            "or health (%s). <code>--security redteam</code> counts those that are "
+            "CRITICAL or secret-class</div>"
+            % (total, "" if total == 1 else "s", "is" if total == 1 else "are",
+               "; ".join("<code>%s</code>: %d" % (html.escape(rule), n) for rule, n in rows)))
+
+
 def _render_suppressed_gated_tools(meta):
     """#1701: what was withheld from `findings[]` and set THIS RUN's gate anyway.
 
@@ -1005,7 +1067,7 @@ def _render_suppressed_gated_tools(meta):
     return ("<div class='coverage'>Tool findings suppressed but GATED: %s "
             "&mdash; withheld from the report body by controlled source-scope "
             "rules, and counted toward <strong>this run's</strong> gate, "
-            "risk level and health grade anyway "
+            "risk level and health anyway "
             "(<code>--security redteam</code>, and CRITICAL or secret-class "
             "per #1578 policy C). A gate verdict here may rest on "
             "findings this report does not list</div>"
@@ -1095,17 +1157,20 @@ def _render_compare_summary(label, report):
     host_caps, excluded_tools = _render_host_capabilities(meta), _render_excluded_tools(meta)
     carve_out = (tool_cleanup.html_block(meta, _escape) + _render_targeted_review(meta)
                  + _render_sec_carve_out(meta))
+    # #3736: on its own line when there is one, and no line at all when there is not.
+    delta_note = _render_delta_review_note(report)
+    delta_note = "\n" + delta_note if delta_note else ""
     return f"""
 <div class="compare-panel">
 <h3>{_escape(label)}</h3>
 {"".join("<div class='gate-notice' role='alert'>%s</div>" % _escape(notice)
          for notice in config_schema.gate_notices(summary, meta.get("config")))}
 <div class="badges">
-<span class="badge grade">{_escape(_grade_badge(summary))}</span>
+<span class="badge health">{_escape(_health_badge(summary))}</span>
 <span class="badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}">Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>
 <span class="badge {_gate_class(summary.get('gate', 'OFF'))}">Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>
 </div>
-<div class="health-basis">{_escape(health_basis.rendered_note(summary.get('health')))}</div>
+<div class="health-basis">{_escape(health_basis.rendered_note(summary.get('health')))}</div>{delta_note}
 <div class="stat-minis">{stat_cards}</div>
 {host_caps}
 {carve_out}
@@ -1296,6 +1361,29 @@ def _render_dashboard(report):
 """
 
 
+def _severity_notes(finding):
+    """#3754: what the page says beside a finding's severity -- lowered to its code's
+    domain ceiling, rated above its reviewer's domain range, or assessed by the
+    advisor (recorded, not applied). Each is a `<dt>/<dd>` pair, escaped."""
+    out = []
+    ceiling = finding.get("severity_ceiling")
+    if isinstance(ceiling, dict):
+        out.append("<dt>Severity</dt><dd>%s rated %s, above the %s ceiling of %s for its "
+                   "code's domain; held to %s</dd>" % tuple(_escape(str(x)) for x in (
+                       "Reviewer", ceiling.get("from"), ceiling.get("domain"),
+                       ceiling.get("ceiling"), ceiling.get("ceiling"))))
+    outside = finding.get("severity_outside_range")
+    if isinstance(outside, dict):
+        out.append("<dt>Severity</dt><dd>Rated above the %s range (its ceiling is %s); no "
+                   "catalog code, so left as rated</dd>" % (
+                       _escape(str(outside.get("domain"))), _escape(str(outside.get("ceiling")))))
+    assessed = finding.get("severity_assessed")
+    if isinstance(assessed, dict):
+        out.append("<dt>Advisor's severity</dt><dd>%s: %s (recorded, not applied)</dd>" % (
+            _escape(str(assessed.get("severity"))), _escape(str(assessed.get("reason")))))
+    return out
+
+
 def _render_card(finding, delta=None):
     loc = finding.get("location") or {}
     where = f"{_escape(loc.get('file', '?'))}:{_escape(loc.get('line_start', '?'))}"
@@ -1318,6 +1406,7 @@ def _render_card(finding, delta=None):
         value = finding.get(key)
         if value:
             details.append(f"<dt>{label}</dt><dd>{_escape(value)}</dd>")
+    details.extend(_severity_notes(finding))
 
     # #1638 P16: when the adversarial backup could not reach the files it needed, say so
     # in the artifact a person opens -- else a CONFIRMED finding's second opinion is
@@ -1680,6 +1769,41 @@ def _render_findings(report):
 """
 
 
+def _render_rejected_scanner_findings(listed):
+    """#3756: scanner findings of HIGH and above that an advisor rejected, from
+    `meta.rejected_scanner_findings`. Open, not collapsed: a rejection removes the
+    finding from the gate, so the operator should see whose word did it."""
+    if not isinstance(listed, dict) or not listed.get("rows"):
+        return ""
+    rows, count = listed["rows"], listed.get("count") or len(listed["rows"])
+    items = []
+    for row in rows:
+        hits = row.get("occurrences") or 1
+        line = row.get("line_start")
+        items.append(
+            "<li><span class='sev sev-%s'>%s</span> <strong>%s</strong> "
+            "<code>%s:%s</code> <span class='muted'>%s %s%s</span>"
+            "<div class='integrity-note'>Advisor: %s</div></li>" % (
+                _escape(str(row.get("severity", "")).lower()), _escape(row.get("severity", "")),
+                _escape(row.get("title", "")), _escape(row.get("file") or "?"),
+                _escape(line if line is not None else "?"), _escape(row.get("tool", "")),
+                _escape(row.get("rule", "")), ", %d hits" % hits if hits > 1 else "",
+                _escape(row.get("reasoning") or "no reasoning given")))
+    more = ("<p class='muted'>... and %d more, under Discarded claims.</p>"
+            % (count - len(rows)) if count > len(rows) else "")
+    return f"""
+<section class="findings rejected-scanner-findings">
+<h2>Rejected scanner findings <span class='count'>({count})</span></h2>
+<p>An advisor answered REJECTED, so these HIGH and CRITICAL scanner findings are not
+counted by the gate or health. Each is one advisor's reading; check it.</p>
+<ul>
+{"".join(items)}
+</ul>
+{more}
+</section>
+"""
+
+
 def _render_discarded_claims(discarded):
     if not discarded:
         return ""
@@ -1721,6 +1845,8 @@ def render(report, compare_report=None):
             _render_header(report)
             + _render_dashboard(report)
             + _render_findings(report)
+            + _render_rejected_scanner_findings(
+                (report.get("meta") or {}).get("rejected_scanner_findings"))
             + _render_discarded_claims(report.get("discarded_claims", []))
         )
         title = f"Panopticon — {report.get('meta', {}).get('target', 'report')}"

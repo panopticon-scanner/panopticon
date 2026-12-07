@@ -717,17 +717,34 @@ def _pep440_parts(text):
     return (int(epoch), tuple(release), pre, post, dev, local)
 
 
-def _pep440_key(version):
-    """A comparison key under which PEP 440-equal spellings agree (``1.2.0-rc1`` and
+def _pep440_keyed(version):
+    """``(key, unkeyable)`` for a version.
+
+    The key is one under which PEP 440-equal spellings agree (``1.2.0-rc1`` and
     ``1.2rc1``). Only used to find ambiguity, never to confirm: an unparseable version
     keys as its own lower-cased text, as does one with a number past Python's int()
-    digit limit, so it fails closed for that identity alone, not the whole lock."""
+    digit limit, so the lock still parses.
+
+    ``unkeyable`` (#3776) is true for that second case alone. Under its own text for
+    a key, another spelling of the same release (``<huge>`` and ``<huge>.0``) is a
+    different key, so its twins cannot be looked for. A version that is simply not
+    PEP 440 has no other spelling to find."""
     text = version.strip().lower()
     try:
         parts = _pep440_parts(text[1:] if text.startswith("v") else text)
     except ValueError:
-        return text
-    return text if parts is None else parts
+        return text, True
+    return (text if parts is None else parts), False
+
+
+def _pep440_key(version):
+    return _pep440_keyed(version)[0]
+
+
+#: #3773: the same two normalisers, for `advisory_groups.release_key`: one rule for when
+#: two spellings are one PyPI release, here and there.
+pep503_name = _pep503
+pep440_keyed = _pep440_keyed
 
 
 def _pep508_name(name):
@@ -927,6 +944,9 @@ def _python_package_origins(lock_path, target_root, cache: IngestCache):
         # only makes the identity ambiguous.
         if len(spellings[(identity[0], _pep440_key(identity[1]))]) > 1:
             found[identity].add("unknown")
+        # #3776: nor is an identity whose twins could not be looked for.
+        if _pep440_keyed(identity[1])[1]:
+            found[identity].add("unknown")
     origins.update(found)
     return origins
 
@@ -963,6 +983,10 @@ def _advisory_package(finding):
     title = finding.get("title")
     match = _TRIVY_PACKAGE.search(title) if isinstance(title, str) else None
     return (match.group(1), match.group(2)) if match else None
+
+
+#: The advisory's (package, version), for a caller outside this module (#3755).
+advisory_package = _advisory_package
 
 
 def mark(findings, target_root, cache: IngestCache):
@@ -1018,27 +1042,36 @@ def _mark_finding(finding, target_root, cache):
         return
     if not _ecosystem_agrees(tool, tool_evidence, os.path.basename(lock_path)):
         return                         # #3760: decided before the lock is read
-    if os.path.basename(lock_path) == "Cargo.lock":
-        ecosystem, member = "Cargo", "workspace/path member"
-        origins = _cargo_package_origins(lock_path, target_root, cache).get(package, set())
-    elif os.path.basename(lock_path) in PYTHON_LOCKS:
-        # #3623: as for npm, only the review root's own lock and only scanners that
-        # report an installed version (pip-audit audits an environment, not the lock).
-        if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
-            return
-        ecosystem, member = "Python", "workspace/path package"
-        origins = _python_package_origins(lock_path, target_root, cache).get(
-            (_pep503(package[0]), package[1]), set())
-    else:
-        # #3639 review: only the review root's own lock is the reviewed project -- a
-        # shrinkwrap npm published inside a tarball (`node_modules/x/`) or a vendored
-        # project's lock is somebody else's root. Members are proved through the root
-        # lock's links. And only scanners that report an INSTALLED version: npm-audit's
-        # `vulnerable_versions` is a range, which may happen to equal one version.
-        if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
-            return
-        ecosystem, member = "npm", "workspace/local package"
-        origins = _npm_package_origins(lock_path, target_root, cache).get(package, set())
+    touched = cache.unstable_touches
+    try:
+        if os.path.basename(lock_path) == "Cargo.lock":
+            ecosystem, member = "Cargo", "workspace/path member"
+            origins = _cargo_package_origins(lock_path, target_root, cache).get(package, set())
+        elif os.path.basename(lock_path) in PYTHON_LOCKS:
+            # #3623: as for npm, only the review root's own lock and only scanners that
+            # report an installed version (pip-audit audits an environment, not the lock).
+            if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
+                return
+            ecosystem, member = "Python", "workspace/path package"
+            origins = _python_package_origins(lock_path, target_root, cache).get(
+                (_pep503(package[0]), package[1]), set())
+        else:
+            # #3639 review: only the review root's own lock is the reviewed project -- a
+            # shrinkwrap npm published inside a tarball (`node_modules/x/`) or a vendored
+            # project's lock is somebody else's root. Members are proved through the root
+            # lock's links. And only scanners that report an INSTALLED version: npm-audit's
+            # `vulnerable_versions` is a range, which may happen to equal one version.
+            if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
+                return
+            ecosystem, member = "npm", "workspace/local package"
+            origins = _npm_package_origins(lock_path, target_root, cache).get(package, set())
+    except Exception:
+        # #3765: an origin reader that fails after a file was seen changing (a later
+        # entry of the lock is malformed, say) still denied this advisory, and the
+        # unstable read is counted here, where it happened. Left to the line below,
+        # it was never reached, and the disposition said no file had changed.
+        cache.unstable_denials += cache.unstable_touches > touched
+        raise
     if origins != {evidence.FIRST_PARTY_PACKAGE_ORIGIN}:
         # #3765: count it when an unstable read was involved -- the lock's own, or a
         # manifest consulted for this identity.

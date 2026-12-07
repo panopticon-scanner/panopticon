@@ -76,6 +76,18 @@
       "items": {
         "type": "string"
       }
+    },
+    "judged_loci": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "covers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -87,6 +99,8 @@
     "explored",
     "references",
     "citations",
-    "missing_evidence"
+    "missing_evidence",
+    "judged_loci",
+    "covers"
   ]
 }

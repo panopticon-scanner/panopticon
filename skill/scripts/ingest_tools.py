@@ -8,12 +8,14 @@ adapter are skipped with a diagnostic. Adapters own their third-party imports.
 """
 import json
 import os
+import re
 import sys
+from typing import Any, NamedTuple
 
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
-from scripts.tools import ADAPTERS
-from scripts.tools.base import ingest_policy_cv, strip_ansi, target_root_cv
+from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
+from scripts.tools.base import inert_text, ingest_policy_cv, strip_ansi, target_root_cv
 from scripts.tools.sarif_utils import (
     CWE_TAG,
     CVE_TAG,
@@ -81,32 +83,67 @@ MAX_UNBOUND_OUTPUT_NAMES = 100
 _OUTPUT_SUFFIXES = (".sarif", ".json")
 
 
-def _output_files(tools_dir, allowed_outputs=None, unbound_out=None):
+class ToolsListing(NamedTuple):
+    """One look at a tools directory: capture basenames, or why there are none.
+
+    `error` is the `OSError` that ended the listing, at the open or while the
+    entries were read; `names` is then empty, because half a listing is not what
+    the directory holds. Everyone who judges the directory reads this one answer
+    (#3766): a second look can disagree with the first."""
+    names: tuple
+    error: Any = None
+    # True only for "no such file" from the OPEN. Every other failure is a directory
+    # that is there, or may be, and could not be read -- including a "no such file"
+    # met while the entries were read, which is a directory that was there.
+    missing: bool = False
+
+
+def list_tools_dir(tools_dir):
+    """The capture-shaped basenames in `tools_dir`, sorted: not hidden, `.sarif` or `.json`."""
+    names = []
+    try:
+        scan = os.scandir(tools_dir)
+    except OSError as exc:
+        return ToolsListing((), exc, isinstance(exc, FileNotFoundError))
+    try:
+        with scan:
+            for entry in scan:
+                if not entry.name.startswith(".") and entry.name.endswith(_OUTPUT_SUFFIXES):
+                    names.append(entry.name)
+    except OSError as exc:
+        return ToolsListing((), exc)
+    return ToolsListing(tuple(sorted(names)))
+
+
+_MORE_THAN_ONE_CAPTURE = "more than one capture for one adapter: %s"
+_CAPTURES_NAMED = 4
+
+
+def _capture_names(names):
+    """An adapter's capture names for its failure reason: sorted, made inert, the
+    first few named and the rest counted. They are names from the tools directory."""
+    named = sorted(names)
+    more = len(named) - _CAPTURES_NAMED
+    return ", ".join(inert_text(name, limit=80, mode="path")
+                     for name in named[:_CAPTURES_NAMED]) + (" +%d more" % more if more > 0 else "")
+
+
+def _output_files(tools_dir, allowed_outputs=None, unbound_out=None, listing=None):
     """Return receipt-selected output paths; disclose rejected names boundedly.
 
     No receipt preserves direct-ingestion compatibility. With a receipt, only
     its finite set of names can enter the returned list, regardless of how many
-    unrelated files are present in the directory.
+    unrelated files are present in the directory. `listing` is the caller's own
+    look at the directory, when it has one to share; a failed listing, the
+    caller's or this one's, yields nothing.
     """
     allowed = None if allowed_outputs is None else frozenset(allowed_outputs)
-    kept: list[str] = []
-    unbound: list[str] = []
-    try:
-        scan = os.scandir(tools_dir)
-    except OSError:
-        return []
-    with scan:
-        for entry in scan:
-            name = entry.name
-            if name.startswith(".") or not name.endswith(_OUTPUT_SUFFIXES):
-                continue
-            if allowed is not None and name not in allowed:
-                unbound.append(name)
-                continue
-            kept.append(entry.path)
-    kept.sort()
-    if unbound_out is not None:
-        unbound_out.extend(sorted(unbound)[:MAX_UNBOUND_OUTPUT_NAMES])
+    names = (listing if listing is not None else list_tools_dir(tools_dir)).names
+    kept = [os.path.join(tools_dir, name) for name in names
+            if allowed is None or name in allowed]
+    if unbound_out is not None and allowed is not None:
+        unbound_out.extend([name for name in names
+                            if name not in allowed][:MAX_UNBOUND_OUTPUT_NAMES])
     return kept
 # Top-level dirs that are never project source: a nested checkout, the git dir,
 # and panopticon's OWN artifact tree.
@@ -305,6 +342,201 @@ def _target_root_for(tools_dir):
         return None
     cut = len(parts) - 1 - parts[::-1].index(_ARTIFACT_DIR)
     return os.sep.join(parts[:cut]) or os.sep
+
+
+# #3771: what a location is written with when it is not a plain path in the tree.
+# `%`, `?` and `#` are URI syntax, a backslash is a separator somewhere else (and how
+# ingest spells an escaped control character), and a leading `name:` is a scheme or a
+# drive. Each can make a location SPELL a directory the file is not in.
+_NOT_PLAIN = re.compile(r"[%?#\\\x00-\x1f\x7f-\x9f]")
+_SCHEME = re.compile(r"/*[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def _plain_path(fpath):
+    """Whether `fpath` reads as the file it names: no `..` segment, no `%`, `?`, `#`,
+    backslash or control character, no scheme (#3771).
+
+    Every rule below, and the operator's globs, read `location.file` as text. The text
+    is a scanner's, about a tree the target wrote: `#/tests/fixtures/Cargo.lock` and
+    `tests/fixtures/../../Cargo.lock` both spell a fixture directory around a file that
+    is not in one, and a HIGH finding there was dropped as `fixture-corpus`. A location
+    that is not plain is suppressed and excluded by nothing: its finding is kept.
+
+    A `.` segment, a doubled or leading slash and any other character are left alone.
+    None of them moves a file out of the directory the path names, and scanners write
+    `./vendor/lib.js`."""
+    return not (_NOT_PLAIN.search(fpath) or _SCHEME.match(fpath)
+                or ".." in fpath.split("/"))
+
+
+# #3755: the directories whose contents are tests, by full path segment, exact and
+# case-sensitive. The narrow list on purpose (coordinator, 2026-11-23): a wrong mark
+# takes a finding OUT of the gate, which reads better than the truth. `testing` is
+# often shipped library code and `specs` often holds API specifications, so neither is
+# here; a file merely NAMED like a test (`test_x.py`, `x_test.go`) is not marked either.
+TEST_DIRS = frozenset({"test", "tests", "spec", "__tests__", "e2e", "testdata",
+                       "fixtures", "__fixtures__"})
+# A requirements file that is only for development: by its own name, or `dev.txt` /
+# `test.txt` in a directory named `requirements`.
+_DEV_REQUIREMENTS = frozenset({"requirements-dev.txt", "dev-requirements.txt",
+                               "requirements-test.txt", "test-requirements.txt"})
+_DEV_REQUIREMENTS_IN_DIR = frozenset({"dev.txt", "test.txt"})
+
+
+def _is_advisory(finding):
+    """A dependency advisory: an advisory adapter's finding, or one of trivy's that
+    names a package and a version (its secrets and misconfigurations do not)."""
+    tool = evidence_mod.tool_name(finding)
+    if tool in ADVISORY_ADAPTERS:
+        return True
+    return (tool == "trivy"
+            and evidence_mod._tool_evidence(finding).get("kind") != SECRET_KIND
+            and first_party_advisory.advisory_package(finding) is not None)
+
+
+def _dev_only(rel):
+    """Whether the manifest at root-relative `rel` is only for development, by its path:
+    under a test directory, or a development requirements file."""
+    *dirs, base = rel.split("/")
+    return (any(segment in TEST_DIRS for segment in dirs) or base in _DEV_REQUIREMENTS
+            or (base in _DEV_REQUIREMENTS_IN_DIR and dirs[-1:] == ["requirements"]))
+
+
+def _path_context(finding, roots, target_root=None, closures=None):
+    """`evidence.PATH_CONTEXT_*` for one scanner finding, or None (#3755): decided from
+    the path inside the review root. Nothing of the target is read but a requirements
+    file's own include lines (below)."""
+    fpath = str((finding.get("location") or {}).get("file") or "").replace(os.sep, "/")
+    if not fpath or not _plain_path(fpath):
+        return None                       # #3771: not a file in the tree, whatever it spells
+    norm = fpath.lstrip("/")
+    for root in roots:                    # a scanner that reported the host's own path
+        if norm.startswith(root):
+            norm = norm[len(root):]
+            break
+    *dirs, base = norm.split("/")
+    in_tests = any(segment in TEST_DIRS for segment in dirs)
+    if not _is_advisory(finding):
+        return evidence_mod.PATH_CONTEXT_TEST if in_tests else None
+    if not _dev_only(norm):
+        return None
+    if base.endswith(".txt"):
+        # A requirements file includes others (`-r`, `-c`), and the scanner labels every
+        # finding with the one it was pointed at. EVERY file that produced the finding
+        # must be dev-only (coordinator, 2026-11-23): `requirements-dev.txt` holding
+        # `-r requirements-prod.txt` carries production's advisories. With no tree to
+        # read, or a file that cannot be followed, nothing says which files they were.
+        files = (pip_audit.requirement_files(os.path.join(target_root, *norm.split("/")),
+                                             target_root, closures) if target_root else None)
+        if files is None or not all(_dev_only(rel) for rel in files):
+            return None
+    return evidence_mod.PATH_CONTEXT_DEV_MANIFEST
+
+
+def mark_path_context(findings, target_root=None):
+    """State, on each scanner finding, whether it sits in a test path or a dev-only
+    manifest (#3755): `tool_evidence.path_context`.
+
+    Whether a path is a test path is a fact. Each advisor used to decide it again
+    ("or is it test scaffolding"), so one finding was confirmed in five runs and
+    rejected in the sixth, and that verdict decided the gate. The controller states it
+    here, once, for both synthesize passes and the driver's tool queue (they all ingest
+    through this point, as #3593's first-party mark does), and `synth/verdicts` applies
+    one rule to it.
+
+    Not part of a finding's identity: fingerprints and reconciliation read other keys.
+    A finding this cannot classify is left unmarked, which leaves it in the gate."""
+    roots = []
+    for resolve in (os.path.abspath, os.path.realpath):
+        try:
+            root = resolve(os.fspath(target_root)).replace(os.sep, "/").strip("/") + "/"
+        except TypeError:                 # no root: paths are taken as they are
+            target_root = None
+            break
+        if root != "/" and root not in roots:
+            roots.append(root)
+    closures: dict = {}                    # one walk per manifest, however many findings
+    for finding in findings:
+        try:
+            context = _path_context(finding, roots, target_root, closures)
+        except Exception:  # noqa: BLE001 - classification fails closed: no mark
+            continue
+        if context is not None:
+            marked = dict(evidence_mod._tool_evidence(finding))
+            marked["path_context"] = context
+            finding["tool_evidence"] = marked
+
+
+# #3749: what osv-scanner reports as the version of a requirement that has none.
+_NO_VERSION = "0.0.0"
+# How many packages and advisory ids one manifest's row names before "+N more".
+UNPINNED_NAMED = 20
+_UNPINNED_TEXT_MAX = 200
+
+
+def _without_unpinned(findings, target_root=None):
+    """`(kept, rows)`: `findings` without the advisories osv-scanner matched against a
+    version nobody has, and one row per manifest saying what was left out (#3749).
+
+    osv-scanner gives a requirements-file entry with no `==` pin the version `0.0.0`,
+    and every advisory whose range starts at zero then matches. Such a match is not a
+    claim about the code: it is not a finding, it is never put to an advisor, and the
+    report says it as coverage (`meta.coverage.tools_unpinned`). The 5.4 batch held
+    135 of these rows, 120 rejected by the advisor and 15 left in reports.
+
+    Only an osv-scanner PyPI row from a requirements-format (`.txt`) manifest at
+    exactly that version, and only when the advisory's ranges for the package all end
+    (`osv_scanner.every_range_ends`). An advisory with no fix, or a malicious-package
+    record, is true of whatever version gets installed: it stays a finding, as does
+    one whose ranges cannot be read. The adapter's `ranges_end` is taken off every
+    finding here: it is this function's input and no part of the report.
+
+    A row is also kept when the manifest, or a file it includes, really pins the
+    package there (`==0.0.0` or `===0.0.0`). When the manifest cannot be read (no tree
+    at hand, a missing or oversized file) the version is unknown: a real `==0.0.0`
+    pin is rare, and an unknown version taken for a known one is the fault.
+
+    Each row names at most `UNPINNED_NAMED` packages and ids, made inert and bounded
+    (they are the scanner's text about the target), and counts the rest."""
+    kept: list = []
+    by_manifest: dict[str, tuple[set, list]] = {}
+    pins: dict = {}
+    for finding in findings:
+        said = evidence_mod._tool_evidence(finding)
+        ranges_end = said.get("ranges_end") is True
+        if "ranges_end" in said:
+            said = {key: value for key, value in said.items() if key != "ranges_end"}
+            finding["tool_evidence"] = said
+        manifest = str((finding.get("location") or {}).get("file") or "").replace(os.sep, "/")
+        if not (evidence_mod.tool_name(finding) == "osv-scanner" and ranges_end
+                and said.get("vulnerable_versions") == _NO_VERSION
+                and said.get("ecosystem") == "PyPI" and manifest.endswith(".txt")
+                and isinstance(said.get("package_name"), str)):
+            kept.append(finding)
+            continue
+        if manifest not in pins:
+            pins[manifest] = (pip_audit.requirement_pins(
+                os.path.join(target_root, *manifest.lstrip("/").split("/")), target_root)
+                if target_root and _plain_path(manifest) else None)
+        if (pip_audit.pep503(said["package_name"]), _NO_VERSION) in (pins[manifest] or ()):
+            kept.append(finding)
+            continue
+        packages, ids = by_manifest.setdefault(manifest, (set(), []))
+        packages.add(said["package_name"])
+        ids.append(str(said.get("rule_id") or ""))
+    rows = []
+    for manifest in sorted(by_manifest):
+        packages, ids = by_manifest[manifest]
+        named = sorted(packages)
+        listed = sorted(set(ids) - {""})
+        rows.append({
+            "manifest": inert_text(manifest, limit=_UNPINNED_TEXT_MAX, mode="path"),
+            "packages": [inert_text(name, limit=_UNPINNED_TEXT_MAX) for name in named[:UNPINNED_NAMED]],
+            "packages_more": max(0, len(named) - UNPINNED_NAMED),
+            "advisories": len(ids),
+            "ids": [inert_text(one, limit=_UNPINNED_TEXT_MAX) for one in listed[:UNPINNED_NAMED]],
+            "ids_more": max(0, len(listed) - UNPINNED_NAMED)})
+    return kept, rows
 
 
 def _run_artifact_segment(fpath):
@@ -567,6 +799,9 @@ def _filter_parsed_findings(parsed, include_fixtures, exclude_globs,
         # run_tools._is_excluded, so an exclude_glob behaves identically on both
         # the ingest and the scan path (a no-op on POSIX; correct on Windows).
         fpath = str((f.get("location") or {}).get("file", "")).replace(os.sep, "/")
+        if not _plain_path(fpath):                                  # #3771
+            kept.append(f)
+            continue
         # #1740 fix round 2: gitignore semantics, through the translator
         # `discovery` compiles the SAME committed `exclude_paths:` lines with
         # -- `fnmatch` here made one committed line mean two different scopes.
@@ -718,7 +953,7 @@ def _cap_findings(parsed, tool):
 def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=False,
                         target_root=None, suppressed_out=None, excluded_out=None,
                         security_mode="standard", allowed_outputs=None,
-                        unbound_out=None):
+                        unbound_out=None, listing=None):
     """Ingest raw tool-output files and report each adapter's disposition.
 
     Returns (findings, dispositions). dispositions maps each output file's
@@ -801,8 +1036,15 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
     cargo_advisory_cache = first_party_advisory.IngestCache()
     gl_excluded = 0   # dropped by an explicit exclude_glob (operator policy)
     suppressed: dict[str, int] = {}   # {reason: count} controlled body drops
-    for path in _output_files(tools_dir, allowed_outputs=allowed_outputs,
-                              unbound_out=unbound_out):
+    paths = _output_files(tools_dir, allowed_outputs=allowed_outputs,
+                          unbound_out=unbound_out, listing=listing)
+    # #3780: the captures each adapter has. More than one is settled after the loop.
+    captures: dict[str, list[str]] = {}
+    for path in paths:
+        captures.setdefault(os.path.splitext(os.path.basename(path))[0], []).append(
+            os.path.basename(path))
+    parsed_count: dict[str, int] = {}
+    for path in paths:
         tool = os.path.splitext(os.path.basename(path))[0]
         adapter = ADAPTERS.get(tool)
         if adapter is None:
@@ -890,11 +1132,13 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
         prior_unstable_denials = cargo_advisory_cache.unstable_denials
         first_party_advisory.mark(parsed, root, cargo_advisory_cache)
         unstable_denials = cargo_advisory_cache.unstable_denials - prior_unstable_denials
+        mark_path_context(parsed, root)                              # #3755
         budget_exhaustions = (
             cargo_advisory_cache.budget_exhaustion_count
             - prior_budget_exhaustions
         )
         raw_count = len(parsed)
+        parsed_count[tool] = parsed_count.get(tool, 0) + raw_count
         scanned = _scanned_files(raw)
         # #1741: filter BEFORE capping. `_cap_findings` used to run first, so a
         # flood of findings planted under a path the filter would have dropped
@@ -909,6 +1153,9 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
         gl_excluded += gl_cnt
         for seg, n in sup_cnt.items():
             suppressed[seg] = suppressed.get(seg, 0) + n
+        # #3749: after the operator's exclusions and the source-scope rules, so a
+        # manifest they scoped out is counted as theirs and not disclosed twice.
+        parsed, unpinned = _without_unpinned(parsed, root)
         parsed, truncated = _cap_findings(parsed, tool)
         out.extend(parsed)
         if raw_count:
@@ -940,6 +1187,8 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
                 policy["suppressed_in_source"])
         if file_coverage is not None:
             dispositions[tool]["file_coverage"] = file_coverage
+        if unpinned:
+            dispositions[tool]["unpinned"] = unpinned               # #3749
         if truncated:
             # Disclosed, never silent: `findings` stays the RAW count, so a
             # report reads "N seen, M dropped" rather than looking like a
@@ -950,6 +1199,18 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             dispositions[tool]["truncated"] = truncated
         if reason:
             dispositions[tool]["reason"] = reason
+    # #3780: `dispositions` is keyed by the capture's stem, so with `bandit.json` and
+    # `bandit.sarif` both present the file read last decided the adapter's record, and
+    # a clean capture overwrote a failed one. The runner writes one output per adapter:
+    # a second capture is not this run's, and which one is the scan cannot be told. The
+    # adapter failed, whatever each file holds and whatever order they were listed in.
+    # The findings of every capture that parsed are already in `out`.
+    for tool, names in captures.items():
+        if len(names) > 1:
+            reason = _MORE_THAN_ONE_CAPTURE % _capture_names(names)
+            print("ingest: %s: %s" % (inert_text(tool), reason), file=sys.stderr)
+            dispositions[tool] = {"status": "failed", "findings": parsed_count.get(tool, 0),
+                                  "reason": reason}
     sup_total = sum(suppressed.values())
     if gl_excluded or sup_total:
         reasons = []

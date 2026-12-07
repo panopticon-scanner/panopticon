@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 from scripts import plan_contract
-from .base import (INERT_CUT, OutputCapExceeded, has_any_file, inert_text,
+from .base import (ADVISORY_RECORD, INERT_CUT, _kept_whole, advisory_record, OutputCapExceeded, has_any_file, inert_text,
                    make_finding, normalize_severity, omit_none,
                    parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import read_capped_report, run_tool
@@ -32,8 +32,7 @@ BUILD_MANIFESTS = ("pom.xml", "build.gradle", "build.gradle.kts")
 # build output: `location.file` was `angus-activation-2.0.1.jar`, a name that
 # exists nowhere in the reviewed repository, and the absolute `filePath` beside
 # it names the scanner host's layout. Neither can be placed, and placing a
-# finding is what that field is for -- the delta/`--pr` gate matches it against
-# `diff-hunks.json`, the tool-verify advisor's read grant resolves it, grading
+# finding is what that field is for -- the tool-verify advisor's read grant resolves it, grading
 # attributes findings to groups by it, every exclude glob matches it. The build
 # manifest that declared the dependency is the repo file that stands in for the
 # jar, and the shape every sibling dependency adapter already emits.
@@ -106,6 +105,63 @@ def _included_by(dep: dict) -> list[str] | None:
     cut = len(refs) - INCLUDED_BY_MAX
     return refs[:INCLUDED_BY_MAX] + ["%d more%s" % (cut, INERT_CUT)]
 
+
+#: #3773: purl type -> OSV ecosystem name. A fixed table: a type not in it is no
+#: ecosystem.
+PURL_ECOSYSTEMS = {"maven": "Maven", "npm": "npm", "pypi": "PyPI", "gem": "RubyGems",
+                   "cargo": "crates.io", "golang": "Go", "nuget": "NuGet"}
+#: dependency-check's evidence confidence, lowest to highest.
+PURL_CONFIDENCE = ("LOW", "MEDIUM", "HIGH", "HIGHEST")
+
+
+def _purl_release(purl):
+    """(ecosystem, package, version) from one purl, or None.
+
+    Not a purl reader (ruling #9): one shape is accepted --
+    `pkg:<type>/<path>@<version>` with a type in `PURL_ECOSYSTEMS`, no empty path
+    segment, and no `%`, `?` or `#` -- and anything else is refused rather than
+    decoded. Maven is written in OSV's spelling, `namespace:name`, and a maven purl
+    with no namespace is refused."""
+    if not isinstance(purl, str) or not purl.startswith("pkg:") or any(
+            ch in purl for ch in "%?#"):
+        return None
+    path, _, version = purl[len("pkg:"):].partition("@")
+    if not version or "@" in version:
+        return None
+    kind, _, rest = path.partition("/")
+    segments = rest.split("/")
+    if kind not in PURL_ECOSYSTEMS or not all(segments):
+        return None
+    if kind == "maven":
+        if len(segments) != 2:
+            return None
+        package = "%s:%s" % (segments[0], segments[1])
+    else:
+        package = "/".join(segments)
+    return PURL_ECOSYSTEMS[kind], package, version
+
+
+def _release_of(dep):
+    """The release fields for `advisory_record`: from the ONE purl at the highest
+    confidence the dependency lists, else none (#3773). Two purls there, a
+    confidence not in `PURL_CONFIDENCE`, or a purl `_purl_release` refuses: none."""
+    packages = dep.get("packages")
+    if not isinstance(packages, list) or not packages:
+        return {}
+    ranked = []
+    for entry in packages:
+        if not isinstance(entry, dict) or entry.get("confidence") not in PURL_CONFIDENCE:
+            return {}
+        ranked.append((PURL_CONFIDENCE.index(entry["confidence"]), entry.get("id")))
+    top = max(rank for rank, _ in ranked)
+    best = [purl for rank, purl in ranked if rank == top]
+    released = _purl_release(best[0]) if len(best) == 1 else None
+    # All three or none (#3825 r1 F2): a package the record would drop must not
+    # leave an ecosystem and a version behind it as half a release.
+    if released is None or any(_kept_whole(value) is None for value in released):
+        return {}
+    ecosystem, package, version = released
+    return {"ecosystem": ecosystem, "package": package, "version": version}
 
 class DependencyCheckAdapter:
     name = "dependency-check"
@@ -312,6 +368,7 @@ class DependencyCheckAdapter:
         n = 1
         for dep in data.get("dependencies", []):
             included_by = _included_by(dep)
+            released = _release_of(dep)
             for vuln in dep.get("vulnerabilities", []):
                 cwe_list = [
                     normalized
@@ -343,6 +400,8 @@ class DependencyCheckAdapter:
                         "rule_id": cve,
                         "package_name": dep.get("fileName"),
                         "included_by": included_by,
+                        # #3773: no location -- the manifest above is ours.
+                        ADVISORY_RECORD: advisory_record(ids=[cve], **released),
                     }),
                 ))
                 n += 1

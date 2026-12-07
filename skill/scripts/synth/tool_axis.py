@@ -20,10 +20,13 @@ from dataclasses import dataclass, field
 import os
 import sys
 
+import scripts.advisory_data as advisory_data
 import scripts.app_trace as app_trace
 import scripts.groups_schema as groups_schema
+import scripts.inert as inert
 import scripts.ingest_tools as ingest_tools
 import scripts.native_unparsed as native_unparsed
+import scripts.redact as redact
 import scripts.tools_image as tools_image
 import scripts.tools_manifest as tools_manifest
 from scripts.tools import EXECUTES_TARGET_BUILD
@@ -36,6 +39,29 @@ from . import validate_schema as validate_schema_mod
 
 class ToolManifestError(ValueError):
     """A stale or foreign tool manifest cannot be used for synthesis."""
+
+
+LISTING_FAILURE_MAX = 400
+LISTING_ERROR_MAX = 120      # of the 400: the error is kept whole, the path is cut
+
+
+def listing_failure(tools_dir, error):
+    """Why the tools directory could not be listed, for the report and stderr (#3766).
+
+    `error` is the one `ingest_tools.list_tools_dir` met, at the open or while the
+    entries were read. The directory's name is the caller's and the target's to
+    choose, so the reason is redacted, spelled on one line (`inert.inert_spelling`:
+    a newline in the name would otherwise start a line of its own on stderr and in
+    the summary) and bounded. The bound cuts the PATH: a long path ahead of the error
+    would otherwise leave a reason that names a directory and no failure."""
+    why = _one_line(error.strerror or type(error).__name__, LISTING_ERROR_MAX)
+    return "%s: %s" % (
+        _one_line(tools_dir, LISTING_FAILURE_MAX - len(why) - 2), why)
+
+
+def _one_line(text, limit):
+    """`text` redacted, spelled on one line, and cut to `limit` characters."""
+    return inert.inert_spelling(redact.redact_diagnostic(str(text), limit))[:limit]
 
 
 @dataclass(frozen=True)
@@ -69,6 +95,14 @@ class ToolAxis:
     # policy that removed them has to be published beside the two tallies that
     # are.
     excluded: dict | None = None
+    # New fields go LAST: a caller that builds the axis positionally keeps every
+    # argument in the field it had on main.
+    # #3766: why the tools directory this run was given could not be listed, or None.
+    dir_unlistable: str | None = None
+    # #3766 (owner ruling, no run id, no certification): this call was given a tools
+    # directory that is there and no run id to bind it. False for a caller that
+    # builds the axis itself, which reads as on main.
+    run_unbound: bool = False
 
     @classmethod
     def manifest_state(cls, args, run_dir):
@@ -157,14 +191,45 @@ class ToolAxis:
     @classmethod
     def load(cls, args, run_dir, plan_lists, dispositions, tools_ran, suppressed=None,
              gated_suppressed=None, excluded=None, manifest_state=None,
-             unbound_outputs=None):
-        """Build the tool axis from one manifest state and one bounded ingest."""
+             unbound_outputs=None, listing=None):
+        """Build the tool axis from one manifest state and one bounded ingest.
+
+        `listing` is the look at the tools directory that ingest read from; a caller
+        with none to share gets this method's own, because "nobody looked" is not
+        "not there"."""
         if manifest_state is None:
             manifest_state = cls.manifest_state(args, run_dir)
         manifest, manifest_invalid, _allowed_outputs = manifest_state
+        tools_dir = getattr(args, "tools_dir", None)
+        if listing is None and tools_dir:
+            listing = ingest_tools.list_tools_dir(tools_dir)
+        there = listing is not None and not listing.missing
+        unlistable = None
+        if there and listing.error is not None:
+            unlistable = listing_failure(tools_dir, listing.error)
+        # #3766 (owner ruling): NO RUN ID, NO CERTIFICATION. A tools directory that is
+        # there -- listed or not -- on a call that is not `--tools-skipped` and names
+        # no run (absent, or the "" the driver threads for a run manifest without
+        # one) holds output nothing binds to this call. A manifest beside it is as
+        # unbound as the captures, and every rule that let one excuse a requirement
+        # was a way to certify over a directory anyone could have filled. Findings
+        # are still ingested and `reconcile` still says what was produced, failed or
+        # absent; the call just never certifies. A directory that was not given or
+        # is not there says nothing, as on main.
+        run_unbound = (there and not getattr(args, "run_id", None)
+                       and not getattr(args, "tools_skipped", False))
+        if run_unbound:
+            print("synthesize: no run id binds the tools directory's output to this "
+                  "call, so tool coverage is NOT certified (a driver run passes "
+                  "--run-id).", file=sys.stderr)
+        if unlistable:
+            print("synthesize: the tools directory cannot be listed (%s) -- no scanner "
+                  "output in it was read, so tool coverage is NOT certified."
+                  % unlistable, file=sys.stderr)
         return cls(policy_mode=plan_mod.derive_tool_policy_mode(plans=plan_lists),
                    tools_ran=tools_ran, dispositions=dispositions, manifest=manifest,
                    ingested_paths=args.files, manifest_invalid=manifest_invalid,
+                   dir_unlistable=unlistable, run_unbound=run_unbound,
                    unbound_outputs=list(unbound_outputs or []),
                    suppressed=suppressed,                     # #1578
                    gated_suppressed=list(gated_suppressed or []),   # #1701
@@ -211,12 +276,6 @@ class Reconciled:
     # above and for the same reason: `meta.coverage` is what the report SAYS,
     # and this is a population certification consumes but never publishes.
     gated_suppressed: list = field(default_factory=list)
-    # #2013 fix round 1 (review I1): the suppressed driver keys that scoped a
-    # DELTA run, or None. Carried beside `integrity` (which also publishes it)
-    # the way `tools_manifest_invalid` is: certification takes it as an input to
-    # NAME the caveat, and must not have to read a section. The gate itself
-    # moves through `integrity_ok`, because the same fact is in that dict.
-    delta_scope_suppressed_git_drivers: list | None = None
     # #3548: the per-group coverage records, as `coverage_io.load_coverage_files` read them.
     # `health_basis` reads what a committed `panels:` / `exclude:` changed off them.
     coverages: list = field(default_factory=list)
@@ -272,15 +331,25 @@ def _merged_tallies(tallied, extra):
     return out
 
 
+def _unusable(dispositions):
+    """Registered adapters whose capture ingest read and could not use, sorted.
+
+    Ingest gives every `.json`/`.sarif` with no registered adapter a `failed`
+    disposition too ("no registered adapter"): the report this command wrote into the
+    directory, a stray manifest, a note. Those are disclosed in `adapters` and are
+    not scanner output, so they are not lost coverage."""
+    return sorted(name for name, d in (dispositions or {}).items()
+                  if isinstance(d, dict) and d.get("status") == "failed"
+                  and name in ingest_tools.ADAPTERS)
+
+
 def reconcile(plan, tools, resolved, run=None):
     """The plan-reconciliation cluster (WS-0 S2): meta.coverage and
     meta.integrity from the dispatch plan, the tool layer and the resolved
-    findings (verdict stats, tool axis, ocrdb coverage, delta counts).
+    findings (verdict stats, tool axis, ocrdb coverage).
 
-    `run` is the RunConfig, needed only for the #2013 delta-scope caveat below:
-    whether this run was SCOPED by a diff. Optional so a caller that predates
-    it still reconciles (the caveat then never arms, which is the full-repo
-    answer)."""
+    `run` is the RunConfig. Optional so a caller that predates it still
+    reconciles."""
     planned = (plan.fan_out or {}).get("planned") or {} if isinstance(plan.fan_out, dict) else {}
     executed = (plan.fan_out or {}).get("executed") or {} if isinstance(plan.fan_out, dict) else {}
     panels_incomplete = {p for p, n in planned.items() if executed.get(p, 0) < n}
@@ -305,6 +374,9 @@ def reconcile(plan, tools, resolved, run=None):
     network = manifest.get("network") or {}
     cleanup_failures = manifest.get("cleanup_failures") or {}
     language_detection_skips = manifest.get("language_detection_skips")
+    # #3798: recomputed from the recorded dates, never copied: the manifest is in the
+    # run folder, and a planted "current" beside an old date must not be believed.
+    advisory = advisory_data.from_manifest(manifest.get("advisory_data"))
     dependency_audit = (
         repair_mod.repair_dependency_audit(tools.manifest.get("dependency_audit"))
         if isinstance(tools.manifest, dict)
@@ -349,6 +421,17 @@ def reconcile(plan, tools, resolved, run=None):
     else:
         tools_absent = sorted(set(plan.scout_requested or []) - produced)
         tool_divergence = {t: "requested_absent" for t in tools_absent}
+        # #3766: with no manifest the runner's selection is unknown, and the scout's
+        # request was the only required set. An adapter nobody requested, whose capture
+        # was there and could not be used, was then required by no one: the run read
+        # PASS, certified, with `failed` in its own dispositions. What ingest found
+        # and could not use is lost coverage whoever asked for it -- the rule the
+        # manifest branch has had since #1512, here without a selection to bound it.
+        # The reason is the exact one (`produced_unusable`) even for a tool the scout
+        # also requested.
+        unusable = _unusable(tools.dispositions)
+        tools_absent = sorted(set(tools_absent) | set(unusable))
+        tool_divergence.update({t: "produced_unusable" for t in unusable})
     # #1899: certify on the `network` table `meta.tools.network` publishes.
     network_excluded = ingest_tools.network_exclusions({"network": network})
     tools_absent = sorted(set(tools_absent) | set(network_excluded))
@@ -385,8 +468,8 @@ def reconcile(plan, tools, resolved, run=None):
         "tools": tool_divergence,
     }
     # #1701 fix round 1 (F1/F2): the gate-counted set comes off `resolved`, not
-    # off the ToolAxis -- `resolve_findings` applies the delta / `gate_scope`
-    # filter to it, so the ToolAxis holds CANDIDATES and this holds what the
+    # off the ToolAxis -- `resolve_findings` applies the suppressed gate policy
+    # to it, so the ToolAxis holds CANDIDATES and this holds what the
     # gate actually counts. Counting it here is what keeps the two published
     # tallies consistent with each other and with the gate.
     gated = list(resolved.gated_suppressed or [])
@@ -396,8 +479,8 @@ def reconcile(plan, tools, resolved, run=None):
     # SAW and declined -- neither CRITICAL nor secret-class. A subset of
     # `tools_suppressed` below, not a third number beside it: that key still
     # counts everything the gate did not take, and this one says how much of it
-    # the narrowed rule is responsible for (the rest was the severity floor or
-    # the delta filter). Repaired like its two siblings, and for the same
+    # the narrowed rule is responsible for (the rest was the severity floor).
+    # Repaired like its two siblings, and for the same
     # reason -- the tally is keyed by a segment of a scanner-reported path.
     not_gated_counts = repair_mod.repair_tools_suppressed(
         ingest_tools.suppressed_counts(resolved.suppressed_not_gated or []))
@@ -436,27 +519,18 @@ def reconcile(plan, tools, resolved, run=None):
     integrity = dict(integrity)
     integrity["tools_manifest_invalid"] = tools.manifest_invalid
     integrity["unbound_tool_outputs"] = list(tools.unbound_outputs or [])
-    # #2013 fix round 1 (review I1): suppressing the target's clean filter makes
-    # git compare RAW worktree bytes against a FILTERED index blob, so paths
-    # nobody touched read as modified. On a full-repo scan that costs
-    # `target_dirty` and nothing the findings depend on, and the coverage
-    # disclosure is proportionate. On a DELTA-scoped run the inflated comparison
-    # chose `collect_changed_files`, `diff-hunks.json` and the on-diff gate
-    # scope, so the run cannot claim certified coverage -- recorded here, in the
-    # same dict and therefore in the same `integrity_ok` the other
-    # "this artifact cannot be trusted" reasons move the gate through.
-    #
-    # `gate_scope == "on-diff"` is NOT the discriminator: it is the DEFAULT and
-    # is inert without a delta map (`verdicts.resolve_findings` only scopes when
-    # `delta_mode` is true), so keying on it would sink every ordinary run.
-    delta_scoped = bool(getattr(resolved, "delta_mode", False)
-                        or (run is not None and getattr(run, "review_type", None)
-                            == "changes"))
+    # #3766: always present, like the two above; None when the directory was listed,
+    # was not given, or is not there.
+    integrity["tools_dir_unlistable"] = tools.dir_unlistable
+    # #3766 (owner ruling): always present; true only for a tools directory that is
+    # there on a call with no run id.
+    integrity["tools_run_unbound"] = bool(tools.run_unbound)
+    # #2013: suppressing the target's clean filter makes git compare RAW worktree
+    # bytes against a FILTERED index blob, so paths nobody touched read as
+    # modified. On a whole-repository scan that costs `target_dirty` and nothing
+    # the findings depend on; `meta.coverage.git_drivers_suppressed` discloses it.
     suppressed_drivers = repair_mod.repair_git_drivers_suppressed(
         plan.git_drivers_suppressed)
-    delta_scope_suppressed = (sorted({row["key"] for row in suppressed_drivers})
-                              if delta_scoped and suppressed_drivers else None)
-    integrity["delta_scope_suppressed_git_drivers"] = delta_scope_suppressed
     # #2990: reported, never gating -- the CRITICAL reading already gates.
     integrity["unknown_severity_findings"] = list(
         getattr(resolved, "unknown_severity_ids", None) or [])
@@ -564,6 +638,16 @@ def reconcile(plan, tools, resolved, run=None):
         # an operator reading a PASS over a vendor-heavy tree has to see how
         # many drops the rule declined to count, and under which segment.
         "tools_suppressed_not_gated": not_gated_counts,
+        # #3749: per tool, per manifest, the advisories a scanner matched against a
+        # version nobody has (an unpinned requirement reported as 0.0.0). Not findings:
+        # disclosed here, never queued, and certification is as it was.
+        "tools_unpinned": {
+            name: d["unpinned"] for name, d in (tools.dispositions or {}).items()
+            if isinstance(d, dict) and isinstance(d.get("unpinned"), list) and d["unpinned"]},
+        # #3755: scanner findings that ARE in the body and that the path-context rule
+        # kept out of the gate (a test path, a dev-only manifest), per rule. Keys are
+        # the controller's two rule names, counts its own: nothing here is target text.
+        "tools_context_not_gated": dict(sorted(resolved.context_not_gated.items())),
         # #1740 fix round 2: the exclusion POLICY, repaired at the read like
         # its two siblings -- `exclude_paths:` is target-authored, so a glob
         # reaching a published artifact is a target-carried input.
@@ -613,13 +697,6 @@ def reconcile(plan, tools, resolved, run=None):
         # half is repository-authored.
         "git_drivers_suppressed": suppressed_drivers,
         "resume": plan.resume,
-        "delta": resolved.delta_meta,
-        # #2169: the SIBLING of `delta` -- what reading `diff-hunks.json` cost,
-        # emitted whenever a file was read and null only when none was. `delta`
-        # above is null for a rejected payload too (no `base`, so not a delta
-        # review), which made a broken artifact indistinguishable from a run
-        # that was never given one. Both keys, one loader record.
-        "delta_artifact": resolved.delta_artifact,
     }
     if targeted_review is not None and (
             targeted_review["native_unparsed"]
@@ -637,6 +714,9 @@ def reconcile(plan, tools, resolved, run=None):
         coverage["language_detection_skips"] = language_detection_skips
     if dependency_audit is not None:
         coverage["dependency_audit"] = dependency_audit
+    if advisory is not None:
+        # Disclosure only (#3798): how old the image's advisory data was at scan time.
+        coverage["advisory_data"] = advisory
     # #1757 (AGT-1355709320), owner ruling 2026-09-25: what the TARGET's own
     # `exclude_paths:` could not hide -- code-shaped files kept for the SEC
     # domain in a review group of their own. Conditional, unlike
@@ -665,7 +745,6 @@ def reconcile(plan, tools, resolved, run=None):
         if named:
             coverage["target_build_not_run"] = named
     return Reconciled(coverage=coverage, integrity=integrity, integrity_ok=integrity_ok,
-                      delta_scope_suppressed_git_drivers=delta_scope_suppressed,
                       panels_incomplete=panels_incomplete, tools_absent=tools_absent,
                       cell_audit=cell_audit, groups_meta=plan.groups_meta,
                       tools_sanitized=sanitized, tools_network=network,

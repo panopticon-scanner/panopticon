@@ -145,6 +145,96 @@ def _agent_verdict(raw):
     return validate_schema_mod.repair_verdict(clean)
 
 
+# #3756: the lines of an aggregated scanner finding that a REJECTED verdict did not
+# judge, recorded by `judged_only` on the verdict it rewrites. A controller carrier
+# like `SCOPE_LIMITED_FIELD`: `_agent_verdict` strips every `_` key an advisor
+# wrote, so only this module can set it.
+UNJUDGED_FIELD = "_unjudged_loci"
+# The advisor's own statement of which of the claim's lines it examined.
+JUDGED_FIELD = "judged_loci"
+
+
+def _line(value):
+    """`value` as a line number, or None. An integer and nothing like one: `True`
+    is not line 1, and `"12"` is not what the claim was written with."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _hit_lines(finding):
+    """The distinct lines of an aggregated scanner finding's hits, or None for a
+    finding this rule does not apply to: not a scanner's, or with one hit. A hit
+    that carries no line is in the set as None."""
+    if not isinstance(finding, dict) or not is_tool_sourced(finding):
+        return None
+    loci = finding.get("additional_loci")
+    if not isinstance(loci, list) or not loci:
+        return None
+    hits = [location_of(finding).get("line_start")]
+    hits += [locus.get("line_start") if isinstance(locus, dict) else None for locus in loci]
+    return {_line(hit) for hit in hits}
+
+
+def unjudged_loci(finding, verdict):
+    """The lines of `finding` a REJECTED `verdict` does not cover, or [] (#3756).
+
+    `synth.findings.aggregate_tool_findings` makes every hit of one scanner rule in
+    one file ONE finding: a shown line and `additional_loci`. An advisor is handed
+    all of them, and its REJECTED discarded all of them, whichever it had looked
+    at -- nine hits, five judged, the real one among the four that were not. So a
+    rejection of such a finding covers the lines the advisor NAMES in `judged_loci`
+    and no others.
+
+    [] means the verdict stands as written: it is not a REJECTED, the finding is
+    not a scanner's, or it has one hit. Sorted line numbers otherwise, and a final
+    None when some hit carries no line: nothing an advisor can write names that
+    hit, so such a finding can be confirmed and can never be rejected.
+
+    Defensive about shape, both sides: the verdict's list is agent-supplied, and a
+    non-list is "said nothing" (never repaired into a list: `validate_schema`'s
+    note on adjudication fields). A number that is not one of the claim's own
+    lines counts for nothing.
+    """
+    if not isinstance(verdict, dict):
+        return []
+    if str(verdict.get("verdict", "")).upper() != "REJECTED":
+        return []
+    lines = _hit_lines(finding)
+    if lines is None:
+        return []
+    said = verdict.get(JUDGED_FIELD)
+    judged = {_line(n) for n in said} if isinstance(said, list) else set()
+    left = sorted(n for n in lines if n is not None and n not in judged)
+    return left + ([None] if None in lines else [])
+
+
+def judged_only(finding, verdict):
+    """`verdict` as it applies to `finding`: itself, or -- for a REJECTED that left
+    some of an aggregated scanner finding's lines unjudged -- a copy that is NOT a
+    rejection (#3756).
+
+    The copy says NEEDS_MORE_INFO, which already means "an advisor answered, the
+    claim is not verified and is not discarded" to every reader of a verdict's
+    word (the gate, certification, dedupe's member rules, the severity cap), so
+    none of them needs to learn about lines. It carries the unjudged lines in
+    `UNJUDGED_FIELD` for `derive_evidence` to publish, and one fixed sentence
+    ahead of the advisor's own reasoning. `missing_evidence` is dropped from it:
+    on a NEEDS_MORE_INFO that field means "a file I was not granted", which this
+    advisor did not say.
+    """
+    left = unjudged_loci(finding, verdict)
+    if not left:
+        return verdict
+    total = len(_hit_lines(finding))
+    said = verdict.get("reasoning")
+    note = "The advisor judged %d of %d flagged lines safe; %d %s not judged." % (
+        total - len(left), total, len(left), "was" if len(left) == 1 else "were")
+    rewritten = {key: value for key, value in verdict.items() if key != "missing_evidence"}
+    rewritten.update({"verdict": "NEEDS_MORE_INFO", UNJUDGED_FIELD: left,
+                      "reasoning": "%s %s" % (note, said) if isinstance(said, str) and said
+                      else note})
+    return rewritten
+
+
 def scope_limited_paths(verdict):
     """The files a NEEDS_MORE_INFO verdict says it was NOT granted, or [].
 
@@ -213,6 +303,24 @@ def is_first_party_advisory(finding):
             == FIRST_PARTY_PACKAGE_ORIGIN)
 
 
+#: #3755: what the controller says about where a scanner finding is. `test`: under a
+#: test directory. `dev_manifest`: a dependency advisory in a manifest that is only for
+#: development. Set at ingest (`ingest_tools.mark_path_context`), from the path alone.
+PATH_CONTEXT_TEST, PATH_CONTEXT_DEV_MANIFEST = "test", "dev_manifest"
+#: The name the report gives the rule each one puts a finding under.
+PATH_CONTEXT_RULES = {PATH_CONTEXT_TEST: "test-path", PATH_CONTEXT_DEV_MANIFEST: "dev-manifest"}
+
+
+def path_context(finding):
+    """The path context ingest stated for this scanner finding, or None (#3755).
+
+    Tool sourcing is part of the predicate, as it is for `is_first_party_advisory`: an
+    agent-authored finding cannot assert the mark and leave the gate by it."""
+    context = _tool_evidence(finding).get("path_context")
+    return (context if is_tool_sourced(finding) and isinstance(context, str)
+            and context in PATH_CONTEXT_RULES else None)
+
+
 def location_of(finding):
     """`location` as a dict (the finding's own, not a copy), `{}` for absent or malformed (#2365)."""
     loc = finding.get("location")
@@ -265,51 +373,127 @@ def artifact_term(finding):
     return pkg if isinstance(pkg, str) and pkg else None
 
 
-# Trivy's generic SARIF adapter records no package: its message is the only place the
-# installed version is written. The same text the first-party marker reads.
-_TRIVY_INSTALLED = re.compile(r"(?:^|\s)Package:\s*(\S+)\s+Installed Version:\s*(\S+)(?:\s|$)")
+def located_outside(finding):
+    """Whether a scanner located this finding outside the scan mount (#3765):
+    `tool_evidence.uri_base` is present on a tool-sourced finding, whatever its value.
+    The first-party marker refuses such a finding on the same reading, and
+    `advisory_groups` never groups it with one located in the tree."""
+    return is_tool_sourced(finding) and "uri_base" in _tool_evidence(finding)
 
 
-def advisory_version_term(finding):
-    """The installed version a tool advisory names, else None (#3765).
+#: #3773: `tools.base.advisory_record` writes it; `advisory_record` below reads it.
+ADVISORY_RECORD = "advisory_record"
+ADVISORY_RECORD_KIND = "vulnerability"
+_ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
+_ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound") + _ADVISORY_RECORD_TEXT)
+#: The most ids a record carries; `tools.base.ADVISORY_IDS_MAX` writes to it.
+ADVISORY_IDS_MAX = 32
+#: What a record needs before two scanners' reports of it may be one release.
+_RELEASE_FIELDS = ("ecosystem", "package", "version")
 
-    `tool_evidence.vulnerable_versions` where the adapter recorded one (osv-scanner
-    writes the installed version there; npm-audit a range, which is still what tells
-    two of its records apart); for Trivy, whose adapter records neither a package nor
-    a version, the `Package: <name> Installed Version: <version>` pair of its message,
-    as `<name>@<version>`. Only a tool-sourced finding has one. Used to keep two
-    advisories apart when they collapse (`synth.findings.aggregate_tool_findings`);
-    NOT part of the fingerprint or the reconcile key."""
+
+def advisory_record(finding):
+    """A COPY of the advisory record a scanner's adapter set on this finding, or None
+    (#3773).
+
+    None unless the finding is tool-sourced -- an agent's `tool_evidence` never
+    reaches an identity, as for `artifact_term` -- and the record is one the report
+    schema accepts, which is what the one writer gives (#3825 r1 F5): only its own
+    keys; kind `vulnerability`; `ids` a sorted, distinct list of 1 to
+    `ADVISORY_IDS_MAX` non-empty strings; `ids_over_bound` an int above that bound
+    and never beside `ids`; each text field a non-empty string. A record in any
+    other shape is unreadable, not partly read. Two of those rules a draft-07 schema
+    cannot state, and are the reader's alone: the order of `ids`, and a bound written
+    as a float (#3825 r2 N1). A copy, so no reader can change what the next one
+    reads."""
     if not is_tool_sourced(finding):
         return None
-    version = _tool_evidence(finding).get("vulnerable_versions")
-    if isinstance(version, str) and version:
-        return version
-    if tool_name(finding) != "trivy":
+    record = _tool_evidence(finding).get(ADVISORY_RECORD)
+    if not _is_advisory_record(record):
         return None
-    title = finding.get("title")
-    match = _TRIVY_INSTALLED.search(title) if isinstance(title, str) else None
-    return "%s@%s" % match.groups() if match else None
+    copy = dict(record)
+    if "ids" in copy:
+        copy["ids"] = list(copy["ids"])
+    return copy
 
 
-def uri_base_term(finding):
-    """`tool_evidence.uri_base` of a tool-sourced finding as a key term, else None
-    (#3765): a record the scanner located outside the scan mount is not the same
-    advisory as one it located in the tree, though both normalize to one path."""
-    if not is_tool_sourced(finding):
+def carried_advisory_text(finding):
+    """Every string a tool-sourced finding carries under `advisory_record`, keys
+    included, whatever shape it has; None when it carries nothing there (#3835 gate 2).
+
+    Not a reading of the record: `advisory_record` is the one reader, and a record it
+    does not read names no advisory. This is for the one question that has to be
+    asked of an unreadable record too, whether redaction touched it: two distinct ids
+    that redact to one mask are a duplicate, and the record no longer parses."""
+    if not is_tool_sourced(finding) or ADVISORY_RECORD not in _tool_evidence(finding):
         return None
-    value = _tool_evidence(finding).get("uri_base")
-    return None if value is None else str(value)
+    texts: list[str] = []
+    pending = [_tool_evidence(finding)[ADVISORY_RECORD]]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            pending.extend(key for key in value if isinstance(key, str))
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return texts
 
 
-def advisory_terms(finding):
-    """What tells two tool advisories at one locus and rule apart when they collapse:
-    the artifact, the first-party mark, the installed version and the scanner's
-    `uri_base`. ONE reading for both collapse stages (`synth.findings.
-    aggregate_tool_findings` and `synth.corroborate._by_package`), which must agree:
-    a pair the first keeps apart and the second merges is one finding again."""
-    return (artifact_term(finding), is_first_party_advisory(finding),
-            advisory_version_term(finding), uri_base_term(finding))
+def _is_advisory_record(record):
+    """Whether `record` has the one shape `advisory_record` reads."""
+    if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS
+            or record.get("kind") != ADVISORY_RECORD_KIND):
+        return False
+    if "ids" in record:
+        ids = record["ids"]
+        if not (isinstance(ids, list) and 1 <= len(ids) <= ADVISORY_IDS_MAX
+                and all(isinstance(one, str) and one for one in ids)
+                and ids == sorted(set(ids))):
+            return False
+    if "ids_over_bound" in record:
+        over = record["ids_over_bound"]
+        if ("ids" in record or isinstance(over, bool) or not isinstance(over, int)
+                or over <= ADVISORY_IDS_MAX):
+            return False
+    if any(key in record and not (isinstance(record[key], str) and record[key])
+           for key in _ADVISORY_RECORD_TEXT):
+        return False
+    return True
+
+
+def drop_unreadable_advisory_records(findings):
+    """Take off each finding the advisory record that `advisory_record` would not
+    read, and keep the finding (#3825 gates 1). Returns how many were taken off.
+
+    The report schema pins the record's shape, and a schema error ends the run. So
+    the record must have that shape at the point the report is written, whoever
+    set it and whatever changed it since: a reviewer's finding can carry one with
+    no ids, and redaction can turn two distinct ids into the same mask. Neither is
+    the scanner's record any more, and neither may cost the run its report. A
+    record on a finding that is not tool-sourced is one nothing reads, and goes
+    too. Never raises."""
+    dropped = 0
+    for finding in findings if isinstance(findings, list) else ():
+        if not isinstance(finding, dict):
+            continue
+        carried = _tool_evidence(finding)
+        if ADVISORY_RECORD in carried and advisory_record(finding) is None:
+            del carried[ADVISORY_RECORD]
+            dropped += 1
+    return dropped
+
+
+def has_release_identity(record):
+    """Whether a record read by `advisory_record` may be joined with another
+    scanner's report of the same release (#3773): it names at least one advisory id,
+    an ecosystem, a package and an installed version. Trivy (no ecosystem), npm-audit
+    v2 (ranges, no version), and a record missing an id or a package never may."""
+    return (isinstance(record, dict) and record.get("kind") == ADVISORY_RECORD_KIND
+            and bool(record.get("ids"))
+            and all(isinstance(record.get(key), str) and record.get(key)
+                    for key in _RELEASE_FIELDS))
 
 
 # #3368: on a finding whose `category` the report filled in from the catalog. Ours, never an agent's.
@@ -427,6 +611,10 @@ def derive_evidence(finding, verdict=None):
                    "citation_quality": quality}
         # #1638 P16: a CONFIRMED that survived a scope-limited backup is still
         # confirmed, and the report says which files the backup could not see.
+        # #3756: set by `judged_only`, never by an advisor (`UNJUDGED_FIELD`).
+        unjudged = (verdict or {}).get(UNJUDGED_FIELD)
+        if isinstance(unjudged, list) and unjudged:
+            derived["unjudged_loci"] = list(unjudged)
         missing = carried_paths(verdict or {})
         if missing and v == "CONFIRMED":
             derived["status"] = BACKUP_SCOPE_LIMITED
@@ -525,18 +713,49 @@ def build_verify_queue(findings, max_verify=None):
     assignment (see `_queue_tiebreak`) — so both passes of a run compute the
     same ids and a --max-verify cut cannot depend on filename order.
     """
+    entries, cut = verify_queue_and_cut(findings, max_verify)
+    return entries, len(cut)
+
+
+def verify_queue_and_cut(findings, max_verify=None):
+    """`build_verify_queue`, with the findings `--max-verify` cut instead of their
+    count (#3733): (entries, cut findings), the cut in queue order.
+
+    A cut finding is one no advisor is asked about. It stays `unverified` or
+    `tool_reported` and cannot gate, whatever it is, so what was cut has to be known
+    to the run's accounting: a count alone cannot say whether a finding that could
+    have failed the gate was among them."""
+    # Here and not at the top: `advisory_groups` reads its records through this module.
+    from scripts import advisory_groups
     ordered = sorted((f for f in findings if not is_first_party_advisory(f)),
                      key=lambda f: (triage_priority(f), sev_rank(f),
                                     finding_fingerprint(f),
                                     str(f.get("id") or ""),
                                     _queue_tiebreak(f)))
-    cut = 0
-    if max_verify is not None and max_verify >= 0 and len(ordered) > max_verify:
-        cut = len(ordered) - max_verify
-        ordered = ordered[:max_verify]
-    entries = []
+    # #3773: one SLOT per advisory group, whatever the number of findings (rows) the
+    # group has: the same release under one common id, at two files or from two
+    # scanners, is asked about once. The slot stands where its first finding sorts.
+    # Its id is the group's digest of what the records are, so it carries no ordinal
+    # and does not move with the order. Every other finding is a slot of its
+    # own under its fingerprint, as before.
+    slots: list[dict] = []
+    grouped: dict[str, dict] = {}
     seen: dict[str, int] = {}
     for f in ordered:
+        group = advisory_groups.group_of(f)
+        if group is not None:
+            slot = grouped.get(group)
+            if slot is None:
+                slot = grouped[group] = {"queue_id": advisory_groups.queue_id(group),
+                                         "members": [], "covers": []}
+                slots.append(slot)
+            slot["members"].append(f)
+            slot["covers"].append(str(f.get("id")))
+            # Its fingerprint is still counted (#3835 r1): a finding with no record
+            # that shares it keeps the ordinal it had before advisories left them.
+            fp = finding_fingerprint(f)
+            seen[fp] = seen.get(fp, 0) + 1
+            continue
         fp = finding_fingerprint(f)
         n = seen.get(fp, 0)
         seen[fp] = n + 1
@@ -558,22 +777,78 @@ def build_verify_queue(findings, max_verify=None):
             # never appears as an exported identity at all.
             print("evidence: fingerprint collision %s (finding %r) -> %s"
                   % (fp, f.get("id"), qid), file=sys.stderr)
-        entries.append({"queue_id": qid, "priority": triage_priority(f),
-                        "finding": f})
+        slots.append({"queue_id": qid, "members": [f], "covers": None})
+    cut: list = []
+    if max_verify is not None and max_verify >= 0 and len(slots) > max_verify:
+        # A cut slot is cut whole: every finding it covers is one no advisor is asked
+        # about, and none of them reads as answered.
+        cut = [f for slot in slots[max_verify:] for f in slot["members"]]
+        slots = slots[:max_verify]
+    entries = []
+    for slot in slots:
+        lead = slot["members"][0]
+        for f in slot["members"]:
+            entry = {"queue_id": slot["queue_id"], "priority": triage_priority(lead),
+                     "finding": f}
+            if slot["covers"] is not None:
+                # `asks`: the finding the advisor is handed, whose id it echoes.
+                # `covers`: every finding its answer is for, the handed one included.
+                # ONE list, shared by every entry of the slot and never changed
+                # (#3835 gate 3): a copy each was the square of a group's size.
+                entry["asks"] = str(lead.get("id"))
+                entry["covers"] = slot["covers"]
+            entries.append(entry)
     return entries, cut
+
+
+def queue_key(finding):
+    """The queue id a finding is asked about under, before any ordinal: its advisory
+    group's (#3773), else its fingerprint."""
+    from scripts import advisory_groups
+    group = advisory_groups.group_of(finding)
+    return finding_fingerprint(finding) if group is None else advisory_groups.queue_id(group)
+
+
+def is_lead(entry):
+    """Whether a queue entry is the one its slot's advisor is handed: any entry that
+    covers only itself, and the first finding of one that covers several."""
+    asks = entry.get("asks")
+    return asks is None or str(entry["finding"].get("id")) == asks
+
+
+def slots(entries):
+    """One entry per advisor slot, in queue order: the lead of each (`is_lead`)."""
+    seen: set = set()
+    leads = []
+    for entry in entries:
+        if is_lead(entry) and entry["queue_id"] not in seen:
+            seen.add(entry["queue_id"])
+            leads.append(entry)
+    return leads
+
+
+#: #3773: the shape of verify-queue.json. 2: an entry may carry `covers`, the ids of
+#: every finding its one answer is for. A file with no `schema_version` is 1, written
+#: before that, and is refused (`synth.integrity.load_verify_queue`): its ids are not
+#: these ids, and nothing in it says what an entry covers.
+QUEUE_SCHEMA_VERSION = 2
 
 
 def write_verify_queue(entries, cut, path, run_id=None):
     """Serialize the queue for the orchestrating agent (pass 1 artifact)."""
     run_id = run_id or uuid.uuid4().hex
     payload = {
+        "schema_version": QUEUE_SCHEMA_VERSION,
         "version": __version__,
         "run_id": run_id,
         "cut_by_max_verify": cut,
-        "entries": [{"queue_id": e["queue_id"], "priority": e["priority"],
-                     "finding": {k: v for k, v in e["finding"].items()
-                                 if not k.startswith("_")}}
-                    for e in entries],
+        # One entry per advisor slot (`slots`): the finding the advisor is handed,
+        # and for an advisory group the ids of every finding the answer is for.
+        "entries": [dict({"queue_id": e["queue_id"], "priority": e["priority"],
+                          "finding": {k: v for k, v in e["finding"].items()
+                                      if not k.startswith("_")}},
+                         **({"covers": list(e["covers"])} if "covers" in e else {}))
+                    for e in slots(entries)],
     }
     # #1735: `<run_dir>/verify-queue.json` sits in the reviewed tree's
     # `.panopticon`. Confine first -- the makedirs below would otherwise walk a
@@ -722,6 +997,8 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
         return None
 
     def _reject(reason, **extra):
+        if not is_lead(entry):
+            return None             # said once, for the slot's lead
         print("evidence: verdict %s %s; ignoring" % (entry["queue_id"], reason),
               file=sys.stderr)
         if misrouted is not None:
@@ -730,7 +1007,9 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
             misrouted.append(rec)
         return None
 
-    fid = entry["finding"].get("id")
+    # #3773: an entry that covers several findings is answered once, by the advisor
+    # handed its lead: `asks` is the id that advisor echoes, for every member.
+    fid = entry.get("asks", entry["finding"].get("id"))
     echoed = v.get("finding_id")
     if echoed is None:
         return _reject("has no finding_id echo", expected=fid, echoed=None)
@@ -740,7 +1019,34 @@ def match_verdict(entry, verdicts, run_id=None, misrouted=None):
     if run_id is not None and v.get("run_id") != run_id:
         return _reject("has run_id %r, expected %r" % (v.get("run_id"), run_id),
                        expected_run_id=run_id, run_id=v.get("run_id"))
+    defect = covers_defect(entry.get("covers"), v)
+    if defect:
+        return _reject(defect, expected=fid, echoed=str(echoed))
     return v
+
+
+def covers_defect(covers, verdict):
+    """Why `verdict` is not an answer for exactly the findings `covers` names, or None
+    (#3773).
+
+    An answer for an advisory group is for every finding the group's entry covers and
+    no other, so the advisor echoes that list (`covers`) as it echoes the claim's id.
+    A list naming another set is refused whole, never applied to the findings the two
+    have in common. An entry that covers one finding names the same set as its
+    `finding_id` echo does, so there the list may be left out or empty. An entry with
+    no `covers` is not an advisory group's, and a list on its answer says nothing."""
+    if covers is None:
+        return None
+    said = verdict.get("covers") if isinstance(verdict, dict) else None
+    if said is None or said == []:
+        # (An empty list is "none given": a host whose reply schema has no optional
+        # field writes one.)
+        return (None if len(covers) == 1
+                else "has no covers echo for the %d findings it answers" % len(covers))
+    if (not isinstance(said, list) or not all(isinstance(one, str) for one in said)
+            or len(set(said)) != len(said) or set(said) != set(covers)):
+        return "echoes covers that are not the %d finding(s) it was asked about" % len(covers)
+    return None
 
 
 def _bundle_entry_defect(raw):

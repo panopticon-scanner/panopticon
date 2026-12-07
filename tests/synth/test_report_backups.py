@@ -523,10 +523,13 @@ class TestUnansweredBackupsHoldTheLetterBack(unittest.TestCase):
     def test_the_terminal_and_html_name_the_backups(self):
         r = _build(self.ALL_FAILED)
         text = render_mod.render_summary(r)
-        self.assertIn("**Grade:** S (provisional; 5 backup advisors unanswered)", text)
+        score = r["summary"]["health"]["score"]       # #3672: beside the score
+        self.assertIn("**Health:** %s / 100 (provisional; 5 backup advisors unanswered)" % score,
+                      text)
         self.assertIn("**Coverage:** NOT CERTIFIED — 5 backup advisors unanswered", text)
         page = html_report.render(r)
-        self.assertIn("Grade: S (provisional; 5 backup advisors unanswered)", page)
+        self.assertIn("Health: %s / 100 (provisional; 5 backup advisors unanswered)" % score,
+                      page)
         self.assertIn("NOT CERTIFIED &mdash; 5 backup advisors unanswered", page)
 
     def test_the_block_matches_the_report_schema(self):
@@ -598,7 +601,7 @@ class TestSynthesizeBindsBackupsToThisRun(_RunDir):
         if queue_run_id is not None:
             with open(os.path.join(self.run_dir, "verify-queue.json"), "w",
                       encoding="utf-8") as fh:
-                json.dump({"run_id": queue_run_id, "entries": []}, fh)
+                json.dump({"schema_version": 2, "run_id": queue_run_id, "entries": []}, fh)
         self.summon(("g1", "SEC"))
         self.bundle("g1", "SEC", [_VERDICT], run_id=bundle_run_id)
         out = os.path.join(self.run_dir, "report.json")

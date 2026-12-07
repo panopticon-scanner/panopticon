@@ -1,28 +1,32 @@
 ## Output
-Terminal markdown summary + JSON artifact at `--out`. CI gate key: `summary.gate` (`PASS` / `FAIL` /
+Terminal markdown summary + JSON artifact at `--out`.
+**What a person reads leads with the health score, and shows no letter grade (#3672, owner's
+ruling 2026-11-23).** The terminal summary's headline is
+`**Health:** 63.2 / 100  **Risk:** HIGH  **Gate:** FAIL`, and the HTML report's first badge is the
+same score. A result that is held back says so beside the score, with each reason:
+`**Health:** 63.2 / 100 (provisional; 145 tool findings unanswered by their advisors)`. A report
+with no score reads `**Health:** n/a`, and the health line below says why. The Groups section
+shows, per panel, the worst gate-eligible severity (`security CRITICAL / code none`), where it
+showed an A to F rollup letter. A certified run that carries a `coverage_note` prints it as
+`**Coverage note:**`. The letter fields stay in the JSON for one release, with the values they
+had (`summary.overall_grade`, `provisional_grade`, `grade_cap`, and each group's
+`panel_grades`), and are removed in 5.6. The paragraphs below that speak of "the letter" describe
+those JSON fields. CI gate key: `summary.gate` (`PASS` / `FAIL` /
 `OFF` / `INCONCLUSIVE`). `INCONCLUSIVE` means gate-relevant coverage did not complete (a high-value
 panel ran partial, a scout-requested tool produced no output, or an integrity check fired — an
 undeclared or content-substituted findings file, which on the driver path is caught by the driver's
 own `dispatch-plan-driver.json` (declares every review cell → `reconcile_findings_files`) and its
 `out-file-hashes.json` fan-out snapshot (per-cell sha256 → `verify_out_file_hashes`)) — treat it as
-NOT certified, distinct from a real `FAIL`. (The delta causes that follow are unreachable in 5.4:
-delta review is withdrawn, #3735.) Another cause (#2178, narrowed by #2222): under the
-default `--gate-scope on-diff`, an ACTIVE delta review whose hunk map has no ranges while
-gate-eligible findings exist (active, admitted by the evidence policy and by `--fail-on`, which
-is `critical` unless set) reads `INCONCLUSIVE`, and `coverage_note` names the map and the remedy; an empty change
-with no such finding passes, and the gate never falls back to the wider scope. A further cause
-(#2405, widened by #2517): under that same scope, an ACTIVE delta whose map is PROVABLY damaged — a
-non-zero `paths_emptied_by_drops`, `ranges_dropped` or `paths_dropped` — reads `INCONCLUSIVE` too,
-even when the map still carries ranges, and `coverage_note` names the counter that tripped and the
-same remedy. The two drop directions are opposite and both count: an emptied path still admits every
-finding in its file to the gate, while a DROPPED path (its value was not a list of ranges at all)
-leaves the map, so every finding in it classifies off-diff and leaves the gate's source set — the
-fail-open loss a PASS used to hide. A rangeless path that arrived `[]` deliberately does not fire
-it: a deletion-only, binary, mode-only or same-content rename change looks exactly like a truncated
-map from there.
+NOT certified, distinct from a real `FAIL`.
+The snapshot is bound to the run by a stamp in `run-manifest.json`, and a snapshot with no stamp
+reads as substituted or pre-planted evidence. A driver killed between writing the snapshot and
+stamping it used to leave exactly that (#3741). The driver now records that it has **begun** the
+snapshot (`out_file_snapshot_begun`) before it opens the file, so its own interrupted write is
+told from a file somebody else put there: begun and not stamped, the next pass takes the snapshot
+again, before any advisor runs; present with neither record, it is still reported as tampering.
 `summary.coverage_certified` and `meta.coverage.divergence` carry the detail; `main` exits `1` on
 FAIL, `2` on INCONCLUSIVE, `4` when an artifact cannot be published or fails its own published
-schema (next paragraph), `3` on an unreadable OCRDb bundle, `0` otherwise. Exit `2` is also argparse's
+schema (next paragraph), `3` on an unreadable or missing OCRDb bundle, `0` otherwise. Exit `2` is also argparse's
 usage-error code and `main`'s own precondition refusals, which never reach the gate: a `--compare`
 report it cannot read (either of the two), a `--compare` with neither `--html-out` nor `--out`, and
 an artifact-root refusal. A genuine INCONCLUSIVE run still writes a full report artifact and every
@@ -31,14 +35,25 @@ exists. Consumers should key certification on `summary.gate` and `summary.covera
 on `overall_grade` alone — a tool-only coverage gap yields `INCONCLUSIVE` with a real grade still
 attached. The letter is the health band with a severity cap on top (#3652): a confirmed CRITICAL
 caps it at D and a confirmed HIGH at B, so an A never sits beside an open confirmed CRITICAL. The
-cap only lowers; `summary.grade_cap` carries the band letter and the cap that lowered it, and the
-terminal and HTML grade say "D (capped from A by 2 confirmed CRITICAL)". Confirmed means the
+cap only lowers; `summary.grade_cap` carries the band letter and the cap that lowered it. The
+terminal and the HTML no longer print the letter or its cap (#3672); Risk names the worst
+confirmed severity. Confirmed means the
 default gate's population (`tool_confirmed`, `advisor_confirmed` or `backup_scope_limited`) under
 every gate policy, so an unconfirmed finding never caps, even under `--gate-unverified`.
+Because health and the letter read only what counts, one CRITICAL answered NEEDS_MORE_INFO in one
+run and CONFIRMED in another moves them both. `summary.if_confirmed` (#3750) says what they would
+be if every unconfirmed finding were confirmed: `health`, `grade`, the worst `severity` and its
+`count`, the `total`, up to 50 `ids` and a `note`. Unconfirmed means active (not
+rejected), not kept out by the path-context rule (#3755), and not counted now; a scanner hit
+capped at MEDIUM for want of a confirmation (#3231) is taken at the scanner's severity. It is
+present only when the score or the letter would differ, and nothing reads it to decide anything.
+The terminal and the page say it in the headline's block, after the lines that say whether the
+score holds at all: `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter it
+also carries stays in the JSON, as the letter does (#3672).
 Per-group panel grades are already the max-severity rollup of the group's own gate-eligible
 findings, so they need no cap.
 When `meta.coverage.resume` shows pending work in either phase, the terminal summary also
-prints a `**Resume:**` line (fan-out/verify done vs. total) directly under the Grade/Gate line; a
+prints a `**Resume:**` line (fan-out/verify done vs. total) directly under the Health/Risk/Gate line; a
 fully-complete or resume-absent run prints no such line, so a resumed run never reads as a fresh
 full scan. Every `meta.integrity` key that sinks certification is also NAMED on that summary, as an
 `**Integrity:**` line saying what the key measured and that the run is not certified (#1761):
@@ -80,8 +95,9 @@ main file carries what matters most. `meta.coverage.tool_axis.by_tool` reconcile
 whose advisor never answered stays in the report as `tool_reported` (not gate-eligible), and the
 letter is held back, as it is for an owed agent claim no verify advisor answered (when every verify
 launch fails, nothing is confirmed and health alone would read S): `overall_grade` is null,
-`provisional_grade` carries it, and `summary.grade_shortfalls` names why ("D (provisional; 145
-tool findings unanswered by their advisors)"). That list is one shared rule: any reason in it
+`provisional_grade` carries it, and `summary.grade_shortfalls` names why (the terminal and the
+HTML read "63.2 / 100 (provisional; 145 tool findings unanswered by their advisors)"). That
+list is one shared rule: any reason in it
 holds the letter back, sinks `coverage_certified`, moves a PASS gate to INCONCLUSIVE and is named
 in `coverage_note`. The shortfall's "N tool findings" counts the queued tool-sourced findings owed a
 verdict that got none; `tool_axis.unanswered` counts every `tool_reported` finding, which also
@@ -95,6 +111,11 @@ bundle, another run's, no part count, no run to bind to) or `unloadable`, and "5
 unanswered" holds the letter back the same way. An unreadable attempts record is a reason of its
 own; a run whose backups all answered is unchanged. A finding whose primary answered is not owed
 again, so its unanswered backup is a backup reason only, never also a verify-advisor one.
+A finding cut by `--max-verify` is a reason as well (#3733): no advisor is asked about it, so it
+cannot gate, and "3 findings cut from verification by --max-verify (2 at or above the --fail-on
+level)" makes the health provisional the same way. `meta.coverage.verdicts.cut` counts the cut
+findings and `cut_at_gate_level` those at or above the `--fail-on` level, by the severity the
+queue was sorted on (0 with the gate off). Any cut is a reason, whatever its severity.
 Backup coverage is also counted per claim (#3695). Verify records the ids of the claims it hands
 each backup, and a backup is `answered` only when every one of them has a verdict in its own
 bundles: one that answers 1 of its 20 claims is `unanswered`, and is asked again on the verify
@@ -188,6 +209,20 @@ scanner finding is one line, because no scanner adapter reports a span: no hit c
 weighs as its widest hit, and a hit in `additional_loci` keeps its `line_end`) would apply only
 if an adapter reported a span. The ranges that weigh in 5.4 are agent findings' own. A range that
 ends before it starts is read as one line at load.
+**A verdict on a scanner rule's hits (#3756).** The advisor is given every hit: the shown line and
+each entry of `additional_loci` are one claim. CONFIRMED needs one real hit. REJECTED means every
+hit is safe, and it takes effect only when the advisor's `judged_loci` (line numbers) names every
+one of the finding's lines. A REJECTED that leaves a line out is not a rejection: the finding
+stays in the report with `evidence.status: needs_more_info`, `evidence.unjudged_loci` lists the
+lines nobody judged, and `evidence.reasoning` opens with how many were. It is answered, not
+verified and not discarded; like any unverified pattern hit it is capped at MEDIUM unless
+`--gate-unverified` is set. A number in `judged_loci` that is not one of the finding's lines is
+ignored, and anything but a list of integers is read as no list. So an advisor verdict written
+before 5.5, or by a host that omits the field, rejects only a finding with one line. Two limits:
+a rule that fires on many lines of one file can be confirmed but will rarely be rejected, because
+the advisor must name every line; and a hit that carries no line number can never be named, so a
+finding holding one can never be rejected. A finding with one hit, and an agent's claim, are
+rejected as before.
 `meta.coverage.dependency_audit` is the dependency-audit receipt: the ecosystems the tree has a
 dependency manifest for (`applicable`), and the dedicated auditors that were `selected` and
 `produced` output. Its `unaudited` map (#3648) names each applicable ecosystem that no selected
@@ -197,10 +232,21 @@ file there runs only under `--online`, as pip-audit does for a `pyproject.toml`)
 `coverage_note` says it in a fixed sentence, for example
 "javascript not audited: no npm-shrinkwrap.json, package-lock.json, yarn.lock or pnpm-lock.yaml;
 npm-audit and osv-scanner need one". When no auditor produced anything, that sentence follows "no
-SCA tool produced output on an applicable tree". When another ecosystem's auditor did answer, the
-tree certifies as before and the sentence is the only sign that one ecosystem went unaudited: read
-`coverage_note` in the JSON, since the terminal and the HTML show it only beside NOT CERTIFIED or a
-provisional letter. It is disclosure only and moves neither the gate nor `coverage_certified`.
+SCA tool produced output on an applicable tree".
+An ecosystem that is `needs_online` or `not_run` stops certification (#3700), even when another
+ecosystem's auditor answered: an auditor reads its file and did not run, so part of the tree's
+dependencies went unaudited. Coverage is NOT CERTIFIED, a PASS gate becomes INCONCLUSIVE (exit 2)
+and the result is not held back (in the JSON the letter stands), as for a missing scanner or the
+whole-tree gap; a FAIL stays FAIL.
+`tools_manifest.UNAUDITED_UNCERTIFIED` is the one list of those reasons. The visible change: an
+offline run of a tree with a JavaScript lockfile and a `pyproject.toml` is now INCONCLUSIVE until
+it runs with `--online`, where it used to PASS with a note only the JSON showed.
+`no_auditable_file` is still disclosure only and moves neither the gate nor `coverage_certified`:
+the target gives no auditor anything to read. When the tree otherwise certifies, that sentence is
+the only sign, and since #3672 a person sees it: a certified run prints its `coverage_note` as a
+`**Coverage note:**` line in the terminal summary and a `Coverage note:` line in the HTML.
+`security_gate.py`, the CI gate over raw scanner output, does not read this receipt: neither this
+rule nor the whole-tree one applies there (#3791).
 `meta.coverage.scanner_config_excluded` (#3708) names the scanner's own root config file, which a
 full scan does not hand to any review group: the one file it loaded as its config
 (`panopticon.yml`, or `.panopticon.yml` when that is the only one). It is disclosure only too,
@@ -228,7 +274,26 @@ published or when a written JSON artifact fails its published schema. Discarding
 finding never changes the status selected by the report's gate.
 A status of `3`, or any status not in this list, publishes no report. The driver ends the run in
 `error` with the step's last line, keeps its retry marker, and does not take a report that an
-earlier attempt of the run left on disk for this attempt's.
+earlier attempt of the run left on disk for this attempt's. When the step printed nothing, the
+reason reads `it said nothing`.
+The same holds for a step that dies under a status that is in the list (#3769): an uncaught
+exception exits `1`, and several refusals exit `2` or `4` before a report is built. Before the step
+runs, the driver clears the names a report is read from, in this order:
+- It removes the `.panopticon/report.json` and `report.json.html` links, whatever they point at:
+  an earlier attempt's report, or another run's (#3778). Until this attempt publishes, those two
+  paths do not exist. They then point at what this attempt published, which under status `4` can be
+  a report that failed its schema.
+- It moves what an earlier attempt of the run published (the report, its HTML page, the X0X and its
+  failure log) into `.panopticon/runs/<tag>/earlier-attempt/`, and a regular file at either flat
+  name with them. A report found afterwards is therefore this attempt's, and a step that publishes
+  none ends the run in `error`. Another run's tag-named files are not touched.
+
+A name that cannot be looked at, a link that cannot be removed or a file that cannot be moved stops
+the attempt before the step runs, with the reason. Only regular files are moved: a link, a
+directory or a FIFO at a name the step publishes at is left for the step, which refuses it as
+before, and the driver takes no report through a link. Split parts and a discarded-claims file of
+the earlier attempt are left in place, since only a report names them; a split report that was set
+aside therefore cannot be read whole or compared from where it is.
 Validation is **fail-closed**: an uninstallable `jsonschema` (a declared runtime dependency) or an
 unreadable schema file is an error, never a silent pass, because "we could not check" and "we
 checked and it passed" must not look the same. **The schema pins the *controller's* output:** every
@@ -267,7 +332,46 @@ this same fail-closed path. It is deliberately NOT softer than that:
 exempting it from the gate would have made corrupting one byte of a target-writable file the
 cheapest way to turn an INCONCLUSIVE run into a PASS on identical findings. An ABSENT manifest when
 no run-bound tool ingest was requested (a pre-#1031 run, `--no-tools`) is a different fact and keeps
-the scout-derived gate, and a manifest
+the scout-derived gate.
+**A scout file that cannot be read is an integrity failure (#3780).** With no tools manifest, the
+scanners the scouts asked for are the only required set. A `scout-*.json` whose request cannot be
+told (the read or parse fails, the content is not an object, or `tools` is there and is not a
+list of names) is listed in `meta.integrity.scout_files_unreadable`, the run is not certified, a
+PASS gate is INCONCLUSIVE, and the `**Integrity:**` line names the files. This holds with a
+manifest too: the file is a damaged run artifact. A scout that asks for no tools (`tools: []`, or
+no `tools` at all) is a decline, as before. The coverage phase's retry counter is
+`scout_attempts.json`, outside the scouts' `scout-<group>.json` pattern, so it is never read as
+one. A counter an earlier build left as `scout-attempts.json` (also the scout file of a group
+named `attempts`) is recognised by its shape, an object of counts with no `tools` or `domains`
+key, and passed over.
+What a call with no `--run-id` certifies over a tools directory (#3766): nothing. A
+`synthesize` call given a tools directory that is there, without `--tools-skipped` and without a run
+id (absent, or the empty `--run-id ""` the driver sends for a run manifest that carries no
+`run_id`), has nothing that binds the directory's output to it, and a manifest in the run directory
+is no more bound than the output is. The call reports `meta.integrity.tools_run_unbound: true` and
+`summary.coverage_certified: false`; the gate is then INCONCLUSIVE unless a finding already makes it
+FAIL or `--fail-on off` turns it off. A hand `run_tools.py` + `synthesize.py` pair is such a call. A
+certified result comes from a driver run, which passes the run id. Findings are still ingested and
+reported, and `meta.coverage` still says what was produced, failed or absent: with no manifest, a
+capture that could not be used is `produced_unusable` whoever asked for it. "Capture" means a file
+ingest reads and has an adapter for: ingest reads the names in the tools directory that do not start
+with a dot and end in `.sarif` or `.json`, and matches each by its name without the extension
+against the registered adapters. The runner writes one output per adapter, so more than one
+capture for an adapter (`bandit.json` beside `bandit.sarif`) is that adapter's failure (#3780):
+its record is `failed`, reason "more than one capture for one adapter: …", whatever each file
+holds, because which one is this run's scan cannot be told. The findings of each capture that
+parsed are still reported.
+On a call with no run id, a file with no adapter (a report written
+into the directory, a `tools-manifest.json` put there; the manifest is looked for in the run
+directory, never in the tools directory) is listed under `meta.coverage.adapters` as `failed`, "no
+registered adapter", and is not named as lost coverage. With a run id and its receipt it is not read
+at all: any `.json` or `.sarif` name the receipt does not list is unbound output
+(`meta.integrity.unbound_tool_outputs`), and that does withhold certification. A tools
+directory that is given and cannot be listed is lost coverage on every path
+(`meta.integrity.tools_dir_unlistable`, the directory and the error on one line): whatever it holds
+was not read. That is any failure to list it except "no such file" at the open; an error part way
+through the entries counts, whatever the error. A directory that is not there is no tool axis at
+all, as before, with or without a run id. The one listing ingest reads from is the one this is judged by. A manifest
 that parses with malformed FIELDS is a third, repaired at the read (`meta.tools.sanitized` /
 `network`) where a bad row costs a warning and the row, never the run. The three are independent: a
 run can complete, write a valid artifact and still be `INCONCLUSIVE`; it can pass its gate and still
@@ -277,6 +381,17 @@ security HIGH with no CVSS score or no exploit scenario, two findings sharing an
 file locus — are checked in memory as policy, separately from schema validation. They print as
 `WARN:` or `REPORT policy:` lines. Policy errors (duplicate ids, missing exploit scenarios, and id
 grammar gaps) count in `meta.schema_errors`; warnings do not. Neither changes the exit status.
+
+**How old the advisory data was (#3798).** `meta.coverage.advisory_data` says, for each advisory
+source frozen in the tools image (`nvd`, `osv`, `trivy`, `rustsec`, `ruby`), its `date`, its
+`age_days` at scan time (`read_at`, when `run_tools` read the dates out of the image) and a `status`:
+`current`, `stale` (older than `stale_after_days`, 7) or `unknown` (no readable date, shown as
+`unknown`, never as a date). The `osv` row's date is its oldest ecosystem database, and the row is
+`unknown` when any of the six has no readable date; `ecosystems` holds each one's own. The terminal
+summary and the HTML page show one line
+(`Advisory data: NVD 2026-11-23, OSV 2026-11-23, Trivy 2026-11-22, …`) and, when a source is stale or
+unknown, a warning line above it. It is disclosure only: the gate, certification, the grade and
+health do not read it. The block is absent on a `--no-tools` run and when the manifest carries none.
 
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
@@ -349,7 +464,7 @@ recomputes another, the advisor's verdict stops binding, and `coverage_certified
 with no error. Masking the inputs also masks `verify-queue.json`, which is handed verbatim to the
 advisor. Then **over the whole report tree** before any shareable artifact:
 `render.redact_report_secrets` walks every string at any depth (`meta`, `summary`, `groups`,
-`cross_panel`, `delta` and anything a future producer adds), not a named list of keys, so a producer
+`cross_panel` and anything a future producer adds), not a named list of keys, so a producer
 that copies text after it cannot reintroduce a secret. One dict feeds report.json, the `_partN.json`
 splits, the `-discarded.json` sibling, `.json.html`, `-x0x.json`, `-x0x-failures.json` and the
 terminal summary, so all of them inherit it; the failure log also redacts its bounded diagnostic

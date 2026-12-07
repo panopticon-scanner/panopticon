@@ -1,11 +1,13 @@
 """The verify round: emit its queue, then resolve findings against the advisor
-verdicts and the delta context."""
+verdicts."""
+import dataclasses
 from typing import Any
 from dataclasses import dataclass, field
 import copy
 import os
 import sys
 
+import scripts.advisory_groups as advisory_groups
 import scripts.citations as citations
 from scripts.citations import load_cwe_catalog
 import scripts.evidence as evidence_mod
@@ -14,7 +16,6 @@ import scripts.ocrdb as ocrdb
 import scripts.score_gate as score_gate
 from . import codes as codes_mod
 from . import corroborate as corroborate_mod
-from . import delta as delta_mod
 from . import findings as findings_mod
 from . import grading as grading_mod
 from . import plan as plan_mod
@@ -33,7 +34,7 @@ def emit_verify_queue(findings, run_dir, max_verify):
     if queue:
         evidence_mod.write_verify_queue(queue, cut, qpath)
         print("verify queue: %d entries (%d cut by --max-verify) -> %s"
-              % (len(queue), cut, qpath))
+              % (len(evidence_mod.slots(queue)), cut, qpath))
         return True
     # Nothing to verify this run. Post-P2 EVERY finding queues -- tool
     # findings included -- so an empty queue means this run produced no
@@ -59,12 +60,8 @@ class Resolved:
     `findings` is the deduped list (integration findings split off into
     `integration_findings`); `active`/`rejected` partition it by evidence
     status; `gate_eligible` is the subset grades and the gate are computed
-    from; the on-diff/pre-existing lists are empty outside delta mode.
-    `verdict_stats`, `verify_matrix`, `tool_axis`, `ocrdb_coverage`,
-    `delta_meta` and `delta_artifact` are the meta.coverage sections this stage
-    owns -- the last two are siblings, not halves of one block: `delta_meta` is
-    the ACTIVE delta and null outside it, `delta_artifact` is what attempting
-    that read cost and null only when no `--diff-hunks` path was given (#2169);
+    from. `verdict_stats`, `verify_matrix`, `tool_axis` and `ocrdb_coverage`
+    are the meta.coverage sections this stage owns;
     `tool_names` is the adapter set inferred from the findings (the fallback when
     the tool
     layer reported none); `unanswered_gate` the gate-aware unanswered count
@@ -73,8 +70,6 @@ class Resolved:
     active: list
     rejected: list
     gate_eligible: list
-    on_diff_active: list
-    pre_existing_active: list
     integration_findings: list
     ocrdb_bundle: dict | None
     ocrdb_coverage: dict | None
@@ -91,25 +86,28 @@ class Resolved:
     tool_advisor_queue_ids: tuple
     tool_advisor_pending_ids: tuple
     tool_names: set
-    delta_mode: bool
-    delta_meta: dict | None
-    delta_artifact: dict | None
     doc_policy: dict | None
     verdict_unloadable: list
     unanswered_gate: int
-    # #1701: the source-scope drops this run's GATE counts,
-    # after the same delta / `gate_scope` filter `gate_eligible` above takes.
+    # #1701: the source-scope drops this run's GATE counts.
     # They are NOT in `findings`/`active`/`rejected` -- the report body never
     # holds them -- so they are carried separately rather than partitioned out
     # of one of those lists. `[]` outside redteam; #3269's two reasons never enter.
     gated_suppressed: list = field(default_factory=list)
+    # #3750: active findings in the gate's scope that would count if an advisor
+    # confirmed them (not rejected, not kept out by #3755's path rule), and do not
+    # count now. `grading.if_confirmed` restates health and the letter with them.
+    unconfirmed: list = field(default_factory=list)
     # #1578 (owner ruling 2026-09-22, policy C): the other half of the same
-    # partition -- the drops that cleared this run's `--severity` floor and its
-    # delta / `gate_scope` filter and were still NOT counted: policy C declined
+    # partition -- the drops that cleared this run's `--severity` floor
+    # and were still NOT counted: policy C declined
     # them, or #3269 marks them disclosure-only. Carried so the report publishes the
     # number: a narrowed gate that discloses nothing is the silence #1578 is
     # about, with a smaller blast radius.
     suppressed_not_gated: list = field(default_factory=list)
+    # #3755: active scanner findings the path-context rule kept out of the gate, counted
+    # per rule (`test-path`, `dev-manifest`). Each such row carries the same rule.
+    context_not_gated: dict = field(default_factory=dict)
     # #2990: the ids of the findings whose severity normalize_finding did not
     # recognise and read as CRITICAL, taken BEFORE dedupe so an absorbed one is
     # named too; published as `meta.integrity.unknown_severity_findings`.
@@ -190,12 +188,45 @@ def claim_verdict(finding, by_fid, run_id, holders):
     return decided if _confirmed(decided) else None
 
 
-def _own_verdict(fs, finding, queue_id, holders):
+class _GroupSlots(dict):
+    """queue id -> an entry of the advisory group asked about under it (#3773), and
+    whether the slot's answer names what the slot covers, read ONCE per slot.
+
+    Every member of a group asks the same question of the same answer, and the check
+    is as long as the group (`evidence.covers_defect`). Asked again for each member it
+    was the square of the group's size (#3835 gate run 1)."""
+
+    def __init__(self, queue):
+        super().__init__((entry["queue_id"], entry) for entry in queue if "covers" in entry)
+        self._checked: dict = {}        # queue id -> (the answer checked, its defect)
+
+    def defect(self, queue_id, verdict):
+        """`evidence.covers_defect` for the slot under `queue_id` and this answer."""
+        checked = self._checked.get(queue_id)
+        if checked is None or checked[0] is not verdict:
+            checked = self._checked[queue_id] = (
+                verdict, evidence_mod.covers_defect(self[queue_id]["covers"], verdict))
+        return checked[1]
+
+
+def _group_slots(queue):
+    """The advisory groups of `queue`, by queue id (`_GroupSlots`)."""
+    return _GroupSlots(queue)
+
+
+def _own_verdict(fs, finding, queue_id, holders, group_slots=None):
     """`finding`'s verdict on its OWN identity -- its queue id, then its own id --
-    never through a dedupe alias, and with no side effects (#2991)."""
+    never through a dedupe alias, and with no side effects (#2991).
+
+    #3773: an advisory group's answer is every member's own. Its advisor was handed
+    one of them and echoes that one's id (`asks`) and the findings the answer is for
+    (`covers`), so that is the echo read here, by `evidence.match_verdict`'s rule."""
     v = (fs.verdicts or {}).get(queue_id) if queue_id else None
-    if (isinstance(v, dict) and str(v.get("finding_id")) == str(finding.get("id"))
-            and (fs.verdict_run_id is None or v.get("run_id") == fs.verdict_run_id)):
+    slot = group_slots.get(queue_id) if group_slots and queue_id else None
+    echo = slot["asks"] if slot else finding.get("id")
+    if (isinstance(v, dict) and str(v.get("finding_id")) == str(echo)
+            and (fs.verdict_run_id is None or v.get("run_id") == fs.verdict_run_id)
+            and not (slot and group_slots.defect(queue_id, v))):
         return v
     if fs.verdict_bundles:
         return claim_verdict(finding, fs.verdict_bundles, fs.verdict_run_id, holders)
@@ -302,7 +333,7 @@ class Published:
         (`counts_on_its_own`, the gate's own test), else the severity it is published
         at times the lines it spans (`grading.own_weight`)."""
         status = evidence_mod.derive_evidence(finding, verdict)["status"]
-        if not counts_on_its_own(status, self.caps.run):
+        if not counts_on_its_own(status, self.caps.run, finding):
             return 0
         return grading_mod.own_weight(finding, self.caps.published(finding, status, self.bundle))
 
@@ -365,17 +396,20 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
     bundle = published.bundle if published is not None else corroborate_mod.LOAD
     queue_ids = {id(e["finding"]): e["queue_id"] for e in queue}
     taken = {e["queue_id"] for e in queue}
+    slots = _group_slots(queue)
     for survivor in list(findings):
         absorbed = survivor.pop(corroborate_mod.ABSORBED_FIELD, [])
         if not absorbed:
             continue
-        theirs = _own_verdict(fs, survivor, queue_ids.get(id(survivor)), holders)
+        theirs = _own_verdict(fs, survivor, queue_ids.get(id(survivor)), holders, slots)
         waiting = theirs is None and owed(survivor)
         returning = []  # (member, its queue id-to-be, the claim it is, under a lower row?)
         levels: dict[int, int] = {}     # id(member) -> the rank it is published at
         weights: dict[int, int] = {}    # id(finding) -> what it weighs as its own row
-        prints = [(member, evidence_mod.finding_fingerprint(member)) for member in absorbed]
-        owns = [(member, fp, _own_verdict(fs, member, fp, holders)) for member, fp in prints]
+        # (#3773: an advisory's queue id is its group's, never its fingerprint.)
+        prints = [(member, evidence_mod.queue_key(member)) for member in absorbed]
+        owns = [(member, fp, _own_verdict(fs, member, fp, holders, slots))
+                for member, fp in prints]
         # The CONFIRMED verdict of a finding in this group, if one has one.
         confirmed = next((verdict for verdict in [theirs] + [own for _m, _fp, own in owns]
                           if _confirmed(verdict)), None)
@@ -414,22 +448,42 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             if claim is not None and ((claim == shown and not under)
                                       or kept[claim] is not member):
                 continue        # this claim is in the report on this verdict already
-            qid, n = fp, 0
-            while qid in taken:
-                n += 1
-                qid = "%s-%d" % (fp, n)
-            taken.add(qid)
             findings.append(member)
             back.append(member)
-            queue.append({"queue_id": qid, "priority": evidence_mod.triage_priority(member),
-                          "finding": member})
+            queue.append(_returning_entry(member, fp, queue, taken))
         _part_the_pair(survivor, absorbed, back)
+        # #3786: a member that comes back brings its own lines, so whoever carried
+        # them for it gives them up and one hit is not shown on two rows.
+        corroborate_mod.return_carried(survivor, absorbed, back)
         if published is not None:
             # The row that is in the report for each merged member: the instance of
             # its claim that came back, or the survivor.
             stands_for = {id(member): kept[claim] for member, _fp, claim, _under in returning
                           if claim is not None and any(kept[claim] is row for row in back)}
             _weigh_the_group(survivor, absorbed, back, weights, stands_for)
+
+
+def _returning_entry(member, key, queue, taken):
+    """The queue entry of a member that comes back as its own finding.
+
+    #3773: an advisory comes back under its GROUP's id, the one its survivor was
+    asked about under: it is answered by that entry's answer, and gets no ordinal. Any
+    other finding gets its fingerprint, with the first free ordinal."""
+    entry = {"priority": evidence_mod.triage_priority(member), "finding": member}
+    if advisory_groups.group_of(member) is not None:
+        slot = next((e for e in queue if e["queue_id"] == key and "covers" in e), None)
+        own = str(member.get("id"))
+        entry.update({"queue_id": key, "asks": slot["asks"] if slot else own,
+                      "covers": list(slot["covers"]) if slot else [own]})
+        taken.add(key)
+        return entry
+    qid, n = key, 0
+    while qid in taken:
+        n += 1
+        qid = "%s-%d" % (key, n)
+    taken.add(qid)
+    entry["queue_id"] = qid
+    return entry
 
 
 def _weigh_the_group(survivor, absorbed, back, weights, stands_for=None):
@@ -511,6 +565,7 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
       one issue. It is owed again when it comes back (`_comes_back`).
     - One claim is counted once, however many cells hold its id."""
     queued = {id(e["finding"]) for e in queue}
+    slots = _group_slots(queue)
     asked = [(e["finding"], matched.get(id(e["finding"])), e["queue_id"]) for e in queue]
     for member, survivor in merged:
         if id(survivor) in queued and not evidence_mod.is_tool_sourced(member):
@@ -520,7 +575,7 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
     for finding, shown, queue_id in asked:
         if not owed(finding):
             continue
-        if shown is None or _own_verdict(fs, finding, queue_id, {}) is None:
+        if shown is None or _own_verdict(fs, finding, queue_id, {}, slots) is None:
             claims[str(finding["id"]) if finding.get("id") else id(finding)] = (
                 evidence_mod.is_tool_sourced(finding))
     return len(claims), sum(claims.values())
@@ -548,9 +603,19 @@ def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
     # separately because they are the opposite failure from `unanswered`: an
     # advisor ran and answered, and the answer was mislabelled.
     verdict_misrouted: list[dict[str, Any]] = []
+    # One reading of an answer per slot (#3835 gate run 1): what its lead binds is
+    # what every finding it covers binds, by `match_verdict`'s own rule, and that
+    # rule's `covers` check is as long as the group. The lead is the first entry of
+    # its slot (`evidence.verify_queue_and_cut`), and only a slot shares a queue id.
+    lead_bound: dict[str, Any] = {}
     for entry in queue:
-        v = evidence_mod.match_verdict(entry, verdicts, run_id=fs.verdict_run_id,
-                                       misrouted=verdict_misrouted)
+        if entry["queue_id"] in lead_bound:
+            v = lead_bound[entry["queue_id"]]
+        else:
+            v = evidence_mod.match_verdict(entry, verdicts, run_id=fs.verdict_run_id,
+                                           misrouted=verdict_misrouted)
+            if "covers" in entry:
+                lead_bound[entry["queue_id"]] = v
         if v is None and by_fid:
             v = claim_verdict(entry["finding"], by_fid, fs.verdict_run_id, holders)
         matched[id(entry["finding"])] = v
@@ -561,7 +626,9 @@ def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
         v = matched[id(entry["finding"])]
         if v is not None:
             evidence_mod.apply_verdict(entry["finding"], v)
-            matched_n += 1
+            # One answer, however many findings it covers (#3773): `supplied` counts
+            # verdict files, and `matched` is compared with it.
+            matched_n += evidence_mod.is_lead(entry)
     return _Matches(matched, matched_n, unanswered, engaged_cells, verdict_misrouted,
                     unanswered_tools)
 
@@ -581,6 +648,22 @@ def _verify_matrix(findings, matches):
         "engaged": len(matches.engaged_cells),
         "unverified_engaged": sorted(list(k) for k in matches.engaged_cells
                                      if k not in verified_cells)}
+
+
+@dataclass(frozen=True)
+class _CutCounts:
+    """What `--max-verify` cut from the verify queue: how many findings, and how many
+    of those sit at or above the `--fail-on` level (0 when the gate is off)."""
+    total: int
+    at_gate_level: int
+
+
+def _at_gate_level(findings, fail_on):
+    """How many of `findings` are at or above the `--fail-on` level; 0 with the gate
+    off, where there is no level."""
+    if not fail_on:
+        return 0
+    return sum(1 for f in findings if findings_mod.severity_floor_admits(f, fail_on))
 
 
 def _verdict_stats(fs, findings, queue, cut, matches, holders):
@@ -640,8 +723,12 @@ def _verdict_stats(fs, findings, queue, cut, matches, holders):
             print("synthesize: %d bundle verdict(s) not counted: each %s"
                   % (count, why), file=sys.stderr)
     return {
-        "queued": len(queue),
-        "cut": cut,
+        "queued": len(evidence_mod.slots(queue)),
+        "cut": cut.total,
+        # #3733: of `cut`, the findings at or above the `--fail-on` level: verify
+        # work that could have changed the gate and was not done. 0 with the gate
+        # off. Any cut holds certification back (`grading.cut_reasons`).
+        "cut_at_gate_level": cut.at_gate_level,
         "supplied": len(verdicts) + _bundle_supplied,
         "matched": matched_n,
         "unknown": len(unknown) + _bundle_unknown,
@@ -670,7 +757,8 @@ def _verdict_stats(fs, findings, queue, cut, matches, holders):
         # run with no verify phase would read as "nothing went unanswered",
         # which is the opposite of the truth; null means "not measured", the
         # same convention as tool_axis.rejection_rate.
-        "unanswered": unanswered if fs.verdicts_supplied else None,
+        # #3773: and when this run's own emit pass wrote a queue (`_verify_owed`).
+        "unanswered": unanswered if _verify_owed(fs) else None,
     }
 
 
@@ -765,47 +853,83 @@ class _Partitions:
     active: list
     rejected: list
     gate_eligible: list
-    on_diff_active: list
-    pre_existing_active: list
+    unconfirmed: list
 
 
-def counts_on_its_own(status, run):
+def context_rule(finding, run):
+    """The rule that keeps `finding` out of the gate for WHERE it is, or None (#3755).
+
+    A scanner finding ingest marked as sitting in a test path or a dev-only manifest
+    (`evidence.path_context`). Owner's ruling, 2026-11-23:
+
+    - `--security standard`: reported, and not counted. Whether an advisor confirms
+      it no longer moves the gate, the grade or health.
+    - `--security redteam`: counted only when CRITICAL or secret-class. That is
+      #1578's policy C, asked of `ingest_tools.gates_when_suppressed` itself: the one
+      rule for a finding in a directory the project does not ship.
+
+    The mode is the gate's own (`gate_security_mode`), never the target's."""
+    context = evidence_mod.path_context(finding)
+    if context is None:
+        return None
+    if (run.gate_security_mode == plan_mod.REDTEAM
+            and ingest_tools.gates_when_suppressed(finding)):
+        return None
+    return evidence_mod.PATH_CONTEXT_RULES[context]
+
+
+def counts_on_its_own(status, run, finding=None):
     """Does a finding of this evidence status count for the gate, health and the
     letter? THE definition: `_partition_gate` filters the rows by it, and the merge
     asks it of each member before a row may stand for that member (`Published`), so
-    the two cannot drift (#3731)."""
+    the two cannot drift (#3731). With the `finding`, where it is counts too (#3755)."""
+    if finding is not None and context_rule(finding, run) is not None:
+        return False
     return status != "rejected" and bool(
         run.gate_unverified or status in evidence_mod.GATE_ELIGIBLE_DEFAULT)
 
 
-def _partition_gate(findings, delta, run):
-    """Apply the run's delta scope and evidence policy to active findings."""
+# #3750: the status a finding is taken at when asking what it would do confirmed.
+_AS_CONFIRMED = "advisor_confirmed"
+
+
+def _partition_gate(findings, run):
+    """Apply the run's evidence policy to active findings."""
     rejected = [f for f in findings if f["evidence"]["status"] == "rejected"]
     active = [f for f in findings if f["evidence"]["status"] != "rejected"]
-    delta_mode = delta.active
-    if delta_mode:
-        delta_mod.classify_findings(active, delta.diff_hunks.get("hunks") or {}, delta.diff_context)
-    on_diff_active = [f for f in active if (f.get("delta") or {}).get("on_diff")]
-    pre_existing_active = [f for f in active
-                           if delta_mode and not (f.get("delta") or {}).get("on_diff")]
-    gate_source = active
-    if delta_mode and run.gate_scope == "on-diff":
-        gate_source = on_diff_active
-    gate_eligible = [f for f in gate_source if counts_on_its_own(f["evidence"]["status"], run)]
-    return _Partitions(active, rejected, gate_eligible, on_diff_active, pre_existing_active)
+    gate_eligible = [f for f in active
+                     if counts_on_its_own(f["evidence"]["status"], run, f)]
+    # #3750: what would count if an advisor confirmed it -- active (so never
+    # rejected), not kept out by where it is (#3755), and not counting already.
+    counted = {id(f) for f in gate_eligible}
+    unconfirmed = [f for f in active if id(f) not in counted
+                   and counts_on_its_own(_AS_CONFIRMED, run, f)]
+    return _Partitions(active, rejected, gate_eligible, unconfirmed)
 
 
-def _scope_suppressed(gated_suppressed, delta, run):
-    """Apply the same delta scope, then the owner-ruled suppressed gate policy."""
-    delta_mode = delta.active
-    # #1701 fix round 1 (F1): the gate-counted vendored drops take the SAME
-    # delta filter the real population just took. They carry a `location.file`,
-    # so `classify_findings` can answer for them, and under `--changes
-    # --gate-scope on-diff` a PRE-EXISTING vendored finding is scoped out
-    # exactly as its un-suppressed twin is -- the alternative was a finding that
-    # gates only because of the directory it sits in, which inverts #1578.
-    #
-    # The EVIDENCE filter above is deliberately NOT applied, and this is the one
+def _mark_context_rule(active, run):
+    """Say on each active row the path-context rule TOOK out of the gate that it did,
+    and which rule (#3755): `gate: {"eligible": false, "rule": ...}`. Returns the count
+    per rule, for `meta.coverage.tools_context_not_gated`.
+
+    Only a row that would have counted without the rule: one no advisor answered is out
+    on its evidence, as it would be anywhere, and is neither marked nor counted here.
+    The key is the controller's alone: whatever a row carried under it is dropped first
+    (an agent's finding cannot arrive with it, `findings.AGENT_FORBIDDEN_FIELDS`)."""
+    counts: dict = {}
+    for finding in active:
+        finding.pop("gate", None)
+        rule = context_rule(finding, run)
+        if rule is not None and counts_on_its_own(finding["evidence"]["status"], run):
+            finding["gate"] = {"eligible": False, "rule": rule}
+            counts[rule] = counts.get(rule, 0) + 1
+    return counts
+
+
+def _scope_suppressed(gated_suppressed):
+    """Apply the owner-ruled suppressed gate policy."""
+    # The EVIDENCE filter `_partition_gate` applies is deliberately NOT applied
+    # here, and this is the one
     # place the two populations still differ. A suppressed finding is withheld
     # from `findings[]`, so it is never queued for the verify round and can
     # never reach `tool_confirmed`; under the default `confirmed_only` policy
@@ -823,67 +947,12 @@ def _scope_suppressed(gated_suppressed, delta, run):
     # `vendor/` still gates. Both halves stay disclosed:
     # `meta.coverage.tools_suppressed_gated` counts what gated,
     # `tools_suppressed_not_gated` what this rule declined to count.
-    #
-    # Applied AFTER the delta filter, so the two published tallies partition
-    # exactly the set that survived the run's own scoping.
     gated = list(gated_suppressed or [])
-    if delta_mode:
-        delta_mod.classify_findings(gated, delta.diff_hunks.get("hunks") or {},
-                                    delta.diff_context)
-        if run.gate_scope == "on-diff":
-            gated = [f for f in gated if (f.get("delta") or {}).get("on_diff")]
     suppressed_not_gated = [f for f in gated
                             if not ingest_tools.gates_when_suppressed(f)]
     gated = [f for f in gated if ingest_tools.gates_when_suppressed(f)]
 
     return gated, suppressed_not_gated
-
-
-def _delta_meta(delta, partitions):
-    """Describe the actual hunk map and the resulting active populations."""
-    delta_mode = delta.active
-    # #1783 (ARC-2340795244): what the artifact was, not just what it claimed.
-    # `files_changed` is the ARTIFACT's own number; `hunks_files` /
-    # `hunks_ranges` are the map this run actually classified against, and an
-    # ACTIVE delta with `hunks_files: 0` matched no finding at all -- every one
-    # classified off-diff, so under `--gate-scope on-diff` there was nothing
-    # left for `--fail-on` to fail on. `ranges_dropped` / `payload_malformed`
-    # are the loader's tolerances, and are null when this context was not built
-    # from a file read (a direct caller: unmeasured, not the same as zero).
-    # #2169: `paths_dropped` is beside `ranges_dropped` rather than inside it --
-    # a path whose value was not a list leaves the map, so every finding in that
-    # file classifies off-diff, which is not what one dropped range costs.
-    # #2381 adds the third counter beside them, and it is not a loss: a path the
-    # map NAMES with no range keeps its file and classifies every finding in it
-    # ON-diff (`diff_map.classify`'s changed-file fail-open), which is the one
-    # fail-open shape here and the one the two loss counters both read as zero.
-    # #2386 publishes the SUBSET of that third counter a broken artifact
-    # produced -- the paths whose list arrived non-empty and was emptied because
-    # every range in it was malformed -- so a consumer of the report, and not
-    # just a reader of the stderr line, can tell the two sub-populations apart.
-    hunks_load = delta.report if delta_mode else None
-    hunks_files, hunks_ranges = (delta_mod.count_hunks(delta.diff_hunks.get("hunks"))
-                                 if delta_mode else (0, 0))
-    return ({"base": delta.diff_hunks.get("base"),
-                   "base_source": delta.diff_hunks.get("base_source"),
-                   "base_commit": delta.diff_hunks.get("base_commit"),
-                   "delta_start": delta.diff_hunks.get("delta_start"),
-                   "delta_end": delta.diff_hunks.get("delta_end"),
-                   "includes_uncommitted": delta.diff_hunks.get("includes_uncommitted"),
-                   "files_changed": delta.diff_hunks.get("files_changed"),
-                   "diff_context": delta.diff_context,
-                   "hunks_files": hunks_files,
-                   "hunks_ranges": hunks_ranges,
-                   "ranges_dropped": hunks_load.ranges_dropped if hunks_load else None,
-                   "paths_dropped": hunks_load.paths_dropped if hunks_load else None,
-                   "paths_without_ranges": (hunks_load.paths_without_ranges
-                                            if hunks_load else None),
-                   "paths_emptied_by_drops": (hunks_load.paths_emptied_by_drops
-                                              if hunks_load else None),
-                   "payload_malformed": hunks_load.payload_malformed if hunks_load else None,
-                   "on_diff_total": len(partitions.on_diff_active),
-                   "pre_existing_total": len(partitions.pre_existing_active)}
-                  if delta_mode else None)
 
 
 def _unknown_severity_ids(findings):
@@ -893,7 +962,60 @@ def _unknown_severity_ids(findings):
                    if isinstance(f, dict) and findings_mod.SEVERITY_AS_WRITTEN in f})
 
 
-def resolve_findings(fs, delta, run, gated_suppressed=(), groups_meta=None):
+def _verify_owed(fs):
+    """Whether this run owed its queued findings an advisor's answer: `--verdicts-dir`
+    was passed, or (#3773) the run's own emit pass wrote a verify queue.
+
+    A direct `synthesize` over hand-collected findings has no verify phase, and what
+    it did not ask is not measured: `unanswered` is null there. A run that EMITTED a
+    queue asked for one. Finished with no verdict directory, it used to read the
+    same way, null and certified, with every entry of its queue unanswered. The
+    queue's `run_id` is what says a queue was written (`synthesize.main` reads it
+    off the file)."""
+    return bool(fs.verdicts_supplied or fs.verdict_run_id is not None)
+
+
+def _file_of(finding):
+    """The file a finding is at, as compared between findings, or None."""
+    if not isinstance(finding, dict):
+        return None
+    return evidence_mod.norm_path(evidence_mod.location_of(finding).get("file"))
+
+
+def _judged_hits_only(fs, queue):
+    """`fs` with each REJECTED of an aggregated scanner finding held to the lines it
+    judged (#3756, `evidence.judged_only`).
+
+    Here, once, before anything binds a verdict: the verdict's word is read in many
+    places below (`match_verdict`, `_own_verdict`, the member rules of
+    `restore_confirmed`, `apply_verdict`), most of them without the finding in
+    hand. Rewriting the loaded answer means every one of them reads the same word.
+    The queue-id answers only: a bundle is a cell's, and no cell speaks for a
+    finding that came from none (`claim_verdict`)."""
+    verdicts = dict(fs.verdicts or {})
+    changed = False
+    leads = {entry["queue_id"]: entry["finding"] for entry in evidence_mod.slots(queue)}
+    for entry in queue:
+        own = verdicts.get(entry["queue_id"])
+        if isinstance(own, dict):       # one that echoes another id binds to nothing, later
+            # #3773: one answer for a group. Every covered finding with several hits
+            # holds the rejection unless its hits were judged, lead first. The lines
+            # an advisor names are lines of the file it was handed (#3835 r1 F3), so
+            # for a covered finding in ANOTHER file they name nothing.
+            said = own
+            if (evidence_mod.JUDGED_FIELD in own
+                    and _file_of(entry["finding"]) != _file_of(leads.get(entry["queue_id"]))):
+                said = {key: value for key, value in own.items()
+                        if key != evidence_mod.JUDGED_FIELD}
+            held = evidence_mod.judged_only(entry["finding"], said)
+            if held is said:
+                continue
+            changed = True
+            verdicts[entry["queue_id"]] = held
+    return dataclasses.replace(fs, verdicts=verdicts) if changed else fs
+
+
+def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
     """The verdict-matching cluster (WS-0 S2): dedupe, queue, bind advisor
     verdicts, derive every finding's evidence object and fingerprint, then
     partition for the gate under the two-axis severity x evidence model.
@@ -922,7 +1044,11 @@ def resolve_findings(fs, delta, run, gated_suppressed=(), groups_meta=None):
     absorbed_into = _absorbed_into(findings)
     catalog = fs.catalog if fs.catalog is not None else load_cwe_catalog()
     ocrdb_coverage = codes_mod.validate_finding_codes(findings, ocrdb_bundle)
-    queue, cut = evidence_mod.build_verify_queue(findings, run.max_verify)
+    queue, cut_findings = evidence_mod.verify_queue_and_cut(findings, run.max_verify)
+    # #3733: read now, on the severity the queue was sorted by. A cap or an override
+    # applied later must not decide whether a cut finding could have gated.
+    cut = _CutCounts(len(cut_findings), _at_gate_level(cut_findings, run.fail_on))
+    fs = _judged_hits_only(fs, queue)
     # #3707: which cells hold each claim id, from the findings as loaded: dedupe
     # is about to collapse the instances, and a verdict speaks for its own cell's.
     held = holding_cells(fs.findings)
@@ -964,14 +1090,14 @@ def resolve_findings(fs, delta, run, gated_suppressed=(), groups_meta=None):
     severity_cap_mod.apply(findings, run, groups_meta)
     tool_axis = _tool_axis(findings, _tool_reconciliation(ingested_tools, findings,
                                                           absorbed_into))
-    partitions = _partition_gate(findings, delta, run)
-    gated, suppressed_not_gated = _scope_suppressed(gated_suppressed, delta, run)
+    partitions = _partition_gate(findings, run)
+    context_not_gated = _mark_context_rule(partitions.active, run)
+    gated, suppressed_not_gated = _scope_suppressed(gated_suppressed)
     tool_names = {evidence_mod.tool_name(f) for f in findings
                   if evidence_mod.is_tool_sourced(f)}
     return Resolved(findings=findings, active=partitions.active, rejected=partitions.rejected,
                     gate_eligible=partitions.gate_eligible,
-                    on_diff_active=partitions.on_diff_active,
-                    pre_existing_active=partitions.pre_existing_active,
+                    unconfirmed=partitions.unconfirmed,
                     integration_findings=integration_findings,
                     ocrdb_bundle=ocrdb_bundle, ocrdb_coverage=ocrdb_coverage,
                     verdict_stats=verdict_stats, verify_matrix=verify_matrix_cov,
@@ -980,13 +1106,10 @@ def resolve_findings(fs, delta, run, gated_suppressed=(), groups_meta=None):
                     tool_advisor_queue_ids=tool_advisor_queue_ids,
                     tool_advisor_pending_ids=tool_advisor_pending_ids,
                     tool_names=tool_names,
-                    delta_mode=delta.active, delta_meta=_delta_meta(delta, partitions),
-                    # #2169: emitted for an INACTIVE context too, whenever a file
-                    # was read -- the one carrier a rejected payload has.
-                    delta_artifact=delta_mod.artifact_facts(delta),
                     doc_policy=fs.doc_policy, verdict_unloadable=fs.verdict_unloadable or [],
-                    # Measured only when --verdicts-dir was passed at all.
-                    unanswered_gate=matches.unanswered if fs.verdicts_supplied else 0,
-                    unanswered_tools=matches.unanswered_tools if fs.verdicts_supplied else 0,
+                    # Measured only when a verify round was owed (`_verify_owed`).
+                    unanswered_gate=matches.unanswered if _verify_owed(fs) else 0,
+                    unanswered_tools=matches.unanswered_tools if _verify_owed(fs) else 0,
                     gated_suppressed=gated, suppressed_not_gated=suppressed_not_gated,
+                    context_not_gated=context_not_gated,
                     unknown_severity_ids=unknown_severity)
