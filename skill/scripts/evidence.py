@@ -417,6 +417,18 @@ def advisory_record(finding):
     return copy
 
 
+def advisory_release(finding):
+    """The (package, version) a readable advisory record names, else None (#3824).
+
+    For a reader that compares the pair with a lock's own entry and builds no key
+    from it. Both as the adapter wrote them: no case, separator or slash is folded
+    here, so a caller's exact match is exact. A record that is unreadable, or holds
+    no package or no version, names no release."""
+    record = advisory_record(finding) or {}
+    package, version = record.get("package"), record.get("version")
+    return (package, version) if package and version else None
+
+
 def carried_advisory_text(finding):
     """Every string a tool-sourced finding carries under `advisory_record`, keys
     included, whatever shape it has; None when it carries nothing there (#3835 gate 2).

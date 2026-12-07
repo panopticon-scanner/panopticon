@@ -479,7 +479,8 @@ def test_only_the_grouping_module_reads_an_advisory_record():
         for name in files:
             if name.endswith(".py"):
                 path = os.path.join(folder, name)
-                found = _calls(path, {"advisory_record", "has_release_identity", "release_key",
+                found = _calls(path, {"advisory_record", "advisory_release",
+                                      "has_release_identity", "release_key",
                                       "carried_advisory_text"})
                 if found:
                     readers[os.path.relpath(path, _SKILL)] = found
@@ -491,9 +492,11 @@ def test_only_the_grouping_module_reads_an_advisory_record():
         "advisory_groups.py", "evidence.py", "first_party_advisory.py"}
     assert readers["evidence.py"] == {"advisory_record"}      # its own drop of an unreadable one
     # #3824: the first-party marker reads a Trivy record's package and version, to
-    # compare them with a lock's own entry. It builds no key from them, and the
-    # grouping module imports it, so it cannot read them through that module.
-    assert readers["first_party_advisory.py"] == {"advisory_record"}
+    # compare them with a lock's own entry (`evidence.advisory_release`, which keeps
+    # the record's field names in `evidence.py`), and asks whether redaction touched
+    # the record. It builds no key from either, and the grouping module imports it,
+    # so it cannot read them through that module.
+    assert readers["first_party_advisory.py"] == {"advisory_release", "carried_advisory_text"}
     for path in writers & set(readers):
         assert readers[path] == {"advisory_record"}, path
 

@@ -52,7 +52,7 @@ import os
 import re
 import tomllib
 
-from scripts import evidence, safe_write
+from scripts import evidence, redact, safe_write
 from scripts.tools import ADVISORY_ADAPTERS
 from scripts.tools.base import INERT_CUT, inert_text
 from scripts.tools.sarif_utils import VULNERABILITY_KIND
@@ -1010,13 +1010,26 @@ def _advisory_package(finding):
         return name, version
     if evidence.tool_name(finding) != "trivy":
         return None
-    record = evidence.advisory_record(finding) or {}
-    name, version = record.get("package"), record.get("version")
-    return (name, version) if name and version else None
+    return evidence.advisory_release(finding)
 
 
 #: The advisory's (package, version), for a caller outside this module (#3755).
 advisory_package = _advisory_package
+
+
+def _masked(finding, package):
+    """Whether redaction changed, or would change, what names this advisory: its rule
+    id, its package, its version, or anything it carries as its record (#3824 gate 1).
+
+    A scanner's capture is redacted as it is written, so a mask here may once have
+    been any text: `[REDACTED_TOKEN]` is not an advisory id, and a version that ends
+    in one is not the lock's version, even where a hostile lock spells the mask out.
+    Such a finding is never confirmed here, at any message length and from any
+    adapter. It stays with the advisor, as the grouping keeps it apart from every
+    other record (`advisory_groups._masked`, the same rule)."""
+    texts = [str(evidence.tool_rule_id(finding) or ""), *package]
+    texts.extend(evidence.carried_advisory_text(finding) or [])
+    return redact.masked("\n".join(texts))
 
 
 def _unstable_decided(cache: IngestCache, lock_path, origins):
@@ -1071,7 +1084,7 @@ def _mark_finding(finding, target_root, cache):
     if tool == "trivy" and tool_evidence.get("kind") != VULNERABILITY_KIND:
         return
     package = _advisory_package(finding)
-    if package is None:
+    if package is None or _masked(finding, package):
         return
     lock_path = _lock_path(target_root, finding, FIRST_PARTY_LOCKS)
     if lock_path is None:
@@ -1089,6 +1102,12 @@ def _mark_finding(finding, target_root, cache):
             if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
                 return
             ecosystem, member = "Python", "workspace/path package"
+            # #3824 gate 1: PEP 503 folds case, and `str.lower` folds more than ASCII
+            # (U+212A KELVIN SIGN lowers to `k`), so a name that is not a PEP 508
+            # project name would be matched against another project's entry. The
+            # lock's own names are held to the same rule (`_python_package_origins`).
+            if not _pep508_name(package[0]):
+                return
             key = (_pep503(package[0]), package[1])
             origins = _python_package_origins(lock_path, target_root, cache).get(key, set())
         else:
