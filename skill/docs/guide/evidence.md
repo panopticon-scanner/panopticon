@@ -49,7 +49,9 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   carries `tool_evidence.uri_base: "outside"` and is never matched against a lock (a `uriBaseId` the
   run never defines, such as semgrep's `%SRCROOT%`, is read as no base), and neither is a path that
   is not plain (a scheme, `%`, `?`, `#`, a backslash, a control character); and a Trivy
-  record is matched only when Trivy itself tagged it a vulnerability. Gate-eligible.
+  record is matched only when Trivy itself tagged it a vulnerability, by the package and the
+  installed version its advisory record holds (#3824: each on its own line of Trivy's message, read
+  before any display limit; a message in another form names no package). Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;

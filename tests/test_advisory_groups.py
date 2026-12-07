@@ -487,8 +487,13 @@ def test_only_the_grouping_module_reads_an_advisory_record():
         "base.py", "osv_scanner.py", "cargo_audit.py", "pip_audit.py", "bundler_audit.py",
         "npm_audit.py", "dependency_check.py", "sarif_utils.py")}
     # The adapters call the WRITER of the same name (`tools.base.advisory_record`).
-    assert {path for path in readers if path not in writers} == {"advisory_groups.py", "evidence.py"}
+    assert {path for path in readers if path not in writers} == {
+        "advisory_groups.py", "evidence.py", "first_party_advisory.py"}
     assert readers["evidence.py"] == {"advisory_record"}      # its own drop of an unreadable one
+    # #3824: the first-party marker reads a Trivy record's package and version, to
+    # compare them with a lock's own entry. It builds no key from them, and the
+    # grouping module imports it, so it cannot read them through that module.
+    assert readers["first_party_advisory.py"] == {"advisory_record"}
     for path in writers & set(readers):
         assert readers[path] == {"advisory_record"}, path
 

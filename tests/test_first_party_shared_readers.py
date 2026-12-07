@@ -2229,6 +2229,11 @@ class TestATrivyRecordThatIsNotAVulnerability(_Case):
         title = "Package: %s\nInstalled Version: %s\nVulnerability X" % CARGO
 
         def origin(tool_evidence, source="tool:trivy"):
+            if source == "tool:trivy" and "package_name" not in tool_evidence:
+                # #3824: the identity is the adapter's record, not the title.
+                tool_evidence["advisory_record"] = {
+                    "kind": "vulnerability", "ids": ["X"],
+                    "package": CARGO[0], "version": CARGO[1]}
             finding = {"id": "TV-001", "title": title, "source": source,
                        "location": {"file": "Cargo.lock", "line_start": 1},
                        "tool_evidence": tool_evidence}

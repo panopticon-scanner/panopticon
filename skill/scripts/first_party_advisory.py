@@ -90,8 +90,6 @@ LOCK_ECOSYSTEMS = {"Cargo.lock": "crates.io",
 # may omit it; osv-scanner always sets one, so its absence is malformed input.
 ADAPTERS_WITHOUT_ECOSYSTEM = frozenset({"trivy", "pip-audit", "npm-audit", "bundler-audit",
                                         "cargo-audit", "dependency-check"})
-_TRIVY_PACKAGE = re.compile(
-    r"(?:^|\s)Package:\s*(\S+)\s+Installed Version:\s*(\S+)(?:\s|$)")
 _DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 _MISSING = object()
 
@@ -997,7 +995,13 @@ def _ecosystem_agrees(tool, tool_evidence, lock_name):
 
 
 def _advisory_package(finding):
-    """Return the advisory's package/version, including Trivy's SARIF prose."""
+    """The advisory's (package, version), else None.
+
+    An advisory adapter names both in `tool_evidence`. Trivy's are the ones its
+    adapter parsed once, from the raw message, into the advisory record (#3773), and
+    are read from there (#3824). They used to be parsed a second time here, from the
+    title: a message already cut at the display limit, by a looser pattern. A record
+    that is unreadable, or holds no package or no version, gives None."""
     tool_evidence = finding.get("tool_evidence")
     tool_evidence = tool_evidence if isinstance(tool_evidence, dict) else {}
     name = tool_evidence.get("package_name")
@@ -1006,9 +1010,9 @@ def _advisory_package(finding):
         return name, version
     if evidence.tool_name(finding) != "trivy":
         return None
-    title = finding.get("title")
-    match = _TRIVY_PACKAGE.search(title) if isinstance(title, str) else None
-    return (match.group(1), match.group(2)) if match else None
+    record = evidence.advisory_record(finding) or {}
+    name, version = record.get("package"), record.get("version")
+    return (name, version) if name and version else None
 
 
 #: The advisory's (package, version), for a caller outside this module (#3755).

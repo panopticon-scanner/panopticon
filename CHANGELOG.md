@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **The first-party marker reads a Trivy finding's package and version from its advisory
+  record, not from its title (#3824).** The adapter parses both once, from Trivy's raw
+  message, into `tool_evidence.advisory_record` (#3773). The marker parsed them a second
+  time from the finding's title, which is the message cut at 2,000 characters, with a looser
+  pattern. It now reads the record, and so does the rule that puts an advisory in a test
+  path or a dev-only manifest out of the gate (#3755). Other scanners are unchanged.
+  **Output change**, for Trivy findings only:
+  - A vulnerability whose `Package:` and `Installed Version:` lines sit past the first 2,000
+    characters of its message was never matched. It is now: it can be confirmed as the
+    project's own without an advisor, and in a dev-only manifest it is out of the gate.
+  - A message the record does not read stays with the advisor, and is not a dev-manifest
+    advisory, where it was matched before: both labels on one line, a label repeated, a
+    label followed by no space or by a tab, and a package named with no version. A value is
+    the whole rest of its line, so `1.2.3 (cargo)` is no longer read as `1.2.3`.
+  - A misconfiguration or licence record whose message names a package and a version is no
+    longer treated as a dependency advisory by the dev-only path rule, so that rule can no
+    longer put it out of the gate.
+  - A finding whose record is absent, or in a shape the report schema refuses, names no
+    package, whatever its title says.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every
   lock the marker reads (Cargo, npm, Python).
