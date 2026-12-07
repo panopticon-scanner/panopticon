@@ -1566,7 +1566,8 @@
           }
         },
         "stats": {
-          "type": "object"
+          "type": "object",
+          "description": "Active findings by severity. #3748: an advisory reported in several rows (two scanners, a sub-package and the root) is counted once, at the highest severity among its active rows; every other finding is counted by itself. `counts.advisories` reconciles this with `counts.active`. The gate, `gate_severities`, `health` and `evidence_stats` still read rows."
         },
         "stats_population": {
           "type": "string",
@@ -1614,6 +1615,20 @@
             },
             "total": {
               "type": "integer"
+            },
+            "advisories": {
+              "type": "object",
+              "description": "#3748: what reconciles `stats` with the rows. `stats` counts one advisory once, at the highest severity among its active rows, so sum(stats) == active - rows + counted. The last four are what the grouping left unjoined, counted over the run's scanner records before they were collapsed into rows; each such record is counted by itself, so `stats` is never above `active` and equals it when `rows == counted`.",
+              "required": ["counted", "rows", "over_bound_groups", "over_bound_records", "counted_records", "masked_records"],
+              "additionalProperties": false,
+              "properties": {
+                "counted": {"type": "integer", "minimum": 0, "description": "Distinct advisories among the active rows (distinct `advisory` values in findings[])."},
+                "rows": {"type": "integer", "minimum": 0, "description": "Active rows that carry an `advisory` value."},
+                "over_bound_groups": {"type": "integer", "minimum": 0, "description": "Sets of records joined by shared ids that together hold more than 32 distinct ids. Such a set is not joined."},
+                "over_bound_records": {"type": "integer", "minimum": 0, "description": "The records in those sets."},
+                "counted_records": {"type": "integer", "minimum": 0, "description": "Records whose scanner named more than 32 ids (`advisory_record.ids_over_bound`)."},
+                "masked_records": {"type": "integer", "minimum": 0, "description": "Records in which redaction masked the package, the version, an id, the rule or the file."}
+              }
             }
           }
         },
@@ -2003,6 +2018,11 @@
           },
           "reinforced": {
             "type": "boolean"
+          },
+          "advisory": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "#3748: which advisory this scanner finding is counted as. Every row of one advisory carries the same value, whatever package, version, scanner, file or pool (first-party, outside the scan mount) reported it; one advisory means overlapping advisory id sets, closed transitively (`tool_evidence.advisory_record.ids`). A digest of those ids over the whole run, never the ids, and not stable between runs whose scanners report different ids. Absent on a finding that is counted by itself: one with no advisory record or no ids, one whose record redaction masked, and one in a group over the id bound. `summary.stats` counts each value once."
           },
           "occurrences": {
             "type": "integer",

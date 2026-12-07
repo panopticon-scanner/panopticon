@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **The severity counts count an advisory once, however many rows report it (#3748, the third
+  part of #3773).** One advisory reported by two scanners against a workspace sub-package and
+  the root was three CRITICAL rows and a headline of three criticals. The rows stay, each with
+  its own advisor answer. `summary.stats`, the terminal summary's Findings block and the page's
+  severity cards now count the advisory once, at the highest severity among its active rows.
+  - **What one advisory is.** Scanner findings whose advisory ids overlap, closed transitively,
+    across packages, versions, scanners, files and pools (first-party, outside the scan mount):
+    the first rule of `advisory_groups`, which is the only place that decides it. Each such
+    row carries the same `advisory` value, a 16-hex digest of the ids and never the ids.
+  - **What is counted by itself, as before.** A finding with no advisory record or no ids, one
+    whose record redaction masked, and one in a set over the 32-id bound carry no `advisory`
+    value. So the counts can only be lower than the number of rows, and equal it when no
+    advisory is reported twice.
+  - **Output change:** `summary.stats` can read lower than `summary.counts.active`.
+    `summary.counts.advisories` reconciles the two (`counted` advisories in `rows` rows) and
+    publishes what the grouping left unjoined, which no report field carried before:
+    `over_bound_groups`, `over_bound_records`, `counted_records` and `masked_records`.
+    Scanner findings gain `advisory`. The terminal summary and the page list the rows of each
+    advisory that was counted once, and say how many records were counted by themselves.
+  - **What does not change:** the rows, their ids, fingerprints and verdicts; the gate and
+    `gate_severities`; `evidence_stats`; `counts.active`, `discarded` and `total`; and the
+    health score and the letter, which still weigh every row. An agent's own finding of the
+    same advisory still stands beside it.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every
   lock the marker reads (Cargo, npm, Python).

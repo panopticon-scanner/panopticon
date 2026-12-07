@@ -1290,6 +1290,45 @@ def _render_gate_legend(roles):
             "confirmed findings and are what the gate verdict is made of.</div>")
 
 
+def _render_advisory_note(findings, summary):
+    """#3748: under the cards, what they counted once: each advisory reported in more
+    than one of the report's rows, with its rows. Empty when every finding was counted
+    by itself."""
+    counts = (summary.get("counts") or {}).get("advisories") if isinstance(summary, dict) else None
+    counts = counts if isinstance(counts, dict) else {}
+    rows: dict[str, list[dict]] = {}
+    for finding in findings if isinstance(findings, list) else []:
+        label = finding.get("advisory") if isinstance(finding, dict) else None
+        if isinstance(label, str) and label:
+            rows.setdefault(label, []).append(finding)
+    shared = sorted(
+        ((min((_SEV_ORDER.index(str(m.get("severity"))) if str(m.get("severity")) in _SEV_ORDER
+               else len(_SEV_ORDER)) for m in members), label, members)
+         for label, members in rows.items() if len(members) > 1),
+        key=lambda row: row[:2])
+    parts = []
+    if shared:
+        items = "".join(
+            "<li><code>%s</code> %s, %d rows: %s</li>" % (
+                _escape(label),
+                _escape(_SEV_ORDER[place] if place < len(_SEV_ORDER) else "unknown"),
+                len(members), ", ".join(_escape(m.get("id")) for m in members))
+            for place, label, members in shared)
+        parts.append(
+            "<div class='gate-legend'>%s advisory(ies) are reported in %s rows; each is "
+            "counted once above, at its highest severity.<ul>%s</ul></div>" % (
+                _escape(counts.get("counted", 0)), _escape(counts.get("rows", 0)), items))
+    alone = [(name, counts.get(key)) for key, name in (
+        ("over_bound_records", "in a set over the 32-id bound"),
+        ("counted_records", "naming more than 32 ids"),
+        ("masked_records", "masked by redaction")) if counts.get(key)]
+    if alone:
+        parts.append("<div class='gate-legend'>Scanner records counted by themselves: %s.</div>"
+                     % ", ".join("%s %s" % (_escape(count), _escape(name))
+                                 for name, count in alone))
+    return "\n".join(parts)
+
+
 def _gate_card_class(sev, roles):
     """The gate-reach class for one severity card, or "" when --fail-on leaves
     this level out of play entirely."""
@@ -1353,6 +1392,7 @@ def _render_dashboard(report):
 <h2>Dashboard</h2>
 <div class="stats">{stat_cards}</div>
 {_render_gate_legend(roles)}
+{_render_advisory_note(findings, summary)}
 {charts}
 {_render_heatmap(report)}
 <h3>Top issues</h3>

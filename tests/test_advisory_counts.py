@@ -1,0 +1,442 @@
+"""#3748 (#3773 PR C): the headline counts advisories, not rows.
+
+One advisory reported by two scanners against a sub-package and the root was three
+CRITICAL rows and a count of three. The rows stay, each with its own verdict;
+`summary.stats` counts the advisory once, at the highest severity among its active
+rows. Which rows are one advisory is `advisory_groups`' to say (the `advisory`
+label), and what it would not join is counted by itself and disclosed. Fixtures only.
+"""
+
+import json
+import os
+import random
+import re
+
+import pytest
+
+import scripts.advisory_groups as groups
+import scripts.html_report as html_report
+import scripts.redact as redact
+import scripts.synth.grading as grading_mod
+import scripts.synth.render as render_mod
+from tests.test_advisory_groups import _f
+from tests.test_advisory_queue import _report, _statuses
+
+LABEL = re.compile(r"\A[0-9a-f]{16}\Z")
+ZERO = {"over_bound_groups": 0, "over_bound_records": 0, "counted_records": 0,
+        "masked_records": 0}
+
+
+def _three_rows(severities=("CRITICAL", "CRITICAL", "CRITICAL")):
+    """The #3748 case: one advisory, two scanners, a sub-package and the root."""
+    return [
+        _f("osv-scanner", ["CVE-2099-1", "RUSTSEC-2099-0001"], "crates.io", "sub", "1.0.0",
+           "Cargo.lock", severity=severities[0]),
+        _f("cargo-audit", ["RUSTSEC-2099-0001"], "crates.io", "sub", "1.0.1",
+           "sub/Cargo.lock", severity=severities[1]),
+        _f("cargo-audit", ["RUSTSEC-2099-0001"], "crates.io", "root", "2.0.0",
+           "Cargo.lock", severity=severities[2])]
+
+
+def _other(severity="HIGH", ids=("GHSA-9999-9999-9999",)):
+    return _f("osv-scanner", list(ids), "crates.io", "other", "3.0.0", "Cargo.lock",
+              severity=severity)
+
+
+def _claim(fid="SEC-001", severity="HIGH", line=40):
+    return {"id": fid, "title": "auth bypass", "severity": severity, "confidence": "HIGH",
+            "panel": "security", "category": "auth",
+            "location": {"file": "app.py", "line_start": line}}
+
+
+def _stats(report):
+    return {level: count for level, count in report["summary"]["stats"].items() if count}
+
+
+def _labels(report):
+    rows = list(report["findings"]) + list(report.get("discarded_claims") or [])
+    return {row["id"]: row.get("advisory") for row in rows}
+
+
+def _reconciles(report):
+    summary = report["summary"]
+    counts, advisories = summary["counts"], summary["counts"]["advisories"]
+    assert counts["active"] == len(report["findings"])
+    assert sum(summary["stats"].values()) == (
+        counts["active"] - advisories["rows"] + advisories["counted"])
+    assert sum(summary["stats"].values()) <= counts["active"]
+    labels = [row["advisory"] for row in report["findings"] if "advisory" in row]
+    assert (advisories["counted"], advisories["rows"]) == (len(set(labels)), len(labels))
+
+
+def test_one_advisory_in_three_critical_rows_is_counted_once():
+    report = _report(_three_rows() + [_other()], {})
+    assert _stats(report) == {"critical": 1, "high": 1}
+    assert len(report["findings"]) == 4
+    assert report["summary"]["counts"] == {
+        "active": 4, "discarded": 0, "total": 4,
+        "advisories": {"counted": 2, "rows": 4, **ZERO}}
+    labels = _labels(report)
+    three = [labels[row["id"]] for row in _three_rows()]
+    assert len(set(three)) == 1 and LABEL.match(three[0])
+    assert labels[_other()["id"]] not in (None, three[0])
+    _reconciles(report)
+
+
+def test_the_rows_keep_their_own_verdicts():
+    """Counting once never lets one answer cover another release: three releases are
+    three advisor slots, and rejecting one leaves two rows and one advisory."""
+    rows = _three_rows()
+    queue = json.loads(json.dumps(_queue_ids(rows)))
+    assert len(set(queue.values())) == 3
+    first = rows[0]["id"]
+    report = _report(rows, {queue[first]: {"finding_id": first, "verdict": "REJECTED",
+                                           "reasoning": "not reachable"}})
+    statuses = _statuses(report)
+    assert statuses[first] == "rejected"
+    assert sorted(statuses[row["id"]] for row in rows[1:]) == ["tool_reported"] * 2
+    assert _stats(report) == {"critical": 1}
+    assert report["summary"]["counts"]["advisories"] == {"counted": 1, "rows": 2, **ZERO}
+    # A rejected row keeps its label, among the discarded claims.
+    assert len(set(_labels(report).values())) == 1
+    _reconciles(report)
+
+
+def _queue_ids(rows):
+    import copy
+
+    import scripts.evidence as evidence
+    import scripts.synth.corroborate as corroborate
+    prepared, _integration = corroborate.prepare_for_queue(copy.deepcopy(rows))
+    entries, _cut = evidence.build_verify_queue(prepared)
+    return {one: entry["queue_id"] for entry in entries
+            for one in entry.get("covers") or [entry["finding"]["id"]]}
+
+
+def test_an_advisory_counts_at_its_highest_active_severity():
+    rows = _three_rows(("LOW", "CRITICAL", "MEDIUM"))
+    assert _stats(_report(rows, {})) == {"critical": 1}
+    # Reject the CRITICAL row: the advisory is the next highest of what is left.
+    critical = rows[1]["id"]
+    queue = _queue_ids(rows)
+    report = _report(rows, {queue[critical]: {"finding_id": critical, "verdict": "REJECTED",
+                                              "reasoning": "not reachable"}})
+    assert _stats(report) == {"medium": 1}
+    # Every row rejected: nothing is counted.
+    report = _report(rows, {queue[row["id"]]: {"finding_id": row["id"], "verdict": "REJECTED",
+                                               "reasoning": "no"} for row in rows})
+    assert _stats(report) == {} and report["summary"]["counts"]["active"] == 0
+    assert report["summary"]["counts"]["advisories"] == {"counted": 0, "rows": 0, **ZERO}
+
+
+def test_ids_that_overlap_through_a_third_record_are_one_advisory():
+    rows = [_f("osv-scanner", ["A-1", "B-1"], package="a", severity="HIGH"),
+            _f("npm-audit", ["B-1", "C-1"], package="b", severity="MEDIUM"),
+            _f("cargo-audit", ["C-1"], package="c", severity="CRITICAL")]
+    report = _report(rows, {})
+    assert _stats(report) == {"critical": 1}
+    assert len(set(_labels(report).values())) == 1
+    # Without the record in the middle they are two.
+    report = _report([rows[0], rows[2]], {})
+    assert _stats(report) == {"critical": 1, "high": 1}
+    assert len(set(_labels(report).values())) == 2
+
+
+def test_first_party_and_outside_rows_count_with_the_rest():
+    """The pools keep advisor answers apart. They are not what the advisory is."""
+    marked = _f("osv-scanner", ["CVE-1"], package="own", marked=True, severity="HIGH")
+    outside = _f("osv-scanner", ["CVE-1"], package="left-pad", file="other-lock.json",
+                 severity="CRITICAL")
+    outside["tool_evidence"]["uri_base"] = "outside"
+    inside = _f("npm-audit", ["CVE-1"], package="left-pad", severity="MEDIUM")
+    report = _report([marked, outside, inside], {})
+    assert len(report["findings"]) == 3
+    assert len(set(_labels(report).values())) == 1
+    assert _stats(report) == {"critical": 1}
+    assert len({groups.group_of(dict(row, **{groups.GROUP_FIELD: ""})) for row in
+                (marked, outside, inside)}) == 3
+
+
+def test_a_run_with_no_advisory_reads_as_before():
+    rows = [_claim("SEC-001", "HIGH", 10), _claim("SEC-002", "HIGH", 80),
+            _claim("SEC-003", "LOW", 150)]
+    report = _report(rows, {})
+    assert _stats(report) == {"high": 2, "low": 1}
+    assert report["summary"]["counts"]["advisories"] == {"counted": 0, "rows": 0, **ZERO}
+    assert sum(report["summary"]["stats"].values()) == report["summary"]["counts"]["active"] == 3
+    assert all("advisory" not in row for row in report["findings"])
+    # A scanner finding with no record is a row like any other.
+    semgrep = {"id": "SG-001", "source": "tool:semgrep", "title": "eval", "severity": "MEDIUM",
+               "confidence": "CERTAIN", "panel": "security", "category": "injection",
+               "location": {"file": "a.py", "line_start": 3},
+               "tool_evidence": {"rule_id": "py.eval"}}
+    report = _report(rows + [semgrep], {})
+    assert _stats(report) == {"high": 2, "medium": 1, "low": 1}
+    assert _labels(report)["SG-001"] is None
+
+
+def test_one_advisory_in_one_row_is_counted_once_and_labelled():
+    report = _report([_other("CRITICAL")], {})
+    assert _stats(report) == {"critical": 1}
+    assert report["summary"]["counts"]["advisories"] == {"counted": 1, "rows": 1, **ZERO}
+    assert LABEL.match(report["findings"][0]["advisory"])
+
+
+# ---- what the grouping will not join is counted by itself, and disclosed ----
+
+def test_a_set_over_the_id_bound_is_counted_row_by_row():
+    over = groups.IDS_MAX + 1
+    chain = [_f("osv-scanner", ["ID-%03d" % index, "ID-%03d" % (index + 1)],
+                package="p%03d" % index, severity="CRITICAL") for index in range(over)]
+    report = _report(chain, {})
+    assert len(report["findings"]) == over
+    assert _stats(report) == {"critical": over}
+    assert set(_labels(report).values()) == {None}
+    assert report["summary"]["counts"]["advisories"] == {
+        "counted": 0, "rows": 0, **dict(ZERO, over_bound_groups=1, over_bound_records=over)}
+    _reconciles(report)
+    # One record fewer is within the bound: one advisory.
+    report = _report(chain[:-2], {})
+    assert _stats(report) == {"critical": 1}
+    assert report["summary"]["counts"]["advisories"] == {
+        "counted": 1, "rows": over - 2, **ZERO}
+
+
+def test_a_record_whose_scanner_counted_too_many_ids_is_counted_by_itself():
+    def counted(package):
+        finding = _f("osv-scanner", [], package=package, severity="HIGH")
+        finding["tool_evidence"]["advisory_record"]["ids_over_bound"] = groups.IDS_MAX + 8
+        return finding
+    report = _report([counted("a"), counted("b")], {})
+    assert _stats(report) == {"high": 2}
+    assert set(_labels(report).values()) == {None}
+    assert report["summary"]["counts"]["advisories"] == {
+        "counted": 0, "rows": 0, **dict(ZERO, counted_records=2)}
+
+
+def test_a_record_with_no_ids_is_counted_by_itself():
+    rows = [_f("dependency-check", [], package="a", rule="R-1", severity="HIGH"),
+            _f("dependency-check", [], package="b", rule="R-1", severity="HIGH")]
+    report = _report(rows, {})
+    assert _stats(report) == {"high": 2}
+    assert set(_labels(report).values()) == {None}
+
+
+def test_a_masked_row_gets_no_label_and_is_counted_by_itself():
+    token_a, token_b = "ghp_" + "A" * 24, "ghp_" + "B" * 24
+    rows = [_f("osv-scanner", ["CVE-1"], version="1.0+" + token_a, severity="CRITICAL"),
+            _f("osv-scanner", ["CVE-1"], version="1.0+" + token_b, severity="CRITICAL"),
+            _f("npm-audit", ["CVE-1"], version="2.0.0", file="b/package-lock.json",
+               severity="CRITICAL"),
+            _f("trivy", ["CVE-1"], ecosystem=None, version="2.0.1", file="c/package-lock.json",
+               severity="HIGH")]
+    # Synthesis redacts every finding before it groups any.
+    report = _report(redact.redact_tree(rows), {})
+    assert "ghp_" not in json.dumps(report)
+    labels = _labels(report)
+    masked = [row["id"] for row in report["findings"]
+              if "[REDACTED" in json.dumps(row["tool_evidence"])]
+    assert len(masked) == 2 and all(labels[one] is None for one in masked)
+    clear = [labels[one] for one in labels if one not in masked]
+    assert len(clear) == 2 and len(set(clear)) == 1 and LABEL.match(clear[0])
+    # The two masked rows, and the one advisory of the other two.
+    assert _stats(report) == {"critical": 3}
+    assert report["summary"]["counts"]["advisories"] == {
+        "counted": 1, "rows": 2, **dict(ZERO, masked_records=2)}
+    _reconciles(report)
+
+
+# ---- the label ----
+
+def test_the_label_is_a_digest_and_never_the_ids():
+    rows = _three_rows()
+    report = _report(rows, {})
+    label = report["findings"][0]["advisory"]
+    assert LABEL.match(label)
+    for text in ("CVE", "RUSTSEC", "2099", "sub", "root", "crates"):
+        assert text not in label
+    # It is of the ids alone: other packages, versions and scanners, the same label.
+    again = _report([_f("npm-audit", ["CVE-2099-1"], package="zzz", version="9"),
+                     _f("trivy", ["RUSTSEC-2099-0001", "CVE-2099-1"], ecosystem=None)], {})
+    assert {row["advisory"] for row in again["findings"]} == {label}
+    # And of all of them: one more id is another label.
+    more = _report(rows + [_f("trivy", ["RUSTSEC-2099-0001", "GHSA-1"], ecosystem=None,
+                              file="z.lock")], {})
+    assert {row["advisory"] for row in more["findings"]} != {label}
+    assert len({row["advisory"] for row in more["findings"]}) == 1
+
+
+def test_only_the_groupings_own_stamp_is_published():
+    """A value that arrives under the public name, or under the private stamp, on a
+    finding that carries no record is not a label and is counted with nothing."""
+    forged = "0123456789abcdef"
+    agent = dict(_claim("SEC-001", "CRITICAL", 10), advisory=forged)
+    stamped = dict(_claim("SEC-002", "CRITICAL", 80), **{groups.LABEL_FIELD: forged})
+    semgrep = {"id": "SG-001", "source": "tool:semgrep", "title": "eval", "severity": "CRITICAL",
+               "confidence": "CERTAIN", "panel": "security", "category": "injection",
+               "location": {"file": "a.py", "line_start": 3},
+               "tool_evidence": {"rule_id": "py.eval"}, "advisory": forged,
+               groups.LABEL_FIELD: forged}
+    real = dict(_other("CRITICAL"), advisory=forged, **{groups.LABEL_FIELD: forged})
+    report = _report([agent, stamped, semgrep, real], {})
+    labels = _labels(report)
+    assert [labels[one] for one in ("SEC-001", "SEC-002", "SG-001")] == [None, None, None]
+    assert labels[real["id"]] not in (None, forged)
+    assert sum(report["summary"]["stats"].values()) == 4 == len(report["findings"])
+    assert all(groups.LABEL_FIELD not in row for row in report["findings"])
+    assert groups.advisory_of(agent) is None and groups.advisory_of(semgrep) is None
+
+
+def test_assign_stamps_and_clears_the_label():
+    a, b = _other("HIGH"), _claim()
+    b[groups.LABEL_FIELD] = "stale"
+    plan = groups.assign([a, b])
+    assert LABEL.match(a[groups.LABEL_FIELD]) and groups.LABEL_FIELD not in b
+    assert groups.advisory_of(a) == a[groups.LABEL_FIELD] == plan.labels[id(a)]
+    # A finding that was never stamped names no advisory.
+    assert groups.advisory_of(_other("HIGH")) is None
+    assert plan.unjoined() == ZERO
+
+
+def test_the_label_stamp_is_not_part_of_a_masked_findings_group():
+    token = "ghp_" + "A" * 24
+    one = _f("osv-scanner", ["CVE-1"], version="1.0+" + token)
+    two = dict(one, **{groups.LABEL_FIELD: "0123456789abcdef"})
+    assert groups.group_of(one) == groups.group_of(two)
+
+
+# ---- order, and the bound on the count ----
+
+def test_no_count_depends_on_input_order():
+    rows = (_three_rows(("LOW", "CRITICAL", "MEDIUM")) + [_other("HIGH"), _other("LOW", ("X-1",)),
+            _claim("SEC-001", "HIGH", 10), _claim("SEC-002", "MEDIUM", 90)])
+    expected = None
+    for seed in range(12):
+        shuffled = list(rows)
+        random.Random(seed).shuffle(shuffled)
+        report = _report(shuffled, {})
+        seen = (report["summary"]["stats"], report["summary"]["counts"],
+                sorted(_labels(report).items()))
+        expected = expected or seen
+        assert seen == expected
+        _reconciles(report)
+
+
+def test_the_count_is_never_above_the_rows():
+    randomly = random.Random(3748)
+    severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    for _round in range(25):
+        rows = []
+        for index in range(randomly.randint(1, 14)):
+            ids = randomly.sample(["I-%d" % one for one in range(6)], randomly.randint(0, 3))
+            rows.append(_f(randomly.choice(["osv-scanner", "npm-audit"]), ids,
+                           package="p%d" % randomly.randint(0, 3),
+                           version="%d.0.0" % randomly.randint(1, 2),
+                           file="lock-%d.json" % index, severity=randomly.choice(severities)))
+        report = _report(rows, {})
+        _reconciles(report)
+        by_row = grading_mod.severity_stats([dict(row, tool_evidence={}) for row in rows])
+        assert sum(report["summary"]["stats"].values()) <= sum(by_row.values())
+
+
+def test_severity_stats_counts_plain_findings_as_before():
+    assert grading_mod.severity_stats(
+        [{"severity": "HIGH"}, {"severity": "HIGH"}, {"severity": "LOW"}, {"severity": "odd"}]
+    ) == {"critical": 0, "high": 2, "medium": 0, "low": 1, "info": 0}
+
+
+# ---- what else still reads rows ----
+
+def test_the_gate_health_and_evidence_counts_still_read_rows():
+    rows = _three_rows()
+    queue = _queue_ids(rows)
+    answers = {queue[row["id"]]: {"finding_id": row["id"], "verdict": "CONFIRMED",
+                                  "reasoning": "reachable"} for row in rows}
+    report = _report(rows, answers)
+    summary = report["summary"]
+    assert summary["gate"] == "FAIL" and _stats(report) == {"critical": 1}
+    assert summary["evidence_stats"]["tool_confirmed"] == 3
+    assert summary["gate_severities"]["contributing"] == ["CRITICAL"]
+    one = _report(rows[:1], {queue[rows[0]["id"]]: answers[queue[rows[0]["id"]]]})
+    assert one["summary"]["health"]["weighted_defect"] * 3 == summary["health"]["weighted_defect"]
+
+
+# ---- the renderers and the schema ----
+
+def test_the_markdown_summary_lists_the_rows_of_one_advisory_together():
+    report = _report(_three_rows(("LOW", "CRITICAL", "MEDIUM")) + [_other()], {})
+    text = render_mod.render_summary(report)
+    label = report["findings"][0]["advisory"]
+    assert "- **CRITICAL: 1**" in text or "CRITICAL: 1" in text
+    assert "**Advisories counted once:** 2 advisory(ies) are reported in 4 rows" in text
+    line = next(line for line in text.splitlines() if line.startswith("- `%s`" % label))
+    assert "CRITICAL, 3 rows" in line
+    for row in _three_rows():
+        assert row["id"] in line
+    # The advisory in one row has no line of its own.
+    assert _labels(report)[_other()["id"]] not in text
+
+
+def test_the_markdown_summary_says_nothing_when_nothing_was_counted_once():
+    for rows in ([_claim()], [_other()], [_other(), _other("LOW", ("X-1",))]):
+        text = render_mod.render_summary(_report(rows, {}))
+        assert "Advisories counted once" not in text and "Advisories not joined" not in text
+
+
+def test_both_renderers_disclose_what_was_not_joined():
+    token = "ghp_" + "A" * 24
+    report = _report(redact.redact_tree([_f("osv-scanner", ["CVE-1"],
+                                            version="1.0+" + token)]), {})
+    text = render_mod.render_summary(report)
+    assert "**Advisories not joined:** scanner records counted by themselves: 1 masked" in text
+    page = html_report.render(report)
+    assert "Scanner records counted by themselves: 1 masked by redaction." in page
+
+
+def test_the_html_dashboard_lists_the_rows_of_one_advisory_together():
+    report = _report(_three_rows() + [_other()], {})
+    page = html_report.render(report)
+    label = report["findings"][0]["advisory"]
+    assert "2 advisory(ies) are reported in 4 rows" in page
+    assert "<code>%s</code> CRITICAL, 3 rows" % label in page
+    # The advisory in one row has no line of its own.
+    assert "<code>%s</code>" % _labels(report)[_other()["id"]] not in page
+    plain = html_report.render(_report([_claim()], {}))
+    assert "advisory(ies) are reported" not in plain
+
+
+def test_the_html_note_escapes_a_row_id():
+    report = _report(_three_rows(), {})
+    for row in report["findings"]:
+        row["id"] = "<b>%s" % row["id"]
+    page = html_report.render(report)
+    assert "<b>osv" not in page and "&lt;b&gt;" in page
+
+
+def test_the_report_schema_names_the_label_and_the_counts():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "skill", "reference", "report-schema.json")
+    with open(path, encoding="utf-8") as fh:
+        schema = json.load(fh)
+    label = schema["properties"]["findings"]["items"]["properties"]["advisory"]
+    assert label["pattern"] == "^[0-9a-f]{16}$"
+    advisories = schema["properties"]["summary"]["properties"]["counts"]["properties"]["advisories"]
+    report = _report(_three_rows(), {})
+    assert set(advisories["required"]) == set(report["summary"]["counts"]["advisories"])
+    assert advisories["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("rows", [_three_rows() + [_other()], [_claim()]])
+def test_a_report_with_and_without_advisories_is_valid(rows):
+    import jsonschema
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "skill", "reference", "report-schema.json")
+    with open(path, encoding="utf-8") as fh:
+        schema = json.load(fh)
+    report = _report(rows, {})
+    counts = schema["properties"]["summary"]["properties"]["counts"]
+    jsonschema.validate(report["summary"]["counts"], counts)
+    item = schema["properties"]["findings"]["items"]["properties"]["advisory"]
+    for row in report["findings"]:
+        if "advisory" in row:
+            jsonschema.validate(row["advisory"], item)

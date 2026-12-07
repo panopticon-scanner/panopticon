@@ -466,7 +466,7 @@ def prepare_findings(findings, bundle=LOAD):
     integration = cross_panel_corroboration(findings)
     return findings, integration
 
-def prepare_for_queue(findings, bundle=LOAD):
+def prepare_for_queue(findings, bundle=LOAD, assignment=None):
     """Aggregate, then prepare — the ONE pipeline both passes must share.
 
     #443: pass 1 (--emit-verify-queue) used to call prepare_findings alone
@@ -474,5 +474,8 @@ def prepare_for_queue(findings, bundle=LOAD):
     build_verify_queue different lists and every queue position after the
     first tool merge shifted. Both passes call this now; identity is
     content-addressed on top of it (evidence.build_verify_queue).
+
+    `assignment` is `advisory_groups.assign(findings)` when the caller has made it
+    already, to read what it left unjoined (#3748); the groups are the same.
     """
-    return prepare_findings(findings_mod.aggregate_tool_findings(findings), bundle)
+    return prepare_findings(findings_mod.aggregate_tool_findings(findings, assignment), bundle)

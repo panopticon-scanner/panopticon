@@ -626,6 +626,7 @@ class TestTheDriverAsksOnceForOneRelease(_ToolVerifyBase):
         # The controller's carriers are not part of the claim the advisor reads.
         self.assertNotIn(verify_tools.COVERS_FIELD, entry["prompt"])
         self.assertNotIn(groups.GROUP_FIELD, entry["prompt"])
+        self.assertNotIn(groups.LABEL_FIELD, entry["prompt"])       # #3748
 
     def test_an_answer_that_names_what_it_covers_is_done_and_settles_both_rows(self):
         d = self._tree()

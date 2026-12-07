@@ -5,6 +5,7 @@ import os
 import re
 import stat
 
+import scripts.advisory_groups as advisory_groups
 import scripts.coverage_model as coverage_model
 import scripts.evidence as evidence_mod
 import scripts.runners.outage as outage_mod
@@ -466,14 +467,45 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
             "provisional_grade": provisional,
             "coverage_certified": coverage_certified, "coverage_note": note}
 
+#: Each severity's place in `SEV_ORDER`, worst first.
+_SEV_PLACE = {s.lower(): place for place, s in enumerate(findings_mod.SEV_ORDER)}
+
+
 def severity_stats(findings):
-    """Count findings by severity level."""
+    """Count findings by severity level.
+
+    #3748: an advisory is counted once, at the highest severity any of these
+    findings reports it at, however many rows report it (two scanners, a sub-package
+    and the root). Which rows are one advisory is `advisory_groups.advisory_of`'s to
+    say; a finding it names no advisory for is counted by itself, as before."""
     stats = {s.lower(): 0 for s in findings_mod.SEV_ORDER}
+    worst: dict[str, str] = {}
     for f in findings:
         sev = f.get("severity", "INFO").lower()
-        if sev in stats:
+        if sev not in stats:
+            continue
+        label = advisory_groups.advisory_of(f)
+        if label is None:
             stats[sev] += 1
+        elif label not in worst or _SEV_PLACE[sev] < _SEV_PLACE[worst[label]]:
+            worst[label] = sev
+    for sev in worst.values():
+        stats[sev] += 1
     return stats
+
+
+def advisory_counts(active, unjoined):
+    """`summary.counts.advisories` (#3748): what reconciles `stats` with the rows.
+
+    `counted` advisories were reported in `rows` of the active rows, so
+    `sum(stats) == counts.active - rows + counted`. `unjoined` is what the grouping
+    left alone over the run's scanner records (`advisory_groups.Assignment`)."""
+    labels = [label for label in map(advisory_groups.advisory_of, active)
+              if label is not None]
+    return {"counted": len(set(labels)), "rows": len(labels),
+            **{key: int(unjoined.get(key, 0)) for key in (
+                "over_bound_groups", "over_bound_records", "counted_records",
+                "masked_records")}}
 
 # Severity weights for the defect footprint used by the bounded health score. The score drives the
 # letter grade when available; severity/evidence policy alone sets the gate. x5 per band; INFO is 0.
@@ -1057,6 +1089,7 @@ def grade_report(run, resolved, reconciled, verify_ledger=None):
             "active": len(resolved.active),
             "discarded": len(resolved.rejected),
             "total": len(resolved.findings),
+            "advisories": advisory_counts(resolved.active, resolved.advisories_unjoined),
         },
     }
     return Graded(summary=summary, groups=group_objs)

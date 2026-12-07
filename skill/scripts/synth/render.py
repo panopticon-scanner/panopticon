@@ -148,6 +148,49 @@ def _shortfall_suffix(summary):
     is held back for undone verify work, said beside the health score (#3672)."""
     return "".join("; " + tool_base.inert_text(r) for r in shortfall_list(summary))
 
+def advisory_rows(findings):
+    """#3748: the advisories reported in more than one of a report's active rows
+    (`findings`), worst first: [(label, severity, [row ids])]. Read off the rows' own
+    `advisory` values."""
+    rows: dict[str, list[dict]] = {}
+    for finding in findings or []:
+        label = finding.get("advisory") if isinstance(finding, dict) else None
+        if isinstance(label, str) and label:
+            rows.setdefault(label, []).append(finding)
+    place = {sev: index for index, sev in enumerate(findings_mod.SEV_ORDER)}
+    shared = []
+    for label, members in rows.items():
+        if len(members) > 1:
+            worst = min((str(m.get("severity")) for m in members),
+                        key=lambda sev: place.get(sev, len(place)))
+            shared.append((label, worst, [str(m.get("id")) for m in members]))
+    return sorted(shared, key=lambda row: (place.get(row[1], len(place)), row[0]))
+
+
+def _render_advisories(findings, summary):
+    """The lines under the severity block that say what it counted once (#3748), or
+    none when every finding was counted by itself."""
+    counts = (summary.get("counts") or {}).get("advisories") or {}
+    lines = []
+    shared = advisory_rows(findings)
+    if shared:
+        lines += ["**Advisories counted once:** %d advisory(ies) are reported in %d rows; each is "
+                  "counted once above, at its highest severity" % (
+                      counts.get("counted", 0), counts.get("rows", 0)), ""]
+        lines += ["- `%s` %s, %d rows: %s" % (
+            label, tool_base.inert_text(worst), len(ids),
+            ", ".join(tool_base.inert_text(one) for one in ids)) for label, worst, ids in shared]
+        lines.append("")
+    alone = [(name, counts.get(key, 0)) for key, name in (
+        ("over_bound_records", "in a set over the 32-id bound"),
+        ("counted_records", "naming more than 32 ids"),
+        ("masked_records", "masked by redaction")) if counts.get(key)]
+    if alone:
+        lines += ["**Advisories not joined:** scanner records counted by themselves: %s" % ", ".join(
+            "%d %s" % (count, name) for name, count in alone), ""]
+    return lines
+
+
 def _render_severity_block(stats, roles, gate_eligible_stats=None):
     """The severity distribution with the gate's reach marked on it.
 
@@ -559,6 +602,7 @@ def render_summary(report):
         "",
     ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities")) + [
         "",
+    ] + _render_advisories(report["findings"], s) + [
         "**Evidence:** %s" % ", ".join(
             "%s %d" % (k, v) for k, v in s["evidence_stats"].items() if v),
         "",

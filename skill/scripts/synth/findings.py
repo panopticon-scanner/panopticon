@@ -662,7 +662,7 @@ def _issue_sort(f):
                 in evidence_mod.GATE_ELIGIBLE_DEFAULT)
     return (_sev_rank(f), 0 if eligible else 1)
 
-def aggregate_tool_findings(findings):
+def aggregate_tool_findings(findings, assignment=None):
     """Collapse repeated tool hits of one rule in one file into a single finding.
 
     A scanner rule that fires 18 times in a workflow file is ONE issue with 18
@@ -703,7 +703,8 @@ def aggregate_tool_findings(findings):
                 _sev_rank(f), str(f.get("source") or ""), str(version or ""),
                 str(f.get("title") or ""))
 
-    advisory_groups.assign(findings)
+    if assignment is None:      # else the caller assigned these findings, and kept it
+        advisory_groups.assign(findings)
     out = []
     groups: dict[tuple[str, str, str, str, str | None, bool, bool, str | None],
                  list[dict[str, Any]]] = {}
