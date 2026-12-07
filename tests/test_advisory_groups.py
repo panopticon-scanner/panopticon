@@ -852,3 +852,53 @@ def test_the_driver_and_synthesis_give_a_masked_finding_one_group():
     from scripts import redact
     raw = _told_by("version", _TOKEN_A, "A")
     assert _groups([raw]) == _groups([redact.redact_tree(raw)])
+
+
+# ---- #3765: a record located outside the scan mount is a pool of its own ---------------------
+
+def _outside(finding, value="outside"):
+    finding["tool_evidence"]["uri_base"] = value
+    return finding
+
+
+def test_an_outside_record_is_never_grouped_with_one_in_the_tree():
+    inside = _f("osv-scanner", ["CVE-1"], ecosystem="crates.io", fid="I")
+    outside = _outside(_f("osv-scanner", ["CVE-1"], ecosystem="crates.io", fid="O"))
+    first, second = _groups([inside, outside])
+    assert first.startswith("adv-") and second.startswith("out-adv-")
+    assert groups.queue_id(first) != groups.queue_id(second)
+    assert first == only(_groups([_f("osv-scanner", ["CVE-1"], ecosystem="crates.io")]))
+    queue, _cut = evidence.verify_queue_and_cut([inside, outside], None)
+    assert [entry["covers"] for entry in queue] == [["I"], ["O"]]
+
+
+def test_two_outside_records_of_one_release_are_one_group():
+    a = _outside(_f("osv-scanner", ["CVE-1", "GHSA-1"], fid="A"))
+    b = _outside(_f("npm-audit", ["CVE-1"], file="svc/package-lock.json", fid="B"))
+    first, second = _groups([a, b])
+    assert first == second and first.startswith("out-adv-")
+
+
+@pytest.mark.parametrize("value", ["outside", "", None, 0, "inside"])
+def test_any_value_of_the_flag_is_outside_as_the_marker_reads_it(value):
+    finding = _outside(_f("osv-scanner", ["CVE-1"], fid="O"), value)
+    assert evidence.located_outside(finding) is True
+    assert groups.group_of(finding).startswith("out-adv-")
+
+
+def test_the_outside_pool_holds_for_a_record_that_is_not_one_release_and_for_a_mark():
+    inside = _f("trivy", ["CVE-1"], ecosystem=None, fid="I")
+    outside = _outside(_f("trivy", ["CVE-1"], ecosystem=None, fid="O"))
+    first, second = _groups([inside, outside])
+    assert first.startswith("rec-") and second.startswith("out-rec-")
+    assert groups.queue_id(first) != groups.queue_id(second)
+    # The marker never marks an outside record; if one were, it is still its own pool.
+    both = _outside(_f("osv-scanner", ["CVE-1"], marked=True, fid="B"))
+    assert only(_groups([both])).startswith("own-out-adv-")
+
+
+def test_only_a_scanner_finding_is_located_outside():
+    agent = dict(_outside(_f("osv-scanner", ["CVE-1"], fid="A")), source="agent")
+    assert evidence.located_outside(agent) is False
+    assert evidence.located_outside(_f("osv-scanner", ["CVE-1"])) is False
+    assert evidence.located_outside({"source": "tool:osv-scanner", "tool_evidence": None}) is False

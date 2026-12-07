@@ -387,6 +387,32 @@ class TestAFileThatChangesWhileItIsRead(_Case):
             target_root=root)
         self.assertNotIn("advisory_manifest_changed_during_read", dispositions["osv-scanner"])
 
+    def test_an_inline_suppressed_result_is_counted_by_security_mode(self):
+        """What the schema, the guide and the CHANGELOG say of the count: under
+        `--security standard` an accepted inline suppression drops the result at the
+        parse, so it is in `suppressed_in_source` and never here; under redteam the
+        finding is kept, the lock is read for it, and it is counted."""
+        root = _tree(self, "Cargo.lock")
+        document = _trivy(CARGO, "Cargo.lock")
+        document["runs"][0]["results"][0]["suppressions"] = [{"kind": "inSource"}]
+        tools = _tools_with(root, document, "trivy.sarif")
+        real = safe_write._drain
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            if os.path.basename(path) == "Cargo.lock":
+                os.utime(path, ns=(1, 1))
+            return raw
+        seen = {}
+        for mode in ("standard", "redteam"):
+            with mock.patch.object(safe_write, "_drain", side_effect=drain):
+                findings, dispositions = ingest_tools.ingest_dir_detailed(
+                    tools, "g1", target_root=root, security_mode=mode)
+            row = dispositions["trivy"]
+            seen[mode] = (len(findings), row.get("suppressed_in_source"),
+                          row.get("advisory_manifest_changed_during_read"))
+        self.assertEqual({"standard": (0, 1, None), "redteam": (1, None, 1)}, seen)
+
     def test_the_count_is_of_advisories_an_unstable_read_decided(self):
         # Seat item 4. (a) Two tools at one unstable lock are each denied, and each
         # says so, though only the first one's read saw the change.
@@ -600,6 +626,22 @@ class TestAFileThatChangesWhileItIsRead(_Case):
                 safe_write.read_stable_regular_bytes(path, 2)
             self.assertTrue(closed(opened[-1]))
         self.assertEqual(4 if hasattr(os, "mkfifo") else 3, len(opened))
+
+    def test_a_refused_file_is_closed_when_its_descriptor_is_zero(self):
+        """With stdin closed the file the reader opens is descriptor 0, and a refusal
+        (here: not a regular file) must still close it (`fd >= 0`, not `fd > 0`)."""
+        directory = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, directory)
+        saved = os.dup(0)
+        try:
+            os.close(0)
+            with self.assertRaises(safe_write.NonRegularFileError):
+                safe_write.read_stable_regular_bytes(directory, 16)
+            with self.assertRaises(OSError):
+                os.fstat(0)                       # closed again: nothing was left open
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
 
     def test_the_stable_reader_needs_a_positive_integer_limit(self):
         d = tempfile.TemporaryDirectory()

@@ -482,7 +482,7 @@ def is_suppressed_in_source(res):
 #: message that name the package and the installed version. Each pattern takes
 #: EVERY line that starts with the label, an empty one included, so that a second
 #: line is seen as a second line whatever it holds (#3825 gates 1).
-TRIVY_VULNERABILITY_TAG = "vulnerability"
+TRIVY_VULNERABILITY_TAG = VULNERABILITY_KIND
 _TRIVY_PACKAGE_LINE = re.compile(r"^Package:(.*)$", re.M)
 _TRIVY_VERSION_LINE = re.compile(r"^Installed Version:(.*)$", re.M)
 #: A URI that says where it is by itself: a scheme, an authority, or a rooted path.
@@ -539,6 +539,20 @@ def _trivy_line(pattern, text):
     return lines[0][1:] or None
 
 
+def trivy_kind(rule_tags):
+    """What a Trivy rule's own exact tags say its results are: `secret`,
+    `vulnerability`, or None. `secret` wins: such a record is never an advisory,
+    whatever else it is tagged. ONE reading, for `tool_evidence.kind` (#3765, which
+    the first-party marker requires) and for the advisory record (#3773)."""
+    if not isinstance(rule_tags, list):
+        return None
+    if any(tag == SECRET_KIND for tag in rule_tags):
+        return SECRET_KIND
+    if any(tag == TRIVY_VULNERABILITY_TAG for tag in rule_tags):
+        return VULNERABILITY_KIND
+    return None
+
+
 def _trivy_record(run, res, rule_id, rule_tags):
     """#3773: a Trivy VULNERABILITY result's advisory record, else None.
 
@@ -547,8 +561,7 @@ def _trivy_record(run, res, rule_id, rule_tags):
     here, from the raw message before any display limit, and nowhere else. Trivy's
     SARIF names no ecosystem, so the record has none. A package or version line the
     message holds more than once is left out."""
-    if not (isinstance(rule_tags, list) and TRIVY_VULNERABILITY_TAG in rule_tags
-            and SECRET_KIND not in rule_tags):
+    if trivy_kind(rule_tags) != VULNERABILITY_KIND:
         return None
     message = res.get("message")
     text = message.get("text") if isinstance(message, dict) else None
@@ -623,14 +636,7 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 result_props = _properties(res.get("properties"))
                 rule_tags = rule_props.get("tags")
                 tags = " ".join(str(t) for t in rule_tags) if isinstance(rule_tags, list) else ""
-                finding_kind = None
-                if tool_name == "trivy" and isinstance(rule_tags, list):
-                    # Trivy's own exact tags. `secret` wins: such a record is never
-                    # an advisory, whatever else it is tagged.
-                    if any(tag == SECRET_KIND for tag in rule_tags):
-                        finding_kind = SECRET_KIND
-                    elif any(tag == VULNERABILITY_KIND for tag in rule_tags):
-                        finding_kind = VULNERABILITY_KIND
+                finding_kind = trivy_kind(rule_tags) if tool_name == "trivy" else None
                 blob = " ".join([res.get("ruleId", ""), tags,
                                  json.dumps(result_props, default=str)])
                 # #1578 I1: the tag scrape, UNION the rule's CWE taxonomy
