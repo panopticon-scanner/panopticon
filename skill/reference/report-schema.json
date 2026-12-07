@@ -657,7 +657,7 @@
                     "integer",
                     "null"
                   ],
-                  "description": "Queued findings left without a verdict; null when no --verdicts-dir was supplied, i.e. not measured."
+                  "description": "Queued findings left without a verdict. Null means not measured: no --verdicts-dir was supplied and the run's own emit pass wrote no verify queue. A run that wrote a queue owed its entries an answer, so it is counted there with or without --verdicts-dir (#3773)."
                 },
                 "out_of_scope": {
                   "type": "integer",

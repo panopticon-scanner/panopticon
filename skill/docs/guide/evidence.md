@@ -53,7 +53,18 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   rather than silent — every rejected claim's full advisor prose lands in `discarded_claims`.
   Tool-sourced findings follow the same rule with no backup round at all: one advisor per finding,
   the first parseable verdict is terminal, and it lands as a single-verdict file under
-  `verdicts/<queue_id>.json`. A verdict that lands unloadable (a parse/schema failure surfaced at
+  `verdicts/<queue_id>.json`. One scanner advisory against one release of one package is asked
+  about once, however many rows it has (#3773): reported at two files, or by two scanners under a
+  common advisory id, it is one advisor and one verdict file. The advisor is handed one of the
+  rows, and its answer lists the finding ids it is for (`covers`), exactly as the request gave
+  them. An answer that lists any other set is refused whole and counted in
+  `meta.coverage.verdicts.misrouted`; it is never applied to part of the set. Two reports are one
+  release only when ecosystem, package and version are equal as written (PyPI names and versions
+  are compared as PyPI compares them), so `1.2` and `1.2.0` of an npm package are asked about
+  twice. A report in which redaction masked the package, the version, an advisory id, the rule or
+  the file is joined with nothing: two versions that held different tokens read alike once
+  masked, so each is its own row and its own question. A verdict that lands unloadable (a
+  parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
   loadable bundle (not an object, no known verdict, or no `finding_id` echo; #2990), counted per
@@ -185,8 +196,10 @@ header's "N verified" counts those same two, the collapsed "Unverified findings"
 with the findings.
 
 Every finding that needs an advisor queues for verification, tool claims included, so
-`--max-verify N` caps that combined set: each ordinary tool finding costs one advisor dispatch, and
-an unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
+`--max-verify N` caps that combined set, counted in advisor questions: each ordinary tool finding
+costs one advisor dispatch, except that the rows of one scanner advisory against one release share
+one question and one dispatch (#3773), and a question that is cut is cut for every row it covers.
+An unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
 ingest-confirmed first-party Cargo advisory (#3593), which is already `tool_confirmed` and spends no
 advisor slot. Size N with that in mind — anything cut stays `unverified` or `tool_reported` and
 cannot gate. A cut is verify work left undone (#3733): a run that cut any finding is NOT CERTIFIED,

@@ -142,13 +142,17 @@ def _queue_entries(queue):
 
 
 def verdict_is_done(queue_id, verdicts_dir, finding_id=None, run_id=None,
-                    _done=None):
+                    _done=None, covers=None):
     """True iff a VALID verdict for queue_id exists — consistent with
     evidence.load_verdicts (a dict whose `verdict` value is in VERDICT_VALUES,
     parsed tolerantly). Missing / truncated / invalid-verdict files are NOT done.
 
     Pass a pre-loaded verdicts dict as `_done` to avoid re-reading the directory
-    on every call when used in a loop."""
+    on every call when used in a loop.
+
+    `covers` (#3835 r1 F2): the finding ids a queue entry's answer is for, when the
+    entry is an advisory group's. An answer that names any other set is not done:
+    synthesis refuses it (`evidence.covers_defect`), so it is still owed."""
     if _done is None:
         _done = evidence.load_verdicts(verdicts_dir)
     if not queue_id or queue_id not in _done:
@@ -158,7 +162,8 @@ def verdict_is_done(queue_id, verdicts_dir, finding_id=None, run_id=None,
     else:
         finding_matches = str(_done[queue_id].get("finding_id")) == str(finding_id)
     run_matches = run_id is None or _done[queue_id].get("run_id") == run_id
-    return finding_matches and run_matches
+    return (finding_matches and run_matches
+            and evidence.covers_defect(covers, _done[queue_id]) is None)
 
 
 def _queued_finding_id(entry):
@@ -174,6 +179,18 @@ def _queued_finding_id(entry):
     return finding.get("id") if isinstance(finding, dict) else None
 
 
+def _queued_covers(entry):
+    """(ok, covers) for a queue entry (#3773): the finding ids its answer is for, None
+    for an entry with no `covers`. Not ok for a `covers` that is not a list of ids:
+    no answer can echo that, so the entry is never done."""
+    if not isinstance(entry, dict) or "covers" not in entry:
+        return True, None
+    covers = entry["covers"]
+    ok = (isinstance(covers, list) and bool(covers)
+          and all(isinstance(one, str) for one in covers))
+    return ok, covers if ok else None
+
+
 def pending_verdicts(queue, verdicts_dir, _verdicts=None):
     """The verify-queue entries whose queue_id has no valid verdict yet — the
     verify resume set. `queue` is the verify-queue dict ({'entries': [...]}) or
@@ -185,10 +202,10 @@ def pending_verdicts(queue, verdicts_dir, _verdicts=None):
     run_id = queue.get("run_id") if isinstance(queue, dict) else None
     return [e for e in entries
             if isinstance(e, dict) and e.get("queue_id") and
-            not verdict_is_done(
+            not (_queued_covers(e)[0] and verdict_is_done(
                 e["queue_id"], None, _queued_finding_id(e),
                 run_id,
-                _done=done)]
+                _done=done, covers=_queued_covers(e)[1]))]
 
 
 def resume_stats(plan, queue, verdicts_dir, _verdicts=None):

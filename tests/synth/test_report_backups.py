@@ -601,7 +601,7 @@ class TestSynthesizeBindsBackupsToThisRun(_RunDir):
         if queue_run_id is not None:
             with open(os.path.join(self.run_dir, "verify-queue.json"), "w",
                       encoding="utf-8") as fh:
-                json.dump({"run_id": queue_run_id, "entries": []}, fh)
+                json.dump({"schema_version": 2, "run_id": queue_run_id, "entries": []}, fh)
         self.summon(("g1", "SEC"))
         self.bundle("g1", "SEC", [_VERDICT], run_id=bundle_run_id)
         out = os.path.join(self.run_dir, "report.json")

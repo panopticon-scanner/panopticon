@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 
+import scripts.advisory_groups as advisory_groups
 import scripts.citations as citations
 import scripts.evidence as evidence_mod
 import scripts.findings_contract as findings_contract
@@ -702,8 +703,9 @@ def aggregate_tool_findings(findings):
                 _sev_rank(f), str(f.get("source") or ""), str(version or ""),
                 str(f.get("title") or ""))
 
+    advisory_groups.assign(findings)
     out = []
-    groups: dict[tuple[str, str, str, str, str | None, bool],
+    groups: dict[tuple[str, str, str, str, str | None, bool, str | None],
                  list[dict[str, Any]]] = {}
     order = []
     for f in findings:
@@ -724,10 +726,17 @@ def aggregate_tool_findings(findings):
         # project's own `workspace-app 1.2.3` AND a registry `workspace-app 0.9.0`;
         # keyed by name alone both copies landed in one group and one was dropped --
         # by input order (osv, both at line 1), or by an agent's line (Trivy).
+        #
+        # #3773: a finding that carries an advisory record is grouped by what the
+        # record IS (`advisory_groups`, decided over the whole run), in place of the
+        # rule, the artifact and the mark. Rows stay one per file.
+        group = advisory_groups.group_of(f)
         key = (f.get("panel"), f.get("category"),
                evidence_mod.norm_path(((f.get("location") or {}).get("file"))),
-               str(rule), evidence_mod.artifact_term(f),
-               evidence_mod.is_first_party_advisory(f))
+               str(rule) if group is None else "",
+               evidence_mod.artifact_term(f) if group is None else None,
+               evidence_mod.is_first_party_advisory(f) if group is None else False,
+               group)
         if key not in groups:
             groups[key] = []
             order.append(key)

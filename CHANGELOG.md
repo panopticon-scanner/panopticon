@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **One scanner advisory against one release is asked about once, and its answer is bound to
+  what it was asked about (#3773, PR B of 3).** Which advisories are one is now decided in one
+  place, from the record each scanner finding carries, and no longer from the rule id, the
+  package name and the first-party mark at three separate stages.
+  - Two reports are one when they name the same release (equal ecosystem, package and version)
+    and share an advisory id. A chain is never one: two reports with no id in common stay apart
+    whatever a third holds. Reports with no ecosystem or no installed version (Trivy, npm-audit)
+    are never joined with another scanner's.
+  - Rows stay one per file. One release at two files, or from two scanners, is one advisor
+    question. `verify-queue.json` is now `schema_version: 2`: an entry lists the finding ids its
+    answer is for (`covers`), and the advisor echoes that list. An answer that echoes any other
+    list is refused whole. A queue file written by an earlier version is refused by name.
+  - An advisory's queue id is a digest of the release and the shared id. It no longer carries
+    an ordinal that followed input order. **Advisor answers saved before this change are not
+    used:** a resumed run asks its tool advisors again.
+  - `--max-verify` counts questions, not rows, and a question it cuts is cut for every row.
+  - A reviewer's claim at an advisory's file and line is no longer merged into the advisory.
+    Both rows are reported.
+  - A run that wrote a verify queue and is finished with no `--verdicts-dir` is no longer
+    certified; its unanswered findings are counted.
+  - A report in which redaction masked the package, the version, an advisory id, the rule or
+    the file is joined with nothing. Two versions that held different tokens read alike once
+    masked, so each such report is its own row and its own question, whether or not its record
+    still parses. An answer saved for one binds to that finding as the report shows it, id
+    included: after the scanner's output is written again in another order it binds to nothing.
+  - A `verify-queue.json` with no `run_id` is refused, and the run is not certified.
+  - A PyPI name or version that is not ASCII is compared as written, never normalised.
+  - Stated limits. Versions are compared as written outside PyPI, so `1.2` and `1.2.0` are two
+    questions; that costs an advisor and never joins two releases. A Cargo path or git crate
+    has no ecosystem in cargo-audit's report, so cargo-audit and osv-scanner report it as two
+    rows.
 - **`devtools/matrix_effect.py` scores what a different setup draft does to a review (#3729).**
   It reads a folder of finished reports laid out `<repo>/<draft>/<run>/` and compares pairs of
   runs of one draft (the review's own noise) with pairs of runs of different drafts. Per repo it

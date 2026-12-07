@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 # that used to sit here was dead code wearing a mode's clothes;
 # tests/test_import_shape.py now pins that no module grows another.
 from scripts._version import __version__
+import scripts.advisory_groups as advisory_groups
 import scripts.app_trace as app_trace
 import scripts.config_schema as config_schema
 import scripts.evidence as evidence_mod
@@ -338,6 +339,7 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
         f.pop(grading_mod.GROUP_WEIGHT, None)
         f.pop(evidence_mod.CELL_DOMAIN_FIELD, None)
         f.pop("_repo_root", None)
+        f.pop(advisory_groups.GROUP_FIELD, None)
         if "cvss" in f and f["cvss"] in (None, "", {}):
             del f["cvss"]          # #3162: an empty score is no score -- unscored, not malformed
         _fill_category(f, resolved.ocrdb_bundle)
