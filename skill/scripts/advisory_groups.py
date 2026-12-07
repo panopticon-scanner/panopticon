@@ -25,8 +25,13 @@ Three rules, all over the WHOLE run so that input order cannot matter:
 * **A masked record is joined with nothing**, not even its own twin (`_masked`).
   Redaction runs before grouping, and it turns two different texts into one:
   `1.0+ghp_A...` and `1.0+ghp_B...` are both `1.0+[REDACTED_TOKEN]`. What two masked
-  records were cannot be compared, so each finding is a group of its own, told from
-  an identical one by its place among them.
+  records were cannot be compared, so each finding is a group of its own, whether
+  or not its record still parses (two ids that redact alike are a duplicate, and
+  that record is unreadable). Its group is a digest of the WHOLE finding as the
+  report will show it, its id included, so an answer saved for one binds to that
+  finding and no other: after the scanner's output is written again in another
+  order, the answer names a finding that is no longer there. Only two findings
+  that read alike in every field are told apart by their place.
 
 The first-party mark is not part of what a record is, and it is not compared here.
 It decides only which pool a finding is grouped in: a marked finding is never
@@ -80,28 +85,22 @@ def release_key(record):
     ecosystem, package, version = (record["ecosystem"], record["package"],
                                    (RAW, record["version"]))
     if ecosystem == _PYPI:
-        package = first_party_advisory.pep503_name(package)
+        # ASCII only (#3835 gate 2). Both normalisers lower-case, and lower-casing
+        # folds letters that are not the ASCII one: `1.0+\u212a` (a Kelvin sign) was
+        # `1.0+k`. A name or version that is not ASCII is neither a PEP 503 name nor
+        # a PEP 440 version, and is compared as written.
+        if package.isascii():
+            package = first_party_advisory.pep503_name(package)
         key, unkeyable = first_party_advisory.pep440_keyed(record["version"])
-        if not unkeyable and not isinstance(key, str):
+        if record["version"].isascii() and not unkeyable and not isinstance(key, str):
             version = (PEP440, repr(key))   # a PEP 440 version: its equal spellings agree
     return ecosystem, package, version
 
 
-def _strings(value):
-    """Every string value in a JSON value. A record's keys are a fixed set."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for inner in value.values():
-            yield from _strings(inner)
-    elif isinstance(value, list):
-        for inner in value:
-            yield from _strings(inner)
-
-
-def _masked(finding, record):
+def _masked(finding, carried):
     """Whether redaction changed, or would change, what tells this finding's advisory
-    from another: its record, its rule id, its artifact or its file (#3835 gate 1).
+    from another: what it carries as its record (`carried`, every string of it,
+    readable or not), its rule id, its artifact or its file (#3835 gates 1 and 2).
 
     Read off the text, because the change happens elsewhere and earlier: a scanner's
     capture is redacted as it is written (`tool_capture`), and synthesis redacts
@@ -110,7 +109,7 @@ def _masked(finding, record):
     say. Either way the finding is compared with nothing. A scanner that writes
     `[REDACTED` itself is treated the same, which costs an advisor slot."""
     location = finding.get("location")
-    texts = list(_strings(record))
+    texts = list(carried)
     texts.append(str(evidence.tool_rule_id(finding) or ""))
     texts.append(evidence.artifact_term(finding) or "")
     texts.append(str((location.get("file") if isinstance(location, dict) else "") or ""))
@@ -143,10 +142,23 @@ def release_digest(ecosystem, package, version, common, own=""):
     return _digest(own + RELEASE_PREFIX, ecosystem, package, kind, text, common)
 
 
-def _masked_digest(whole, place):
-    """The digest of one masked finding: its whole record (`_whole`, which holds its
-    pool) and its place among the masked findings that read the same."""
-    return _digest("masked-", whole, str(place))
+def _shown(finding):
+    """One masked finding as the report will show it: every field but the stamp,
+    redacted (the driver's list is not, and synthesis's is; redaction of a redacted
+    text changes nothing, so both read the same)."""
+    shown = redact.redact_tree({key: value for key, value in finding.items()
+                                if key != GROUP_FIELD})
+    return json.dumps(shown, sort_keys=True, ensure_ascii=True, default=str)
+
+
+def _masked_digest(shown, place):
+    """The digest of one masked finding: all of it (`_shown`), and its place among
+    the masked findings that read the same in every field (#3835 gate 2).
+
+    Not its place among the run's findings. That place, and the scanner ids that
+    follow it, move when a capture is written again in another order, and an answer
+    saved for the first of two masked releases then settled the second."""
+    return _digest("masked-", shown, str(place))
 
 
 def connected(records):
@@ -185,10 +197,29 @@ class Assignment:
 
 
 def _plan(findings):
-    """The group of every finding that carries a readable record."""
+    """The group of every finding that carries a readable record, and of every one
+    whose record, readable or not, redaction touched."""
     plan = Assignment()
-    carrying = [(finding, record) for finding in findings if isinstance(finding, dict)
-                for record in [evidence.advisory_record(finding)] if record is not None]
+    carrying = []
+    places: dict[str, int] = {}
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        carried = evidence.carried_advisory_text(finding)
+        if carried is None:
+            continue
+        record = evidence.advisory_record(finding)
+        if record is not None and "ids_over_bound" in record:
+            plan.counted_records += 1
+        if _masked(finding, carried):
+            # Joined with nothing, and compared with nothing: not in `connected`.
+            own = OWN_PREFIX if evidence.is_first_party_advisory(finding) else ""
+            shown = _shown(finding)
+            place = places[shown] = places.get(shown, -1) + 1
+            plan.masked_records += 1
+            plan.groups[id(finding)] = own + RECORD_PREFIX + _masked_digest(shown, place)
+        elif record is not None:
+            carrying.append((finding, record))
     alone = set()
     for group in connected([record.get("ids") or [] for _f, record in carrying]):
         distinct = {one for index in group for one in carrying[index][1].get("ids") or []}
@@ -197,18 +228,8 @@ def _plan(findings):
             plan.over_bound_records += len(group)
             alone.update(group)
     pools: dict[tuple, list[int]] = {}
-    places: dict[str, int] = {}
     for index, (finding, record) in enumerate(carrying):
         own = OWN_PREFIX if evidence.is_first_party_advisory(finding) else ""
-        if "ids_over_bound" in record:
-            plan.counted_records += 1
-        if _masked(finding, record):
-            # Joined with nothing: the n-th of the findings that read exactly so.
-            whole = _whole(finding, record, own)
-            place = places[whole] = places.get(whole, -1) + 1
-            plan.masked_records += 1
-            plan.groups[id(finding)] = own + RECORD_PREFIX + _masked_digest(whole, place)
-            continue
         release = None if index in alone else release_key(record)
         if release is None:
             plan.groups[id(finding)] = own + RECORD_PREFIX + _whole(finding, record, own)
@@ -245,8 +266,9 @@ def _plan(findings):
 
 def assign(findings):
     """Decide every group over the whole run, and stamp each finding with its own.
-    A finding with no readable record carries no stamp afterwards, whatever it came
-    with. Returns the `Assignment`, for what was left unjoined."""
+    A finding with no group (no readable record, and none that redaction touched)
+    carries no stamp afterwards, whatever it came with. Returns the `Assignment`,
+    for what was left unjoined."""
     plan = _plan(findings)
     for finding in findings:
         if not isinstance(finding, dict):
@@ -260,16 +282,17 @@ def assign(findings):
 
 
 def group_of(finding):
-    """The group of a finding that carries a readable advisory record, else None.
+    """The group of a finding that carries a readable advisory record, or a record
+    redaction touched; else None.
 
-    The stamp `assign` left, which only a tool-sourced finding with a record can
-    hold. One that was never stamped is grouped as if it were alone in the run."""
-    if evidence.advisory_record(finding) is None:
+    The stamp `assign` left, which only a tool-sourced finding that carries a record
+    can hold. One that was never stamped is grouped as if it were alone in the run."""
+    if evidence.carried_advisory_text(finding) is None:
         return None
     stamped = finding.get(GROUP_FIELD)
     if isinstance(stamped, str) and stamped:
         return stamped
-    return _plan([finding]).groups[id(finding)]
+    return _plan([finding]).groups.get(id(finding))
 
 
 def queue_id(group):

@@ -196,8 +196,10 @@ header's "N verified" counts those same two, the collapsed "Unverified findings"
 with the findings.
 
 Every finding that needs an advisor queues for verification, tool claims included, so
-`--max-verify N` caps that combined set: each ordinary tool finding costs one advisor dispatch, and
-an unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
+`--max-verify N` caps that combined set, counted in advisor questions: each ordinary tool finding
+costs one advisor dispatch, except that the rows of one scanner advisory against one release share
+one question and one dispatch (#3773), and a question that is cut is cut for every row it covers.
+An unverified tool HIGH competes with an agent HIGH for the same capped budget. The exception is an
 ingest-confirmed first-party Cargo advisory (#3593), which is already `tool_confirmed` and spends no
 advisor slot. Size N with that in mind — anything cut stays `unverified` or `tool_reported` and
 cannot gate. A cut is verify work left undone (#3733): a run that cut any finding is NOT CERTIFIED,

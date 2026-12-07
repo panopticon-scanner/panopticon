@@ -409,6 +409,30 @@ def advisory_record(finding):
     return copy
 
 
+def carried_advisory_text(finding):
+    """Every string a tool-sourced finding carries under `advisory_record`, keys
+    included, whatever shape it has; None when it carries nothing there (#3835 gate 2).
+
+    Not a reading of the record: `advisory_record` is the one reader, and a record it
+    does not read names no advisory. This is for the one question that has to be
+    asked of an unreadable record too, whether redaction touched it: two distinct ids
+    that redact to one mask are a duplicate, and the record no longer parses."""
+    if not is_tool_sourced(finding) or ADVISORY_RECORD not in _tool_evidence(finding):
+        return None
+    texts: list[str] = []
+    pending = [_tool_evidence(finding)[ADVISORY_RECORD]]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            pending.extend(key for key in value if isinstance(key, str))
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return texts
+
+
 def _is_advisory_record(record):
     """Whether `record` has the one shape `advisory_record` reads."""
     if (not isinstance(record, dict) or not set(record) <= _ADVISORY_RECORD_KEYS

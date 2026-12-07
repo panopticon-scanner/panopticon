@@ -24,8 +24,11 @@
     certified; its unanswered findings are counted.
   - A report in which redaction masked the package, the version, an advisory id, the rule or
     the file is joined with nothing. Two versions that held different tokens read alike once
-    masked, so each such report is its own row and its own question.
+    masked, so each such report is its own row and its own question, whether or not its record
+    still parses. An answer saved for one binds to that finding as the report shows it, id
+    included: after the scanner's output is written again in another order it binds to nothing.
   - A `verify-queue.json` with no `run_id` is refused, and the run is not certified.
+  - A PyPI name or version that is not ASCII is compared as written, never normalised.
   - Stated limits. Versions are compared as written outside PyPI, so `1.2` and `1.2.0` are two
     questions; that costs an advisor and never joins two releases. A Cargo path or git crate
     has no ecosystem in cargo-audit's report, so cargo-audit and osv-scanner report it as two

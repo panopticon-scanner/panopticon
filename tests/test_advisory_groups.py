@@ -479,7 +479,8 @@ def test_only_the_grouping_module_reads_an_advisory_record():
         for name in files:
             if name.endswith(".py"):
                 path = os.path.join(folder, name)
-                found = _calls(path, {"advisory_record", "has_release_identity", "release_key"})
+                found = _calls(path, {"advisory_record", "has_release_identity", "release_key",
+                                      "carried_advisory_text"})
                 if found:
                     readers[os.path.relpath(path, _SKILL)] = found
     writers = {os.path.join("tools", name) for name in (
@@ -692,3 +693,162 @@ def test_a_masked_artifact_name_is_enough_to_stand_alone():
     pair = redact.redact_tree(pair)
     assert pair[0]["tool_evidence"]["advisory_record"]["package"] == "left-pad"
     assert _partition(pair) == [["A"], ["B"]]
+
+
+# ---- #3835 gate run 2 -------------------------------------------------------------------
+
+def _unreadable_once_masked(version, fid):
+    """A record with two aliases that are different tokens: one mask twice, once redacted."""
+    from scripts import redact
+    finding = redact.redact_tree(_f("osv-scanner", ["CVE-1", "X-" + _TOKEN_A, "X-" + _TOKEN_B],
+                                    version=version, rule="CVE-1", fid=fid))
+    assert finding["tool_evidence"]["advisory_record"]["ids"].count("X-[REDACTED_TOKEN]") == 2
+    assert evidence.advisory_record(finding) is None
+    return finding
+
+
+def test_a_record_redaction_made_unreadable_is_still_joined_with_nothing():
+    a, b = _unreadable_once_masked("1.0", "A"), _unreadable_once_masked("2.0", "B")
+    plan = groups.assign([a, b])
+    first, second = groups.group_of(a), groups.group_of(b)
+    assert first and second and first != second
+    assert first.startswith("rec-") and groups.queue_id(first) != groups.queue_id(second)
+    assert plan.masked_records == 2
+    rows = findings_mod.aggregate_tool_findings([a, b])
+    assert [(row["id"], row["occurrences"]) for row in rows] == [("A", 1), ("B", 1)]
+    queue, _cut = evidence.verify_queue_and_cut(rows, None)
+    assert [entry["covers"] for entry in queue] == [["A"], ["B"]]
+
+
+def test_an_unreadable_record_that_holds_no_mask_has_no_group():
+    finding = _f("osv-scanner", ["CVE-2", "CVE-1"], fid="A")
+    finding["tool_evidence"]["advisory_record"]["ids"] = ["CVE-2", "CVE-1"]      # not sorted
+    assert evidence.advisory_record(finding) is None
+    finding[groups.GROUP_FIELD] = "adv-0123456789abcdef"
+    plan = groups.assign([finding])
+    assert plan.groups == {} and groups.GROUP_FIELD not in finding
+    assert groups.group_of(finding) is None
+
+
+@pytest.mark.parametrize("record", [{"kind": "vulnerability", "[REDACTED_TOKEN]": "x"},
+                                    ["CVE-1", "[REDACTED_TOKEN]"], "[REDACTED_TOKEN]",
+                                    {"kind": "vulnerability", "ids": [["[REDACTED_TOKEN]"]]}])
+def test_a_mask_anywhere_in_what_a_finding_carries_as_its_record_is_read(record):
+    finding = _f("osv-scanner", ["CVE-1"], fid="A")
+    finding["tool_evidence"]["advisory_record"] = record
+    assert evidence.advisory_record(finding) is None
+    assert groups.group_of(finding).startswith("rec-")
+
+
+def test_a_finding_that_carries_no_record_has_no_group_whatever_it_holds():
+    """A secret scanner's finding is full of masks, and is no advisory."""
+    finding = _f("gitleaks", ["CVE-1"], rule="[REDACTED_TOKEN]", fid="A")
+    del finding["tool_evidence"]["advisory_record"]
+    finding[groups.GROUP_FIELD] = "rec-0123456789abcdef"
+    assert groups.group_of(finding) is None
+    agent = dict(_f("osv-scanner", ["CVE-1", "[REDACTED_TOKEN]"], fid="B"), source="agent")
+    agent[groups.GROUP_FIELD] = "rec-0123456789abcdef"
+    assert evidence.carried_advisory_text(agent) is None and groups.group_of(agent) is None
+
+
+def test_a_masked_record_is_not_counted_toward_another_groups_bound():
+    """Compared with nothing: its ids join no connected group."""
+    from scripts import redact
+    shared = ["CVE-%02d" % n for n in range(20)]
+    masked = redact.redact_tree(_f("t0", shared[:10] + ["X-" + _TOKEN_A], fid="M"))
+    left = _f("t1", shared[:17], fid="L")
+    right = _f("t2", shared[3:] + ["CVE-90", "CVE-91", "CVE-92", "CVE-93", "CVE-94", "CVE-95",
+                                   "CVE-96", "CVE-97", "CVE-98", "CVE-99", "CVE-A0", "CVE-A1"],
+               fid="R")
+    plan = groups.assign([masked, left, right])
+    assert plan.over_bound_groups == 0 and plan.masked_records == 1
+    assert groups.group_of(left) == groups.group_of(right)
+
+
+@pytest.mark.parametrize("plain, folded", [("1.0+k", "1.0+\u212a"), ("1.0", "1.0\u2003"),
+                                           ("1.0", "\uff11.0"), ("1.0rc1", "1.0\u212ac1")])
+def test_a_pypi_version_that_is_not_ascii_is_compared_as_written(plain, folded):
+    """Lower-casing folds a Kelvin sign to `k`; the key was made after that."""
+    a, b = _pypi(plain, "A"), _pypi(folded, "B")
+    assert _partition([a, b]) == [["A"], ["B"]]
+    key = groups.release_key(b["tool_evidence"]["advisory_record"])
+    assert key == ("PyPI", "left-pad", (groups.RAW, folded))
+    assert groups.release_key(a["tool_evidence"]["advisory_record"])[2][0] in (groups.PEP440,
+                                                                               groups.RAW)
+    queue, _cut = evidence.verify_queue_and_cut([a, b], None)
+    assert len(evidence.slots(queue)) == 2
+
+
+def test_a_pypi_name_that_is_not_ascii_is_compared_as_written():
+    a = _f("pip-audit", ["PYSEC-1"], ecosystem="PyPI", package="package", fid="A")
+    b = _f("osv-scanner", ["PYSEC-1"], ecosystem="PyPI", package="pac\u212aage", fid="B")
+    assert _partition([a, b]) == [["A"], ["B"]]
+    assert groups.release_key(b["tool_evidence"]["advisory_record"])[1] == "pac\u212aage"
+
+
+def test_a_normalised_pypi_version_is_one_packaging_accepts_as_written():
+    """The key is used only for a version `packaging` reads, and agrees with it on
+    which spellings are one release."""
+    version = pytest.importorskip("packaging.version")
+    spellings = ["1.0", "1.0.0", "v1.0", " 1.0 ", "1.0+k", "1.0+K", "1.0+\u212a", "1.0\u2003",
+                 "\uff11.0", "1.0rc1", "1.0-RC1", "1.0\u212ac1", "1!1.0", "1.0.post1", "1.0-1",
+                 "1.0.dev0", "Banana", "1.0+a.b", "1.0+a-b", "1.0+a_b", "2.0", "1..0", ""]
+    keyed = {}
+    for spelling in spellings:
+        if not spelling:
+            continue
+        key = groups.release_key(_pypi(spelling, "A")["tool_evidence"]["advisory_record"])[2]
+        try:
+            parsed = version.Version(spelling)
+        except version.InvalidVersion:
+            parsed = None
+        if key[0] == groups.PEP440:
+            assert parsed is not None and spelling.isascii(), spelling
+            keyed[spelling] = (key, parsed)
+        else:
+            assert key == (groups.RAW, spelling)
+    assert len(keyed) >= 12
+    for (one, (key_one, parsed_one)), (two, (key_two, parsed_two)) in itertools.combinations(
+            keyed.items(), 2):
+        assert (key_one == key_two) == (parsed_one == parsed_two), (one, two)
+
+
+def test_a_digest_frames_each_part_by_its_length():
+    """`npm` + `foo0:bar` and `npm0:foo` + `bar` spell one text under a fixed frame."""
+    assert groups._digest("npm", "foo0:bar") != groups._digest("npm0:foo", "bar")
+    assert groups._digest("3:npm", "x") != groups._digest("npm", "x")
+    a = _f("t1", ["CVE-1"], ecosystem="npm", package="foo0:bar", fid="A")
+    b = _f("t2", ["CVE-1"], ecosystem="npm0:foo", package="bar", fid="B")
+    assert _partition([a, b]) == [["A"], ["B"]]
+    assert groups.queue_id(groups.group_of(a)) != groups.queue_id(groups.group_of(b))
+    queue, _cut = evidence.verify_queue_and_cut([a, b], None)
+    assert len(evidence.slots(queue)) == 2
+
+
+def test_only_a_record_whose_adapter_counted_its_ids_is_counted():
+    counted = _f("osv-scanner", [], fid="C")
+    counted["tool_evidence"]["advisory_record"]["ids_over_bound"] = 40
+    assert evidence.advisory_record(counted) is not None
+    plan = groups.assign([counted, _f("t1", ["CVE-1"], fid="A"), _f("t2", ["CVE-2"], fid="B")])
+    assert plan.counted_records == 1
+
+
+def test_no_fixed_frame_tells_two_splits_of_one_text_apart():
+    for frame in range(12):
+        assert groups._digest("x", "y%d:z" % frame) != groups._digest("x%d:y" % frame, "z"), frame
+
+
+def test_a_masked_finding_keeps_its_group_when_it_is_grouped_again():
+    """The stamp is not part of what the finding is."""
+    from scripts import redact
+    findings = redact.redact_tree([_told_by("version", _TOKEN_A, "A"),
+                                   _told_by("version", _TOKEN_B, "B")])
+    first = _groups(findings)
+    assert _groups(findings) == first and _groups(findings[::-1]) == first[::-1]
+
+
+def test_the_driver_and_synthesis_give_a_masked_finding_one_group():
+    """The driver's scanner findings are not redacted and synthesis's are."""
+    from scripts import redact
+    raw = _told_by("version", _TOKEN_A, "A")
+    assert _groups([raw]) == _groups([redact.redact_tree(raw)])

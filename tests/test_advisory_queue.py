@@ -768,22 +768,24 @@ def test_a_queue_that_does_not_say_which_run_wrote_it_is_refused(tmp_path, chang
     assert integrity_mod.load_verify_queue(str(tmp_path)) == (None, "verify queue has no run_id")
 
 
-def _osv_capture(tools, packages):
-    tools.mkdir()
+def _osv_capture(tools, packages, aliases=("CVE-2099-1",)):
+    """`packages`: (name, version) or (name, version, severity), in the capture's order."""
+    tools.mkdir(exist_ok=True)
     (tools / "osv-scanner.json").write_text(json.dumps({"results": [
         {"source": {"path": "/src/package-lock.json"}, "packages": [{
-            "package": {"name": name, "version": version, "ecosystem": "npm"},
-            "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": ["CVE-2099-1"],
-                                 "summary": "affected", "database_specific": {"severity": "CRITICAL"}}],
-            "groups": []} for name, version in packages]}]}), encoding="utf-8")
+            "package": {"name": package[0], "version": package[1], "ecosystem": "npm"},
+            "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc", "aliases": list(aliases),
+                                 "summary": "affected",
+                                 "database_specific": {"severity": (package[2:] or ("CRITICAL",))[0]}}],
+            "groups": []} for package in packages]}]}), encoding="utf-8")
 
 
-def _two_passes(tmp_path, monkeypatch, packages):
+def _two_passes(tmp_path, monkeypatch, packages, aliases=("CVE-2099-1",)):
     """The emit pass of `synthesize`, then a function that runs the final pass."""
     monkeypatch.chdir(tmp_path)
     adopt_panopticon(str(tmp_path))
     tools = tmp_path / "tools"
-    _osv_capture(tools, packages)
+    _osv_capture(tools, packages, aliases)
     agent = tmp_path / "findings-g1-SEC.json"
     agent.write_text(json.dumps({"findings": []}), encoding="utf-8")
     common = ["--repo", "--target", "src", "--tools-dir", str(tools), "--fail-on", "high"]
@@ -904,3 +906,113 @@ def test_an_answer_is_read_against_what_it_covers_once_for_the_slot(monkeypatch,
         return len(calls)
 
     assert run(3) == run(60) <= checks
+
+
+# ---- #3835 gate run 2 -------------------------------------------------------------------
+
+_GHP_A, _GHP_B = "ghp_" + "A" * 24, "ghp_" + "B" * 24
+
+
+def _save(verdicts, queue, entry, verdict):
+    verdicts.mkdir(exist_ok=True)
+    (verdicts / ("%s.json" % entry["queue_id"])).write_text(json.dumps({
+        "run_id": queue["run_id"], "finding_id": entry["finding"]["id"],
+        "covers": entry["covers"], "verdict": verdict, "reasoning": "read"}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("critical, low, gate", [("REJECTED", "CONFIRMED", "INCONCLUSIVE"),
+                                                 ("CONFIRMED", "REJECTED", "FAIL")])
+def test_answers_saved_for_masked_releases_settle_nothing_once_the_capture_is_reordered(
+        tmp_path, monkeypatch, critical, low, gate):
+    """Two releases whose versions hold different tokens: one CRITICAL, one LOW. Their
+    slots were told apart by place in the capture, and scanner ids are places too. With
+    the capture written again in the other order, the answer saved for the CRITICAL one
+    bound to the LOW one: a FAIL became a PASS, and a PASS a FAIL. (A direct
+    `synthesize` certifies nothing, so a PASS reads INCONCLUSIVE here.)"""
+    packages = [("left-pad", "1.0+" + _GHP_A, "CRITICAL"), ("left-pad", "1.0+" + _GHP_B, "LOW")]
+    queue_path, final = _two_passes(tmp_path, monkeypatch, packages)
+    queue = json.loads(queue_path.read_text(encoding="utf-8"))
+    by_severity = {entry["finding"]["severity"]: entry for entry in queue["entries"]}
+    assert sorted(by_severity) == ["CRITICAL", "LOW"]
+    verdicts = tmp_path / "verdicts"
+    _save(verdicts, queue, by_severity["CRITICAL"], critical)
+    _save(verdicts, queue, by_severity["LOW"], low)
+    _code, report = final(verdicts)
+    words = {"REJECTED": "rejected", "CONFIRMED": "tool_confirmed"}
+    assert _statuses(report) == {by_severity["CRITICAL"]["finding"]["id"]: words[critical],
+                                 by_severity["LOW"]["finding"]["id"]: words[low]}
+    assert report["summary"]["gate"] == gate                 # as answered, in the order asked
+    assert report["meta"]["coverage"]["verdicts"]["matched"] == 2
+    # The same two releases, the other way round. Nothing else changes.
+    _osv_capture(tmp_path / "tools", packages[::-1])
+    _code, report = final(verdicts)
+    stats = report["meta"]["coverage"]["verdicts"]
+    assert (stats["matched"], stats["unanswered"]) == (0, 2)
+    assert set(_statuses(report).values()) == {"tool_reported"}
+    assert report["summary"]["gate"] == "INCONCLUSIVE"
+    assert report["summary"]["coverage_certified"] is False
+
+
+def test_a_masked_findings_slot_does_not_depend_on_where_it_is_in_the_list():
+    from scripts import redact
+    a = _f("osv-scanner", ["CVE-1"], version="1.0+" + _GHP_A, severity="CRITICAL", fid="A")
+    b = _f("osv-scanner", ["CVE-1"], version="1.0+" + _GHP_B, severity="LOW", fid="B")
+
+    def slots_of(findings):
+        findings = redact.redact_tree(findings)
+        entries, _cut = _queue(findings)
+        return {entry["finding"]["id"]: entry["queue_id"] for entry in entries}
+
+    forward, backward = slots_of([a, b]), slots_of([b, a])
+    assert forward == backward and len(set(forward.values())) == 2
+    # Scanner ids follow the order: with the ids the other way round, the CRITICAL
+    # release is asked about under an id no saved answer was given.
+    swapped = slots_of([dict(b, id="A"), dict(a, id="B")])
+    assert not set(swapped.values()) & set(forward.values())
+
+
+def test_two_masked_findings_alike_in_every_field_are_still_two_slots():
+    from scripts import redact
+    twins = redact.redact_tree([_f("osv-scanner", ["CVE-1"], version="1.0+" + token, fid="T")
+                                for token in (_GHP_A, _GHP_B)])
+    assert twins[0] == twins[1]
+    entries, _cut = _queue(twins)
+    assert len({entry["queue_id"] for entry in entries}) == 2
+    assert all(QUEUE_ID.match(entry["queue_id"]) for entry in entries)
+
+
+def test_releases_whose_aliases_redact_alike_are_two_rows_and_two_slots(tmp_path, monkeypatch):
+    """Two aliases that are different tokens are one mask, twice: the record's ids are
+    a duplicate and it is unreadable. Such a finding fell back to the rule, package
+    and file, which made 1.0 and 2.0 one row: one rejection, and a certified PASS."""
+    queue_path, final = _two_passes(tmp_path, monkeypatch,
+                                    [("left-pad", "1.0"), ("left-pad", "2.0")],
+                                    aliases=(_GHP_A, _GHP_B))
+    text = queue_path.read_text(encoding="utf-8")
+    assert "ghp_" not in text and "[REDACTED_TOKEN]" in text
+    queue = json.loads(text)
+    first, second = queue["entries"]
+    assert first["queue_id"] != second["queue_id"]
+    assert first["covers"] == [first["finding"]["id"]]
+    assert second["covers"] == [second["finding"]["id"]]
+    verdicts = tmp_path / "verdicts"
+    _save(verdicts, queue, first, "REJECTED")
+    _code, report = final(verdicts)
+    assert _statuses(report) == {first["finding"]["id"]: "rejected",
+                                 second["finding"]["id"]: "tool_reported"}
+    assert [row["occurrences"] for row in report["findings"]] == [1]
+    stats = report["meta"]["coverage"]["verdicts"]
+    assert (stats["queued"], stats["matched"], stats["unanswered"]) == (2, 1, 1)
+    assert report["summary"]["gate"] == "INCONCLUSIVE"
+    assert report["summary"]["coverage_certified"] is False
+
+
+def test_the_console_counts_slots_as_the_queue_file_does(tmp_path):
+    """One release at two files is two entries in memory, one slot, one line in the file."""
+    import scripts.synth.verdicts as verdicts_mod
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        assert verdicts_mod.emit_verify_queue(_pair() + [_claim()], str(tmp_path), None) is True
+    written = json.loads((tmp_path / "verify-queue.json").read_text(encoding="utf-8"))
+    assert len(written["entries"]) == 2
+    assert out.getvalue().startswith("verify queue: 2 entries (0 cut by --max-verify) -> ")
