@@ -705,7 +705,7 @@ def aggregate_tool_findings(findings):
 
     advisory_groups.assign(findings)
     out = []
-    groups: dict[tuple[str, str, str, str, str | None, bool, str | None],
+    groups: dict[tuple[str, str, str, str, str | None, bool, bool, str | None],
                  list[dict[str, Any]]] = {}
     order = []
     for f in findings:
@@ -730,12 +730,18 @@ def aggregate_tool_findings(findings):
         # #3773: a finding that carries an advisory record is grouped by what the
         # record IS (`advisory_groups`, decided over the whole run), in place of the
         # rule, the artifact and the mark. Rows stay one per file.
+        #
+        # #3765: a finding with no record is still never one finding with a hit located
+        # outside the scan mount (`evidence.located_outside`). `/Cargo.lock` and
+        # `/src/Cargo.lock` both read `Cargo.lock`, and an advisor can reject the
+        # outside one for a reason true only there. A group's digest already holds this.
         group = advisory_groups.group_of(f)
         key = (f.get("panel"), f.get("category"),
                evidence_mod.norm_path(((f.get("location") or {}).get("file"))),
                str(rule) if group is None else "",
                evidence_mod.artifact_term(f) if group is None else None,
                evidence_mod.is_first_party_advisory(f) if group is None else False,
+               evidence_mod.located_outside(f) if group is None else False,
                group)
         if key not in groups:
             groups[key] = []

@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
+  could put a scanner finding on the advisor-free path without having earned it, for every
+  lock the marker reads (Cargo, npm, Python).
+  - **A file seen changing while it is read grants nothing.** A lock or manifest was read
+    once and believed. A writer racing the read could show a complete-looking prefix, or swap
+    another file in and back, and the finding was confirmed. The reader now compares the
+    file's identity, size, modification time and change time before and after the read, and
+    checks that the path still names the file it read (`safe_write.read_stable_regular_bytes`).
+    A mismatch discards the bytes and leaves the advisory with the advisor; the bytes read
+    are still charged to the ingest's byte budget, up to the read's limit (the one extra byte
+    the reader takes to detect an oversized file is not charged). Each tool's disposition
+    counts, as
+    `advisory_manifest_changed_during_read`, its advisories whose lock, or a manifest
+    consulted for their package, could not be read stably. It is counted where the file is
+    read. That is after a scanner's own inline suppressions, which depend on the security
+    mode: under `--security standard` a result with an accepted inline suppression is dropped
+    at the parse (it is counted in `suppressed_in_source`, never here), and under redteam it
+    is kept and counted like any other. It is before path exclusions,
+    fixture and vendored-path suppression and the finding cap, so it can exceed the findings
+    the report shows, and is published even when none of them is left; a failure to look at
+    the file again after the read counts as a change; and it names what happened to the file,
+    not why the advisory stayed (it may have stayed for another reason as well).
+    **What this does not do:** it catches a file SEEN changing; it narrows, and does not
+    remove, a file changed between two reads that each look consistent. A reader cannot close
+    that race. In the reviewer's measurement, a writer flipping a lock between an ambiguous
+    full lock and a local-only prefix still got a finding wrongly confirmed in 15% of ingests
+    by atomic replace (30% before) and 42% by in-place rewrite (46% before). The checkout must
+    not be written to during a run.
+  - **A finding a scanner located outside the scan mount is never matched against a lock.**
+    `/Cargo.lock`, `//Cargo.lock`, `file:///Cargo.lock` and the authority form
+    `file://Cargo.lock` are normalized to the review root's own `Cargo.lock`, and so is a
+    SARIF result whose relative `uri` sits under a `uriBaseId` that is not the scan mount
+    (which is how Trivy writes a location). A one-slash `file:/Cargo.lock` and an absolute
+    path that climbs (`/src/../Cargo.lock`) are outside too. Those two are not normalized to
+    `Cargo.lock`: they are shown as `file:/Cargo.lock` and `../Cargo.lock`, as before, and
+    only gain the flag. The location is unchanged: `location.file`, the
+    fingerprint, the reconcile key, suppression and file coverage are exactly what they were.
+    The scanner adapter now records the fact beside it, `tool_evidence.uri_base: "outside"`,
+    and the marker refuses a finding that carries it before any lock is read.
+    Nothing is resolved: a SARIF base is inside only when it is exactly the scan mount
+    (`file:///src/` or `/src/`: no authority, query, fragment, percent-escape or control
+    character), and any other base the run defines is outside. A base the run never defines
+    (semgrep's `%SRCROOT%` with no table) is read as no base, and an absolute `uri` ignores
+    its base. Separately, a location is matched against a lock only when it is a plain
+    relative path: one with a scheme, a `%`, `?`, `#`, a backslash, a control character or
+    lone surrogate (or the escape one is shown as) or a `..` segment stays with the advisor.
+    **Output change:** such findings gain `tool_evidence.uri_base`, and the report schema
+    gains the field. osv-scanner sets it, and so does every adapter that uses the shared SARIF
+    converter: Bandit, gosec, gitleaks, Semgrep and Trivy. Nothing else about them changes.
+    One file-coverage detail does change: a result whose path is empty (`""`, `/`,
+    `file:///`, `/src/`) is no longer counted as a parsed file. It is visible only where a
+    `file_coverage` block is published, which today is Semgrep's: its `parsed_files` can read
+    one lower for such a capture.
+  - **A record located outside the scan mount is never answered with one in the tree.**
+    Which advisories are one is decided from each finding's advisory record (#3773). One
+    release under one advisory id, located once outside the mount and once in the tree, has
+    the same record and normalizes to one path, so it would be one row and one advisor
+    answer. An advisor can reject the outside one for a reason that is true only there, and
+    that answer would settle the record in the tree. A finding that carries
+    `tool_evidence.uri_base` is therefore grouped only with others that carry it. The same
+    holds for a finding with no advisory record (a Trivy misconfiguration, say), which is
+    still keyed by its rule, file and artifact: an outside hit and an in-tree hit of one
+    rule at one path are never one finding with `occurrences: 2`.
+    **Output change:** such a pair is two findings, each queued for its own answer.
+  - **Only a Trivy vulnerability record is matched against a lock.** Trivy's package and
+    version are parsed from its message, and a misconfiguration or licence record can carry
+    the same text. `tool_evidence.kind` is now `vulnerability` when the record's rule carries
+    Trivy's own `vulnerability` tag (`secret` still wins), and the marker requires it. That
+    check replaces the marker's separate refusal of `kind: secret`, which it made unreachable:
+    only Trivy sets a kind, and a secret record's kind is never `vulnerability`.
+    **Output change:** Trivy vulnerability findings gain `tool_evidence.kind: "vulnerability"`
+    and the report schema's `kind` enum gains that value. It is not part of the fingerprint
+    or reconcile key.
+
 - **One scanner advisory against one release is asked about once, and its answer is bound to
   what it was asked about (#3773, PR B of 3).** Which advisories are one is now decided in one
   place, from the record each scanner finding carries, and no longer from the rule id, the
@@ -700,7 +774,6 @@
   now unknown, for that package alone; the rest of the lock is read as before. Also pinned by a
   test, with no change in behaviour: a registry copy is recognised as the same release across
   spellings of the package name (`lib-x` and `Lib_X`).
-
 - **A target whose path holds `[`, `*` or `?` is reviewed like any other (#3701).** The run looked
   for its own files with `glob`, and passed the run folder's path as part of the pattern. Under a
   review root such as `repo[x]/`, `[x]` was read as a character class, so nothing matched: the

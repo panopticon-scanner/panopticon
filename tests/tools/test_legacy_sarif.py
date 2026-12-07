@@ -379,13 +379,15 @@ class TestTrivySecretClass(unittest.TestCase):
         finding["tool_evidence"]["kind"] = "credential"
         self.assertFalse(ingest.secret_class(finding))
 
-    def test_a_captured_trivy_vulnerability_is_unchanged(self):
+    def test_a_captured_trivy_vulnerability_carries_its_own_class(self):
+        # #3765: the rule's exact `vulnerability` tag, as `secret` is carried above.
         finding = first(ADAPTERS["trivy"].parse(_golden("trivy"), "g1"),
                         "captured Trivy vulnerability")
-        # #3773: the one key a vulnerability gains is its advisory record
-        # (tests/tools/test_advisory_record.py pins its content); still no `kind`.
-        self.assertEqual(set(finding["tool_evidence"]), {"rule_id", "advisory_record"})
+        # #3773: a vulnerability carries its advisory record
+        # (tests/tools/test_advisory_record.py pins its content), and #3765: its kind.
+        self.assertEqual(set(finding["tool_evidence"]), {"rule_id", "kind", "advisory_record"})
         self.assertEqual(finding["tool_evidence"]["rule_id"], "CVE-2021-23337")
+        self.assertEqual(finding["tool_evidence"]["kind"], "vulnerability")
         self.assertEqual(finding["citations"]["cve"], ["CVE-2021-23337"])
         self.assertFalse(ingest.secret_class(finding))
 

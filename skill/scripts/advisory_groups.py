@@ -39,6 +39,13 @@ queued, so it is never grouped with an unmarked one (a mark spares its own findi
 the advisor and no other scanner's). The bound of the first rule is counted before
 the pools are made, over marked and unmarked records together.
 
+Where a scanner located a record is not part of what it is either, with one
+exception that is a pool too (#3765): a record located OUTSIDE the scan mount
+(`evidence.located_outside`) is never grouped with one located in the tree, though
+both normalise to one path. An advisor can reject the outside one for a reason that
+is true only there ("not in this repository"), and one answer for both would settle
+the record in the tree with it. Two outside records still group by the rules above.
+
 Versions are compared as written, except PyPI's, whose names and versions have a
 normaliser already (`first_party_advisory`). `1.2` and `1.2.0` of an npm package are
 two groups: that costs an advisor slot and never joins two releases. A version says
@@ -59,6 +66,8 @@ IDS_MAX = evidence.ADVISORY_IDS_MAX
 GROUP_FIELD = "_advisory_group"
 #: One release and a common id; one whole record; the same two for a first-party one.
 RELEASE_PREFIX, RECORD_PREFIX, OWN_PREFIX = "adv-", "rec-", "own-"
+#: A record its scanner located outside the scan mount (#3765): a pool, as `own-` is.
+OUTSIDE_PREFIX = "out-"
 #: How a release's version is compared: by its PEP 440 key, or as it was written.
 PEP440, RAW = "pep440", "raw"
 _PYPI = "PyPI"
@@ -117,6 +126,14 @@ def _masked(finding, carried):
     return _MASK in joined or redact.redact(joined) != joined
 
 
+def _pool(finding):
+    """The pool a finding is grouped in, as the prefix of its group: first-party
+    (`own-`), located outside the scan mount (`out-`), both, or neither. No group
+    holds findings of two pools, and the pool is inside every digest."""
+    return ((OWN_PREFIX if evidence.is_first_party_advisory(finding) else "")
+            + (OUTSIDE_PREFIX if evidence.located_outside(finding) else ""))
+
+
 def _whole(finding, record, own=""):
     """The digest of one scanner's whole record, WITH the rule id and the artifact the
     finding was keyed by before it carried a record (#3835 r1 F1).
@@ -136,8 +153,9 @@ def _whole(finding, record, own=""):
 def release_digest(ecosystem, package, version, common, own=""):
     """The digest of one release (as compared) and the lowest id common to a group.
     `version` is `release_key`'s pair, and both halves are digested. `own` is the
-    first-party pool's prefix: a marked group and an unmarked one of the same release
-    are two groups, so they are two digests (#3835 r1 F4)."""
+    pool's prefix (`_pool`): a marked group and an unmarked one of the same release
+    are two groups, so they are two digests (#3835 r1 F4), and so are an outside one
+    and one in the tree."""
     kind, text = version
     return _digest(own + RELEASE_PREFIX, ecosystem, package, kind, text, common)
 
@@ -213,7 +231,7 @@ def _plan(findings):
             plan.counted_records += 1
         if _masked(finding, carried):
             # Joined with nothing, and compared with nothing: not in `connected`.
-            own = OWN_PREFIX if evidence.is_first_party_advisory(finding) else ""
+            own = _pool(finding)
             shown = _shown(finding)
             place = places[shown] = places.get(shown, -1) + 1
             plan.masked_records += 1
@@ -229,7 +247,7 @@ def _plan(findings):
             alone.update(group)
     pools: dict[tuple, list[int]] = {}
     for index, (finding, record) in enumerate(carrying):
-        own = OWN_PREFIX if evidence.is_first_party_advisory(finding) else ""
+        own = _pool(finding)
         release = None if index in alone else release_key(record)
         if release is None:
             plan.groups[id(finding)] = own + RECORD_PREFIX + _whole(finding, record, own)

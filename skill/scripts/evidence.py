@@ -373,6 +373,14 @@ def artifact_term(finding):
     return pkg if isinstance(pkg, str) and pkg else None
 
 
+def located_outside(finding):
+    """Whether a scanner located this finding outside the scan mount (#3765):
+    `tool_evidence.uri_base` is present on a tool-sourced finding, whatever its value.
+    The first-party marker refuses such a finding on the same reading, and
+    `advisory_groups` never groups it with one located in the tree."""
+    return is_tool_sourced(finding) and "uri_base" in _tool_evidence(finding)
+
+
 #: #3773: `tools.base.advisory_record` writes it; `advisory_record` below reads it.
 ADVISORY_RECORD = "advisory_record"
 ADVISORY_RECORD_KIND = "vulnerability"

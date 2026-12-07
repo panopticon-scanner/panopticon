@@ -39,7 +39,17 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   declares an ecosystem other than its lock's own (`Maven` at a `Cargo.lock`) stays with the
   advisor (#3760), and so does an osv-scanner finding that declares none: osv-scanner always sets
   it, and only Trivy and the audit adapters, which carry no ecosystem, are judged by the lock
-  alone. Gate-eligible.
+  alone. Three guards hold for every lock (#3765): a lock or manifest SEEN changing while it is read
+  grants nothing (this narrows a race with a writer and cannot remove it, so the checkout must not
+  be written to during a run; each tool's row in `meta.coverage.adapters` then carries
+  `advisory_manifest_changed_during_read`, the number of its advisories whose lock, or a manifest
+  consulted for their package, was not read stably, and the key is absent when there were none);
+  a finding the scanner located outside the scan mount, by an absolute
+  path (`/Cargo.lock`) or under a SARIF `uriBaseId` the run defines as anything but exactly the mount,
+  carries `tool_evidence.uri_base: "outside"` and is never matched against a lock (a `uriBaseId` the
+  run never defines, such as semgrep's `%SRCROOT%`, is read as no base), and neither is a path that
+  is not plain (a scheme, `%`, `?`, `#`, a backslash, a control character); and a Trivy
+  record is matched only when Trivy itself tagged it a vulnerability. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;
@@ -63,7 +73,11 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   are compared as PyPI compares them), so `1.2` and `1.2.0` of an npm package are asked about
   twice. A report in which redaction masked the package, the version, an advisory id, the rule or
   the file is joined with nothing: two versions that held different tokens read alike once
-  masked, so each is its own row and its own question. A verdict that lands unloadable (a
+  masked, so each is its own row and its own question. A report its scanner located outside the
+  scan mount (`tool_evidence.uri_base`, #3765) is never asked about with one located in the tree,
+  though both name one path: an advisor can reject the outside one for a reason that is true only
+  there. That holds for a scanner finding with no advisory record too: an outside hit and an in-tree
+  hit of one rule at one path are two findings. A verdict that lands unloadable (a
   parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a
