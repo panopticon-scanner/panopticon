@@ -33,9 +33,11 @@
   - **A finding a scanner located outside the scan mount is never matched against a lock.**
     `/Cargo.lock`, `//Cargo.lock`, `file:///Cargo.lock` and the authority form
     `file://Cargo.lock` are normalized to the review root's own `Cargo.lock`, and so is a
-    one-slash `file:/Cargo.lock`, an absolute path that climbs (`/src/../Cargo.lock`), and a
     SARIF result whose relative `uri` sits under a `uriBaseId` that is not the scan mount
-    (which is how Trivy writes a location). The location is unchanged: `location.file`, the
+    (which is how Trivy writes a location). A one-slash `file:/Cargo.lock` and an absolute
+    path that climbs (`/src/../Cargo.lock`) are outside too. Those two are not normalized to
+    `Cargo.lock`: they are shown as `file:/Cargo.lock` and `../Cargo.lock`, as before, and
+    only gain the flag. The location is unchanged: `location.file`, the
     fingerprint, the reconcile key, suppression and file coverage are exactly what they were.
     The scanner adapter now records the fact beside it, `tool_evidence.uri_base: "outside"`,
     and the marker refuses a finding that carries it before any lock is read.
@@ -59,7 +61,10 @@
     the same record and normalizes to one path, so it would be one row and one advisor
     answer. An advisor can reject the outside one for a reason that is true only there, and
     that answer would settle the record in the tree. A finding that carries
-    `tool_evidence.uri_base` is therefore grouped only with others that carry it.
+    `tool_evidence.uri_base` is therefore grouped only with others that carry it. The same
+    holds for a finding with no advisory record (a Trivy misconfiguration, say), which is
+    still keyed by its rule, file and artifact: an outside hit and an in-tree hit of one
+    rule at one path are never one finding with `occurrences: 2`.
     **Output change:** such a pair is two findings, each queued for its own answer.
   - **Only a Trivy vulnerability record is matched against a lock.** Trivy's package and
     version are parsed from its message, and a misconfiguration or licence record can carry

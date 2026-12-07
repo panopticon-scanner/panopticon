@@ -13,13 +13,17 @@ without an advisor, and a finding that must still be reported, queued or confirm
 exactly as before. Fixtures only.
 """
 
+import contextlib
 import copy
+import io
 import json
 import os
 import tempfile
 import types
 import unittest
 from unittest import mock
+
+import pytest
 
 import scripts.advisory_groups as advisory_groups
 import scripts.evidence as evidence
@@ -29,7 +33,9 @@ import scripts.safe_write as safe_write
 import scripts.synth.corroborate as corroborate
 import scripts.synth.findings as findings_mod
 import scripts.synth.report as report_mod
+import scripts.synthesize as synthesize
 import scripts.tools.sarif_utils as sarif_utils
+from tests._test_helpers import adopt_panopticon
 from tests.test_first_party_advisories import (
     NPM_MEMBER, PY_MEMBER, WORKSPACE_NAME, WORKSPACE_VERSION, _npm_tree, _poetry_lock,
     _py_tree, _write_lock, _write_manifest)
@@ -386,6 +392,136 @@ class TestAFileThatChangesWhileItIsRead(_Case):
             _tools_with(root, _osv(NPM_MEMBER, "npm", "/src/package-lock.json")), "g1",
             target_root=root)
         self.assertNotIn("advisory_manifest_changed_during_read", dispositions["osv-scanner"])
+
+    def _npm_that_fails_after_an_unstable_manifest(self, captures, unstable="packages/lib"):
+        """Ingest `captures` ({file name: document}) over the npm tree whose lock's last
+        linked entry holds a NUL, so the origin reader raises after it has read every
+        other manifest; the package.json under `unstable` is seen changing. Returns
+        each tool's count, None where it disclosed none."""
+        from tests.test_first_party_advisories import _npm_lock, _npm_tree, _write_json
+        real = safe_write._drain
+        target = os.path.join(unstable, "package.json") if unstable else "package.json"
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            if path.endswith(os.sep + target) and (
+                    unstable or os.path.dirname(path) == root):
+                os.utime(path, ns=(1, 1))
+            return raw
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = os.path.realpath(d.name)
+        _npm_tree(root, lock=_npm_lock(**{
+            "packages/b\x00d": {"name": "@acme/bad", "version": "1.0.0"},
+            "node_modules/@acme/bad": {"resolved": "packages/b\x00d", "link": True}}))
+        tools = tempfile.mkdtemp(prefix="tools-out-", dir=root)
+        for name, document in captures.items():
+            _write_json(os.path.join(tools, name), document)
+        with mock.patch.object(safe_write, "_drain", side_effect=drain):
+            findings, dispositions = ingest_tools.ingest_dir_detailed(
+                tools, "g1", target_root=root)
+        self.assertEqual([], [f["id"] for f in findings if evidence.is_first_party_advisory(f)])
+        return {tool: row.get("advisory_manifest_changed_during_read")
+                for tool, row in dispositions.items()}
+
+    @staticmethod
+    def _npm_osv(*packages):
+        """One osv result at the root lock; each of `packages` is (name, version) under
+        its own advisory id."""
+        return {"results": [{"source": {"path": "/src/package-lock.json"}, "packages": [{
+            "package": {"name": name, "version": version, "ecosystem": "npm"},
+            "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-%04d" % index, "summary": "affected",
+                                 "database_specific": {"severity": "LOW"}}],
+            "groups": []} for index, (name, version) in enumerate(packages)]}]}
+
+    def test_a_failed_reader_counts_every_advisory_against_the_changed_identity(self):
+        """Final gate run, item 2. The reader's map was cached empty before it failed:
+        the first advisory was counted, and two more against the same member were not."""
+        count = self._npm_that_fails_after_an_unstable_manifest
+        self.assertEqual({"osv-scanner": 3},
+                         count({"osv-scanner.json": self._npm_osv(*[NPM_MEMBER] * 3)}))
+        self.assertEqual({"osv-scanner": 1},
+                         count({"osv-scanner.json": self._npm_osv(NPM_MEMBER)}))
+
+    def test_a_failed_reader_counts_no_advisory_against_another_identity(self):
+        """The advisory that met the failure was counted whatever it was about: a
+        registry `left-pad`, whose identity no manifest is read for, got 1."""
+        from tests.test_first_party_advisories import NPM_REGISTRY, NPM_ROOT
+        count = self._npm_that_fails_after_an_unstable_manifest
+        self.assertEqual({"osv-scanner": None},
+                         count({"osv-scanner.json": self._npm_osv(NPM_REGISTRY)}))
+        # In either order beside the member, only the member is counted.
+        for order in ((NPM_REGISTRY, NPM_MEMBER), (NPM_MEMBER, NPM_REGISTRY),
+                      (NPM_ROOT, NPM_REGISTRY, NPM_MEMBER, NPM_MEMBER)):
+            with self.subTest(order=order):
+                self.assertEqual({"osv-scanner": order.count(NPM_MEMBER)},
+                                 count({"osv-scanner.json": self._npm_osv(*order)}))
+        # The root's own manifest is the one that changed: the root is counted, and
+        # the member, proved from a quiet file before the failure, is not.
+        self.assertEqual({"osv-scanner": 1}, count(
+            {"osv-scanner.json": self._npm_osv(NPM_MEMBER, NPM_ROOT, NPM_REGISTRY)},
+            unstable=""))
+        self.assertEqual({"osv-scanner": None}, count(
+            {"osv-scanner.json": self._npm_osv(NPM_MEMBER, NPM_REGISTRY)}, unstable=""))
+
+    def test_a_failed_reader_counts_for_each_adapter(self):
+        """The second adapter read the cached empty map and disclosed nothing."""
+        count = self._npm_that_fails_after_an_unstable_manifest
+        self.assertEqual({"osv-scanner": 1, "trivy": 1}, count({
+            "osv-scanner.json": self._npm_osv(NPM_MEMBER),
+            "trivy.sarif": _trivy(NPM_MEMBER, "package-lock.json")}))
+        from tests.test_first_party_advisories import NPM_REGISTRY
+        self.assertEqual({"osv-scanner": None, "trivy": 1}, count({
+            "osv-scanner.json": self._npm_osv(NPM_REGISTRY),
+            "trivy.sarif": _trivy(NPM_MEMBER, "package-lock.json")}))
+        self.assertEqual({"osv-scanner": 2, "trivy": None}, count({
+            "osv-scanner.json": self._npm_osv(NPM_MEMBER, NPM_MEMBER),
+            "trivy.sarif": _trivy(NPM_REGISTRY, "package-lock.json")}))
+
+    def test_an_earlier_unstable_read_and_a_later_failure_count_once(self):
+        """Gate 4, G4-X18. `packages/lib/pyproject.toml` is seen changing while uv.lock's
+        member is proved: one advisory, counted. A second lock's reader then meets the
+        same refused manifest again and fails at a later entry, for an advisory about
+        a registry package. That one was counted too."""
+        from tests.test_first_party_advisories import PY_REGISTRY, _write_text
+        real = safe_write._drain
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            if path.endswith(os.path.join("packages", "lib", "pyproject.toml")):
+                os.utime(path, ns=(1, 1))
+            return raw
+        bad = ('[[package]]\nname = "acme-bad"\nversion = "1.0.0"\n\n'
+               '[package.source]\ntype = "directory"\nurl = "packages/b\\u0000d"\n\n')
+
+        def count(second):
+            d = tempfile.TemporaryDirectory()
+            self.addCleanup(d.cleanup)
+            root = os.path.realpath(d.name)
+            _py_tree(root)
+            _write_text(os.path.join(root, "poetry.lock"), _poetry_lock(extra=bad))
+            document = _osv(PY_MEMBER, "PyPI", "/src/uv.lock")
+            document["results"].append(
+                _osv(second, "PyPI", "/src/poetry.lock")["results"][0])
+            cache = []
+            real_cache = first_party_advisory.IngestCache
+
+            def remembered():
+                cache.append(real_cache())
+                return cache[-1]
+            with mock.patch.object(safe_write, "_drain", side_effect=drain), \
+                    mock.patch.object(first_party_advisory, "IngestCache", remembered):
+                findings, dispositions = ingest_tools.ingest_dir_detailed(
+                    _tools_with(root, document), "g1", target_root=root)
+            self.assertEqual([False, False],
+                             [evidence.is_first_party_advisory(f) for f in findings])
+            # The second lock's reader did fail, after it met the refused manifest.
+            poetry = os.path.join(root, "poetry.lock")
+            self.assertTrue(any(poetry in one.package_origins for one in cache))
+            return dispositions["osv-scanner"].get("advisory_manifest_changed_during_read")
+        self.assertEqual(1, count(PY_REGISTRY))
+        # Against the member itself the second advisory is the changed identity's own.
+        self.assertEqual(2, count(PY_MEMBER))
 
     def test_an_inline_suppressed_result_is_counted_by_security_mode(self):
         """What the schema, the guide and the CHANGELOG say of the count: under
@@ -1887,6 +2023,144 @@ class TestOneAnswerSettlesOneAdvisory(_Case):
                                    "advisory_record": {"kind": "vulnerability", "ids": ["X"]}}}
         self.assertIsNone(advisory_groups.group_of(agent))
         self.assertFalse(evidence.located_outside(agent))
+
+
+MISCONFIGURATION = {"tags": ("misconfiguration", "security", "HIGH"), "severity": "8.1"}
+UNTAGGED = {"tags": None, "severity": "8.1"}
+# One rule, one result located outside the mount and one in the tree. Both read
+# `Cargo.lock`.
+OUTSIDE_AND_IN_TREE = (
+    ("/Cargo.lock", {}, "/src/Cargo.lock", MISCONFIGURATION),
+    ("/Cargo.lock", {}, "Cargo.lock", MISCONFIGURATION),
+    ("/Cargo.lock", {}, "/src/Cargo.lock", UNTAGGED),
+    ("Cargo.lock", {"base_id": "ROOTPATH", "bases": {"ROOTPATH": {"uri": "file:///etc/"}}},
+     "Cargo.lock", MISCONFIGURATION))
+
+
+def _outside_and_in_tree(outside_uri, outside_base, inside_uri, tags):
+    return _trivy_pair(_trivy(REGISTRY_COPY, outside_uri, **outside_base, **tags),
+                       _trivy(REGISTRY_COPY, inside_uri, **tags))
+
+
+class TestAnOutsideFindingWithNoRecord(_Case):
+    """Final gate run, item 1. A Trivy record that is not a vulnerability carries no
+    advisory record, so `advisory_groups` leaves it alone and the rule, the artifact
+    and the first-party mark key it. The kind refusal took the mark from such a
+    record; an outside one and an in-tree one of one rule then became one finding
+    with `occurrences: 2`, and one REJECTED for the outside record gave a PASS."""
+
+    def _findings(self, case):
+        findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif", _outside_and_in_tree(*case))
+        self.assertEqual(["Cargo.lock", "Cargo.lock"], [f["location"]["file"] for f in findings])
+        self.assertEqual([True, False], [evidence.located_outside(f) for f in findings])
+        self.assertEqual([None, None], [advisory_groups.group_of(f) for f in findings])
+        self.assertEqual([False, False],
+                         [evidence.is_first_party_advisory(f) for f in findings])
+        return findings
+
+    def test_they_are_two_findings_at_every_stage(self):
+        for case in OUTSIDE_AND_IN_TREE:
+            with self.subTest(case=case):
+                findings = self._findings(case)
+                grouped = findings_mod.aggregate_tool_findings(copy.deepcopy(findings))
+                self.assertEqual([1, 1], [g["occurrences"] for g in grouped])
+                self.assertEqual(2, len(corroborate.dedupe(copy.deepcopy(findings))))
+                prepared, _integration = corroborate.prepare_for_queue(copy.deepcopy(findings))
+                self.assertEqual({f["id"] for f in findings}, {f["id"] for f in prepared})
+                entries, _cut = evidence.build_verify_queue(prepared)
+                self.assertEqual(2, len({entry["queue_id"] for entry in entries}))
+
+    def test_rejecting_the_outside_one_leaves_the_one_in_the_tree_unanswered(self):
+        for case in OUTSIDE_AND_IN_TREE:
+            with self.subTest(case=case):
+                findings = self._findings(case)
+                outside, inside = (f["id"] for f in findings)
+                prepared, _integration = corroborate.prepare_for_queue(copy.deepcopy(findings))
+                by_id = {entry["finding"]["id"]: entry["queue_id"]
+                         for entry in evidence.build_verify_queue(prepared)[0]}
+
+                def judged(answers):
+                    verdicts = {by_id[one]: {"finding_id": one, "verdict": word,
+                                             "reasoning": "checked"}
+                                for one, word in answers.items()}
+                    report = report_mod.build_report(report_mod.ReportInputs(
+                        run=report_mod.RunConfig(target="project", fail_on="high",
+                                                 timestamp="2026-12-07T00:00:00Z"),
+                        findings=findings_mod.FindingSet(
+                            findings=copy.deepcopy(findings), verdicts=verdicts,
+                            verdicts_supplied=True)))
+                    rows = report["findings"] + (report.get("discarded_claims") or [])
+                    return (report["summary"]["gate"],
+                            {row["id"]: row["evidence"]["status"] for row in rows})
+                self.assertEqual(
+                    ("INCONCLUSIVE", {outside: "rejected", inside: "tool_reported"}),
+                    judged({outside: "REJECTED"}))
+                self.assertEqual(
+                    ("INCONCLUSIVE", {outside: "tool_reported", inside: "rejected"}),
+                    judged({inside: "REJECTED"}))
+                self.assertEqual(("FAIL", {outside: "rejected", inside: "tool_confirmed"}),
+                                 judged({outside: "REJECTED", inside: "CONFIRMED"}))
+                self.assertEqual(("PASS", {outside: "rejected", inside: "rejected"}),
+                                 judged({outside: "REJECTED", inside: "REJECTED"}))
+
+    def test_two_in_tree_hits_of_one_rule_are_still_one_finding(self):
+        findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif", _trivy_pair(
+            _trivy(REGISTRY_COPY, "/src/Cargo.lock", **MISCONFIGURATION),
+            _trivy(REGISTRY_COPY, "Cargo.lock", **MISCONFIGURATION)))
+        self.assertEqual([2], [g["occurrences"] for g in
+                               findings_mod.aggregate_tool_findings(copy.deepcopy(findings))])
+        # And so are two outside hits.
+        findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif", _trivy_pair(
+            _trivy(REGISTRY_COPY, "/Cargo.lock", **MISCONFIGURATION),
+            _trivy(REGISTRY_COPY, "file:///Cargo.lock", **MISCONFIGURATION)))
+        self.assertEqual([True, True], [evidence.located_outside(f) for f in findings])
+        self.assertEqual([2], [g["occurrences"] for g in
+                               findings_mod.aggregate_tool_findings(copy.deepcopy(findings))])
+
+
+@pytest.mark.parametrize("case", OUTSIDE_AND_IN_TREE[:2])
+def test_the_cli_reports_an_outside_and_an_in_tree_misconfiguration_apart(
+        tmp_path, monkeypatch, case):
+    """Both passes of `synthesize` over the gate's capture. One REJECTED, for the
+    outside record, settled both and the run exited 0."""
+    monkeypatch.chdir(tmp_path)
+    adopt_panopticon(str(tmp_path))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "trivy.sarif").write_text(json.dumps(_outside_and_in_tree(*case)),
+                                       encoding="utf-8")
+    agent = tmp_path / "findings-g1-SEC.json"
+    agent.write_text(json.dumps({"findings": []}), encoding="utf-8")
+    common = ["--repo", "--target", "src", "--tools-dir", str(tools), "--fail-on", "high"]
+    out = tmp_path / "report.json"
+
+    def call(argv):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return synthesize.main(argv)
+
+    assert call(common + ["--emit-verify-queue", "--out", str(tmp_path / "unused.json"),
+                          str(agent)]) == 0
+    queue = json.loads((tmp_path / ".panopticon" / "verify-queue.json").read_text(
+        encoding="utf-8"))
+    outside, inside = queue["entries"]
+    assert "uri_base" in outside["finding"]["tool_evidence"]
+    assert "uri_base" not in inside["finding"]["tool_evidence"]
+    assert outside["queue_id"] != inside["queue_id"]
+    verdicts = tmp_path / "verdicts"
+    verdicts.mkdir()
+    (verdicts / ("%s.json" % outside["queue_id"])).write_text(json.dumps({
+        "run_id": queue["run_id"], "finding_id": outside["finding"]["id"],
+        "verdict": "REJECTED", "reasoning": "outside the tree"}), encoding="utf-8")
+    code = call(common + ["--verdicts-dir", str(verdicts), "--out", str(out), str(agent)])
+    report = json.loads(out.read_text(encoding="utf-8"))
+    rows = report["findings"] + (report.get("discarded_claims") or [])
+    assert {row["id"]: row["evidence"]["status"] for row in rows} == {
+        outside["finding"]["id"]: "rejected", inside["finding"]["id"]: "tool_reported"}
+    assert [row.get("occurrences", 1) for row in rows] == [1, 1]
+    stats = report["meta"]["coverage"]["verdicts"]
+    assert (stats["queued"], stats["matched"], stats["unanswered"]) == (2, 1, 1)
+    assert report["summary"]["gate"] == "INCONCLUSIVE"
+    assert code != 0
 
 
 class TestATrivyRecordThatIsNotAVulnerability(_Case):

@@ -76,7 +76,8 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   masked, so each is its own row and its own question. A report its scanner located outside the
   scan mount (`tool_evidence.uri_base`, #3765) is never asked about with one located in the tree,
   though both name one path: an advisor can reject the outside one for a reason that is true only
-  there. A verdict that lands unloadable (a
+  there. That holds for a scanner finding with no advisory record too: an outside hit and an in-tree
+  hit of one rule at one path are two findings. A verdict that lands unloadable (a
   parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a

@@ -211,7 +211,7 @@ def _by_package(members):
     a package name, and an unnamed member must not be folded into an artifact it
     was never reported against.
     """
-    buckets: dict[tuple[str | None, bool, str | None], list[dict[str, Any]]] = {}
+    buckets: dict[tuple[str | None, bool, bool, str | None], list[dict[str, Any]]] = {}
     order = []
     for m in members:
         # `evidence.artifact_term` is the one reading of the term, shared with
@@ -221,8 +221,11 @@ def _by_package(members):
         # #3773: a member that carries an advisory record is bucketed by its group
         # (`advisory_groups`) and by nothing else.
         group = advisory_groups.group_of(m)
-        key = ((evidence_mod.artifact_term(m), evidence_mod.is_first_party_advisory(m), None)
-               if group is None else (None, False, group))
+        # #3765: nor is a member located outside the scan mount one bucket with a
+        # member in the tree (`evidence.located_outside`); a group already holds this.
+        key = ((evidence_mod.artifact_term(m), evidence_mod.is_first_party_advisory(m),
+                evidence_mod.located_outside(m), None)
+               if group is None else (None, False, False, group))
         if key not in buckets:
             buckets[key] = []
             order.append(key)

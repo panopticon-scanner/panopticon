@@ -541,6 +541,21 @@ _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _UNSTABLE = "unstable"
 
 
+def _keep_unstable(origins, found, current, touched, cache: IngestCache):
+    """An origin reader failed part way. Its cached map then classifies nothing, and
+    keeps one fact: which identities an unstable read was consulted for. `current` is
+    the identity being proved when it failed, `touched` the count before its proof.
+
+    #3765, final gate run: the map was left empty, so the advisory that met the
+    failure was counted whatever its identity, and every later advisory against the
+    identity the unstable manifest belonged to was not."""
+    if current is not None and cache.unstable_touches > touched:
+        found.setdefault(current, set()).add(_UNSTABLE)
+    for identity, kinds in found.items():
+        if _UNSTABLE in kinds:
+            origins[identity] = {_UNSTABLE}
+
+
 def _npm_node_modules_name(key):
     """The package name a `node_modules/...` lock key installs, else None."""
     parts = key.split("/")
@@ -642,19 +657,25 @@ def _npm_package_origins(lock_path, target_root, cache: IngestCache):
     if not linked <= {os.path.normpath(key) for key, _ in local}:
         return origins
     root_name = document.get("name")
-    for key, entry in local:
-        name = entry.get("name", root_name if key == "" else None)
-        version = entry.get("version")
-        if not (isinstance(name, str) and name and isinstance(version, str) and version):
-            continue
-        identity = (name, version)
-        fact = None
-        touched = cache.unstable_touches
-        if key == "" or os.path.normpath(key) in linked:
-            fact = _npm_manifest_fact(os.path.join(lock_dir, key), target_root, cache)
-        origin = (evidence.FIRST_PARTY_PACKAGE_ORIGIN if fact == (identity, True)
-                  else _UNSTABLE if cache.unstable_touches > touched else "unknown")
-        found.setdefault(identity, set()).add(origin)
+    identity, touched = None, cache.unstable_touches
+    try:
+        for key, entry in local:
+            name = entry.get("name", root_name if key == "" else None)
+            version = entry.get("version")
+            if not (isinstance(name, str) and name
+                    and isinstance(version, str) and version):
+                continue
+            identity = (name, version)
+            fact = None
+            touched = cache.unstable_touches
+            if key == "" or os.path.normpath(key) in linked:
+                fact = _npm_manifest_fact(os.path.join(lock_dir, key), target_root, cache)
+            origin = (evidence.FIRST_PARTY_PACKAGE_ORIGIN if fact == (identity, True)
+                      else _UNSTABLE if cache.unstable_touches > touched else "unknown")
+            found.setdefault(identity, set()).add(origin)
+    except Exception:
+        _keep_unstable(origins, found, identity, touched, cache)
+        raise
     origins.update(found)
     return origins
 
@@ -933,20 +954,25 @@ def _python_package_origins(lock_path, target_root, cache: IngestCache):
         return origins
     if len(local) > MAX_CARGO_MANIFESTS:
         return origins
-    for identity, kind, path in local:
-        touched = cache.unstable_touches
-        fact = _python_manifest_fact(os.path.join(lock_dir, path), target_root, cache,
-                                     virtual=kind == "virtual")
-        origin = (evidence.FIRST_PARTY_PACKAGE_ORIGIN if fact == (identity, True)
-                  else _UNSTABLE if cache.unstable_touches > touched else "unknown")
-        found.setdefault(identity, set()).add(origin)
-        # Confirmation stays an exact match; another spelling of the same release
-        # only makes the identity ambiguous.
-        if len(spellings[(identity[0], _pep440_key(identity[1]))]) > 1:
-            found[identity].add("unknown")
-        # #3776: nor is an identity whose twins could not be looked for.
-        if _pep440_keyed(identity[1])[1]:
-            found[identity].add("unknown")
+    current, touched = None, cache.unstable_touches
+    try:
+        for identity, kind, path in local:
+            current, touched = identity, cache.unstable_touches
+            fact = _python_manifest_fact(os.path.join(lock_dir, path), target_root, cache,
+                                         virtual=kind == "virtual")
+            origin = (evidence.FIRST_PARTY_PACKAGE_ORIGIN if fact == (identity, True)
+                      else _UNSTABLE if cache.unstable_touches > touched else "unknown")
+            found.setdefault(identity, set()).add(origin)
+            # Confirmation stays an exact match; another spelling of the same release
+            # only makes the identity ambiguous.
+            if len(spellings[(identity[0], _pep440_key(identity[1]))]) > 1:
+                found[identity].add("unknown")
+            # #3776: nor is an identity whose twins could not be looked for.
+            if _pep440_keyed(identity[1])[1]:
+                found[identity].add("unknown")
+    except Exception:
+        _keep_unstable(origins, found, current, touched, cache)
+        raise
     origins.update(found)
     return origins
 
@@ -987,6 +1013,12 @@ def _advisory_package(finding):
 
 #: The advisory's (package, version), for a caller outside this module (#3755).
 advisory_package = _advisory_package
+
+
+def _unstable_decided(cache: IngestCache, lock_path, origins):
+    """#3765: an advisory is counted when an unstable read was involved in ITS
+    identity -- the lock's own read, or a manifest consulted for this identity."""
+    return lock_path in cache.unstable_reads or _UNSTABLE in origins
 
 
 def mark(findings, target_root, cache: IngestCache):
@@ -1042,7 +1074,7 @@ def _mark_finding(finding, target_root, cache):
         return
     if not _ecosystem_agrees(tool, tool_evidence, os.path.basename(lock_path)):
         return                         # #3760: decided before the lock is read
-    touched = cache.unstable_touches
+    key = package
     try:
         if os.path.basename(lock_path) == "Cargo.lock":
             ecosystem, member = "Cargo", "workspace/path member"
@@ -1053,8 +1085,8 @@ def _mark_finding(finding, target_root, cache):
             if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
                 return
             ecosystem, member = "Python", "workspace/path package"
-            origins = _python_package_origins(lock_path, target_root, cache).get(
-                (_pep503(package[0]), package[1]), set())
+            key = (_pep503(package[0]), package[1])
+            origins = _python_package_origins(lock_path, target_root, cache).get(key, set())
         else:
             # #3639 review: only the review root's own lock is the reviewed project -- a
             # shrinkwrap npm published inside a tarball (`node_modules/x/`) or a vendored
@@ -1066,16 +1098,15 @@ def _mark_finding(finding, target_root, cache):
             ecosystem, member = "npm", "workspace/local package"
             origins = _npm_package_origins(lock_path, target_root, cache).get(package, set())
     except Exception:
-        # #3765: an origin reader that fails after a file was seen changing (a later
-        # entry of the lock is malformed, say) still denied this advisory, and the
-        # unstable read is counted here, where it happened. Left to the line below,
-        # it was never reached, and the disposition said no file had changed.
-        cache.unstable_denials += cache.unstable_touches > touched
+        # #3765: an origin reader that fails (a later entry of the lock is malformed,
+        # say) leaves this advisory with the advisor. It is counted by the same rule
+        # as below, from the map the reader cached before it failed: this identity's
+        # own origin, never whether some file had changed by then.
+        cache.unstable_denials += _unstable_decided(
+            cache, lock_path, cache.package_origins.get(lock_path, {}).get(key, set()))
         raise
     if origins != {evidence.FIRST_PARTY_PACKAGE_ORIGIN}:
-        # #3765: count it when an unstable read was involved -- the lock's own, or a
-        # manifest consulted for this identity.
-        cache.unstable_denials += lock_path in cache.unstable_reads or _UNSTABLE in origins
+        cache.unstable_denials += _unstable_decided(cache, lock_path, origins)
         return
     name, version = package
     marked = dict(tool_evidence)
