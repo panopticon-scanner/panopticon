@@ -278,6 +278,7 @@ groups:
       - tests/test_first_party_advisories_go.py
       - tests/test_first_party_advisories_jvm.py
       - tests/test_first_party_shared_readers.py
+      - tests/test_first_party_trivy_record.py
       - tests/test_advisory_groups.py
       - tests/test_advisory_queue.py
       - tests/test_advisory_counts.py

@@ -77,7 +77,7 @@ OUTSIDE_PREFIX = "out-"
 PEP440, RAW = "pep440", "raw"
 _PYPI = "PyPI"
 #: Every mask `redact` writes starts so (pinned by tests/test_advisory_groups.py).
-_MASK = "[REDACTED"
+_MASK = redact.MASK
 
 
 def _digest(*parts):
@@ -127,8 +127,7 @@ def _masked(finding, carried):
     texts.append(str(evidence.tool_rule_id(finding) or ""))
     texts.append(evidence.artifact_term(finding) or "")
     texts.append(str((location.get("file") if isinstance(location, dict) else "") or ""))
-    joined = "\n".join(texts)
-    return _MASK in joined or redact.redact(joined) != joined
+    return redact.masked("\n".join(texts))
 
 
 def _pool(finding):

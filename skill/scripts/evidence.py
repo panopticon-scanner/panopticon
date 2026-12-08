@@ -388,6 +388,11 @@ _ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
 _ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound") + _ADVISORY_RECORD_TEXT)
 #: The most ids a record carries; `tools.base.ADVISORY_IDS_MAX` writes to it.
 ADVISORY_IDS_MAX = 32
+#: How a rule id reads once the display limit cut it: `tools.base.INERT_TEXT_MAX`
+#: characters and then `tools.base.INERT_CUT` (held equal by
+#: tests/test_first_party_trivy_record.py).
+RULE_ID_MAX = 2000
+RULE_ID_CUT = "\u2026"
 #: What a record needs before two scanners' reports of it may be one release.
 _RELEASE_FIELDS = ("ecosystem", "package", "version")
 
@@ -415,6 +420,64 @@ def advisory_record(finding):
     if "ids" in copy:
         copy["ids"] = list(copy["ids"])
     return copy
+
+
+#: What the first-party marker matched, by the lock it read (#3824 gate 2): the
+#: marker reads these locks and no others (`first_party_advisory.FIRST_PARTY_LOCKS`,
+#: held equal by tests/test_first_party_trivy_record.py).
+FIRST_PARTY_MEMBERS = {
+    "Cargo.lock": "Cargo member",
+    "package-lock.json": "npm package", "npm-shrinkwrap.json": "npm package",
+    "uv.lock": "Python package", "poetry.lock": "Python package",
+    "pdm.lock": "Python package",
+}
+
+
+def first_party_member(finding):
+    """`Cargo member`, `npm package` or `Python package`: what a first-party
+    advisory was matched against, read off the lock it is located at. The text
+    named Cargo for every ecosystem. A location that is none of the marker's locks
+    (a hand-built finding) is a plain `package`."""
+    name = location_of(finding).get("file")
+    base = name.replace("\\", "/").rsplit("/", 1)[-1] if isinstance(name, str) else ""
+    return FIRST_PARTY_MEMBERS.get(base, "package")
+
+
+def advisory_release(finding):
+    """The (package, version) a readable advisory record names, else None (#3824).
+
+    For a reader that compares the pair with a lock's own entry and builds no key
+    from it. Both as the adapter wrote them: no case, separator or slash is folded
+    here, so a caller's exact match is exact. A record that is unreadable, or holds
+    no package or no version, names no release."""
+    record = advisory_record(finding) or {}
+    package, version = record.get("package"), record.get("version")
+    return (package, version) if package and version else None
+
+
+def advisory_names_whole(finding, package):
+    """Whether a readable advisory record names, whole, this finding's rule id and
+    exactly this (package, version) (#3824 gate 2).
+
+    The record's writer keeps a value only as its scanner wrote it: an id, package
+    or version the display limit would cut, or the neutralizer would change, is
+    dropped from the record, never carried changed. So a rule id that is not among
+    the record's ids, or a pair that is not the record's pair, is one this finding
+    shows cut or changed somewhere, or has no record to show at all. What was cut
+    away is not there to be read: a mask past the cut, say.
+
+    A rule id that reads as a cut one is refused before the record is asked: it ends
+    in the cut's mark, or is longer than the limit. The record can hold that very
+    text, because an ALIAS a scanner wrote as 2,000 characters and the mark is kept
+    as written, and it is what a longer rule id reads as once cut (final review)."""
+    record = advisory_record(finding)
+    if record is None:
+        return False
+    rule = tool_rule_id(finding)
+    if not isinstance(rule, str) or rule.endswith(RULE_ID_CUT) or len(rule) > RULE_ID_MAX:
+        return False
+    return (rule in record.get("ids", ())
+            and (record.get("package"), record.get("version")) == tuple(package))
 
 
 def carried_advisory_text(finding):
@@ -630,7 +693,8 @@ def derive_evidence(finding, verdict=None):
             "status": "tool_confirmed",
             "verified_by": origin,
             "reasoning": ("Advisory database matched the exact name and version "
-                          "of this project's in-tree publishable Cargo member."),
+                          "of this project's in-tree publishable %s."
+                          % first_party_member(finding)),
             "citation_quality": quality,
         }
 
