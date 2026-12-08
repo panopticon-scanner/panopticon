@@ -556,3 +556,173 @@ def test_an_assignment_made_from_other_findings_is_refused():
     assert not plan.is_of(rows)
     with pytest.raises(AttributeError):
         findings_mod.aggregate_tool_findings(_three_rows(), True)
+
+
+# ---- #3840 gate run 1 ----
+
+COUNTED_ONCE = "advisory(ies) are reported in"
+BAD_COUNTS = [("counted", "1"), ("counted", None), ("rows", "3"), ("rows", None),
+              ("counted", [1]), ("rows", {"n": 3})]
+
+
+@pytest.mark.parametrize("field,value", BAD_COUNTS)
+def test_compare_with_a_count_that_is_not_a_number_says_nothing_and_completes(
+        tmp_path, field, value):
+    """G4-052/053. `--compare` reads any report.json. With the int checks gone, a
+    string or null beside a number raised TypeError out of the command."""
+    import scripts.synthesize as synthesize
+    head = _report(_three_rows(), {})
+    assert html_report._render_compare_counts_note(head["summary"]).count(COUNTED_ONCE) == 1
+    base = json.loads(json.dumps(head))
+    base["summary"]["counts"]["advisories"][field] = value
+    assert html_report._render_compare_counts_note(base["summary"]) == ""
+    paths = []
+    for name, report in (("base.json", base), ("head.json", head)):
+        paths.append(str(tmp_path / name))
+        with open(paths[-1], "w", encoding="utf-8") as fh:
+            json.dump(report, fh)
+    out = str(tmp_path / "compare.html")
+    assert synthesize.main(["--compare", paths[0], paths[1], "--html-out", out]) == 0
+    with open(out, encoding="utf-8") as fh:
+        page = fh.read()
+    # The good panel's note, once, and nothing from the other.
+    assert page.count("1 advisory(ies) are reported in 3 rows; each is counted once, at") == 1
+    assert "These counts are rows" not in page
+    # And either way round.
+    assert synthesize.main(["--compare", paths[1], paths[0], "--html-out", out]) == 0
+
+
+def test_two_counts_that_are_both_text_are_not_compared_as_text():
+    summary = {"counts": {"advisories": {"counted": "1", "rows": "3"}}}
+    assert html_report._render_compare_counts_note(summary) == ""
+    summary = {"counts": {"advisories": {"counted": 1, "rows": 3}}}
+    assert COUNTED_ONCE in html_report._render_compare_counts_note(summary)
+
+
+def _with_labels(first, second):
+    """Four plain rows: two labelled `first`, two labelled `second`."""
+    report = _report([_claim("SEC-00%d" % n, line=10 * n) for n in range(1, 5)], {})
+    assert len(report["findings"]) == 4
+    for row, label in zip(report["findings"], (first, first, second, second)):
+        row["advisory"] = label
+    return report
+
+
+@pytest.mark.parametrize("label", [7, "", None, 0, True], ids=repr)
+def test_a_label_that_is_not_a_text_or_is_empty_joins_no_rows(label):
+    """G4-055/056/061/062. Two rows whose `advisory` is the same number, or both
+    empty, are not one advisory: neither renderer lists them together."""
+    good = "0123456789abcdef"
+    report = _with_labels(label, good)
+    ids = [row["id"] for row in report["findings"]]
+    shared = render_mod.advisory_rows(report["findings"])
+    assert [(one, rows) for one, _worst, rows in shared] == [(good, ids[2:])]
+    text = "\n".join(render_mod._render_advisories(report["findings"], report["summary"]))
+    assert text.count(" rows: ") == 1 and "`%s`" % good in text
+    note = html_report._render_advisory_note(report["findings"], report["summary"])
+    assert note.count("<li>") == 1 and "<code>%s</code>" % good in note
+    # With no well-formed label there is nothing to list.
+    report = _with_labels(label, label)
+    assert render_mod.advisory_rows(report["findings"]) == []
+    assert COUNTED_ONCE not in html_report._render_advisory_note(
+        report["findings"], report["summary"])
+    assert COUNTED_ONCE not in html_report.render(report)
+
+
+@pytest.mark.parametrize("label", [["a"], {"a": 1}], ids=repr)
+def test_a_label_that_cannot_be_a_key_does_not_stop_either_renderer(label):
+    report = _with_labels(label, label)
+    assert render_mod.advisory_rows(report["findings"]) == []
+    assert html_report._render_advisory_note(report["findings"], report["summary"]) == ""
+    assert COUNTED_ONCE not in html_report.render(report)
+
+
+@pytest.mark.parametrize("stamp", [7, "", None, ["a"], True], ids=repr)
+def test_a_stamp_that_is_not_a_text_or_is_empty_is_no_advisory(stamp):
+    """G4-050/051: `advisory_of` reads only a non-empty text stamp."""
+    row = _other()
+    groups.assign([row])
+    assert LABEL.match(groups.advisory_of(row))
+    row[groups.LABEL_FIELD] = stamp
+    assert groups.advisory_of(row) is None
+    # So such rows are counted one by one.
+    rows = [_other(), _other(ids=("GHSA-8888-8888-8888",))]
+    for one in rows:
+        one[groups.LABEL_FIELD] = stamp
+    assert grading_mod.severity_stats(rows)["high"] == 2
+
+
+def _advisories_schema():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "skill", "reference", "report-schema.json")
+    with open(path, encoding="utf-8") as fh:
+        schema = json.load(fh)
+    return schema["properties"]["summary"]["properties"]["counts"]["properties"]["advisories"]
+
+
+@pytest.mark.parametrize("field", ["counted", "rows", "over_bound_groups", "over_bound_records",
+                                   "counted_records", "masked_records"])
+def test_the_schema_refuses_a_count_below_nothing(field):
+    """G4-080 to 090: each of the six bounds, one at a time."""
+    import jsonschema
+    schema = _advisories_schema()
+    assert sorted(schema["properties"]) == sorted(schema["required"])
+    assert field in schema["required"]
+    block = dict(_report(_three_rows(), {})["summary"]["counts"]["advisories"])
+    jsonschema.validate(block, schema)
+    jsonschema.validate(dict(block, **{field: 0}), schema)
+    with pytest.raises(jsonschema.ValidationError, match="minimum"):
+        jsonschema.validate(dict(block, **{field: -1}), schema)
+    for wrong in ("1", None, 1.5):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(dict(block, **{field: wrong}), schema)
+
+
+def test_the_severity_chart_shows_the_rows_beside_a_count_that_is_not_its_rows():
+    """Seat r2 nit: the bar chart plotted the advisory counts with no row note."""
+    page = html_report.render(_report(_spanning(), {}))
+    chart = page[page.index("Findings by severity"):page.index("Findings by panel")]
+    assert "<span class='chart-value'>0 (2 rows)</span>" in chart      # HIGH
+    assert "<span class='chart-value'>1</span>" in chart               # CRITICAL: one row
+    assert chart.count("rows)") == 1
+    # The other charts count rows already, and one row per advisory shows no note.
+    assert "rows)" not in page[page.index("Findings by panel"):]
+    plain = html_report.render(_report([_other("CRITICAL"), _claim()], {}))
+    assert "rows)" not in plain[plain.index("Findings by severity"):]
+    assert html_report._rows_beside(1, 1) == "" and html_report._rows_beside(1, None) == ""
+    assert html_report._rows_beside(0, 1) == " (1 row)"
+
+
+def test_an_assignment_is_refused_when_what_it_read_has_changed():
+    """Seat r2 nit: `is_of` compared which findings and stamps were present. A
+    record changed after `assign` kept its stamps, which were no longer its own."""
+    import scripts.synth.findings as findings_mod
+
+    def changed(change):
+        rows = _three_rows()
+        plan = groups.assign(rows)
+        assert plan.is_of(rows)
+        change(rows[0])
+        return rows, plan
+
+    def record(row):
+        return row["tool_evidence"]["advisory_record"]
+    changes = {
+        "an id": lambda row: record(row)["ids"].append("ZZZ-1"),
+        "the package": lambda row: record(row).__setitem__("package", "other"),
+        "the version": lambda row: record(row).__setitem__("version", "9.9.9"),
+        "the record": lambda row: row["tool_evidence"].__setitem__("advisory_record", "gone"),
+        "the rule id": lambda row: row["tool_evidence"].__setitem__("rule_id", "OTHER"),
+        "the file": lambda row: row["location"].__setitem__("file", "other/Cargo.lock"),
+        "the pool": lambda row: row["tool_evidence"].__setitem__("package_origin", "first_party"),
+    }
+    for name, change in changes.items():
+        rows, plan = changed(change)
+        assert not plan.is_of(rows), name
+        with pytest.raises(ValueError, match="not made from these findings"):
+            findings_mod.aggregate_tool_findings(rows, plan)
+    # What the assignment never read changes nothing.
+    rows, plan = changed(lambda row: row.__setitem__("title", "another title"))
+    assert plan.is_of(rows)
+    rows, plan = changed(lambda row: row.__setitem__("severity", "LOW"))
+    assert plan.is_of(rows)

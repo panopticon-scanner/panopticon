@@ -215,6 +215,7 @@ class Assignment:
         self.assigned: set[int] = set()         # id() of each finding `assign` went over
         self.groups: dict[int, str] = {}        # id(finding) -> its group
         self.labels: dict[int, str] = {}        # id(finding) -> its advisory (#3748)
+        self.read: dict[int, str | None] = {}   # id(finding) -> what was read of it (`_read`)
         self.over_bound_groups = 0              # connected groups over `IDS_MAX` ids
         self.over_bound_records = 0             # the records in them, plus the next
         self.counted_records = 0                # records whose adapter counted its ids
@@ -222,7 +223,8 @@ class Assignment:
 
     def is_of(self, findings):
         """Whether these findings carry exactly the stamps this assignment gave them:
-        the same findings, in any order, none added, and no stamp changed since."""
+        the same findings, in any order, none added, no stamp changed since, and
+        nothing the assignment read of a finding changed since (`_read`)."""
         seen = set()
         for finding in findings:
             if not isinstance(finding, dict):
@@ -230,7 +232,8 @@ class Assignment:
             seen.add(id(finding))
             if (id(finding) not in self.assigned
                     or finding.get(GROUP_FIELD) != self.groups.get(id(finding))
-                    or finding.get(LABEL_FIELD) != self.labels.get(id(finding))):
+                    or finding.get(LABEL_FIELD) != self.labels.get(id(finding))
+                    or _read(finding) != self.read.get(id(finding))):
                 return False
         return seen == self.assigned
 
@@ -243,6 +246,23 @@ class Assignment:
                 "masked_records": self.masked_records}
 
 
+def _read(finding):
+    """What an assignment read of one finding to decide its group and its advisory,
+    as one text, or None for a finding that carries no record: the record as it is
+    carried, the rule id, the artifact, the file and the pool (#3840 r2). A finding
+    in which any of these changed after `assign` no longer has the stamps it would
+    be given, and `Assignment.is_of` refuses it."""
+    if evidence.carried_advisory_text(finding) is None:
+        return None
+    tool_evidence = finding.get("tool_evidence")
+    location = finding.get("location")
+    return json.dumps(
+        [tool_evidence.get(evidence.ADVISORY_RECORD) if isinstance(tool_evidence, dict) else None,
+         evidence.tool_rule_id(finding), evidence.artifact_term(finding),
+         location.get("file") if isinstance(location, dict) else None, _pool(finding)],
+        sort_keys=True, ensure_ascii=True, default=str)
+
+
 def _plan(findings):
     """The group of every finding that carries a readable record, and of every one
     whose record, readable or not, redaction touched."""
@@ -252,6 +272,7 @@ def _plan(findings):
     for finding in findings:
         if not isinstance(finding, dict):
             continue
+        plan.read[id(finding)] = _read(finding)
         carried = evidence.carried_advisory_text(finding)
         if carried is None:
             continue

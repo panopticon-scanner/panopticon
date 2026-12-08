@@ -1251,13 +1251,17 @@ def _render_compare_findings(matches):
 """
 
 
-def _render_bar_chart(rows, color_class_fn, title):
+def _render_bar_chart(rows, color_class_fn, title, held=None):
     """Render a horizontal bar chart from (label, count) rows.
+
+    `held` (#3840 r2) is the report's rows per label, for a chart whose counts are
+    not rows: a label whose count differs from its rows shows both, `0 (2 rows)`.
 
     Bar width is the category's share of the total (0-100%), not max-normalized,
     so a bar's length reads as an absolute percentage of all findings rather than
     relative to the largest category. The exact share is on the row's tooltip."""
     row_html = []
+    held = held or {}
     if rows:
         total = sum(count for _, count in rows) or 1
         for label, count in rows:
@@ -1268,7 +1272,7 @@ def _render_bar_chart(rows, color_class_fn, title):
                 f"<div class='chart-bar-wrap'>"
                 f"<div class='chart-bar {color_class_fn(label)}' style='width: {pct:.1f}%'></div>"
                 f"</div>"
-                f"<span class='chart-value'>{count}</span>"
+                f"<span class='chart-value'>{count}{_rows_beside(count, held.get(label))}</span>"
                 f"</div>"
             )
     return f"""
@@ -1380,6 +1384,15 @@ def _gate_card_mark(sev, roles, count):
     return ""
 
 
+def _rows_text(rows):
+    return "%d row%s" % (rows, "" if rows == 1 else "s")
+
+
+def _rows_beside(count, rows):
+    """` (2 rows)` beside a count that is not its level's rows, else nothing."""
+    return " (%s)" % _rows_text(rows) if isinstance(rows, int) and rows != count else ""
+
+
 def _render_dashboard(report):
     summary = report.get("summary", {})
     stats = summary.get("stats", {})
@@ -1396,8 +1409,7 @@ def _render_dashboard(report):
         count = int(stats.get(sev.lower(), 0)) if isinstance(stats, dict) else 0
         mark = _gate_card_mark(sev, roles, held[sev])
         if held[sev] != count:
-            rows_text = "%d row%s" % (held[sev], "" if held[sev] == 1 else "s")
-            mark = "%s; %s" % (rows_text, mark) if mark else rows_text
+            mark = "%s; %s" % (_rows_text(held[sev]), mark) if mark else _rows_text(held[sev])
         mark_html = (f"<div class='stat-gate'>{_escape(mark)}</div>" if mark
                      else "<div class='stat-gate stat-gate-spacer'></div>")
         cards.append(
@@ -1415,7 +1427,7 @@ def _render_dashboard(report):
     category_rows = _top_category_counts(findings)
 
     charts = "\n".join([
-        _render_bar_chart(severity_rows, _severity_class, "Findings by severity"),
+        _render_bar_chart(severity_rows, _severity_class, "Findings by severity", held),
         _render_bar_chart(panel_rows, _panel_class, "Findings by panel"),
         _render_bar_chart(category_rows, lambda _: "sev-info", "Top finding categories"),
     ])
