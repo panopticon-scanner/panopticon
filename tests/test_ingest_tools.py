@@ -405,20 +405,23 @@ class TestIngest(unittest.TestCase):
         self.assertEqual(str(refused.exception),
                          "semgrep: expected an object at " + FIRST_RESULT)
 
-    def test_sarif_mid_parse_exception_does_not_drop_siblings(self):
-        # The result is dict-shaped (passes the isinstance guard) but its nested
+    def test_sarif_mid_parse_exception_fails_the_capture_with_its_siblings(self):
+        # #3842: this was `test_sarif_mid_parse_exception_does_not_drop_siblings`. The
+        # result is dict-shaped (passes the isinstance guard) but its nested
         # "physicalLocation" is a string, not a dict -> .get() raises AttributeError
-        # mid-processing. Without a per-result try/except this crashes the whole
-        # function, discarding findings already collected for earlier results.
+        # mid-processing. A per-result try/except used to skip it, print its rule id and
+        # the error, and keep the good result; alone, such a result left a capture that
+        # read as a clean scan. The capture is refused now, in fixed words, and nothing
+        # of the capture's is printed.
         sarif = _sarif_fixture("a.py")
         bad = {"ruleId":"bad","level":"warning","message":{"text":"m"},
                "locations":[{"physicalLocation": "not-a-dict"}]}
         sarif["runs"][0]["results"].append(bad)
         stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            out = it.sarif_to_findings(sarif, "semgrep", "g1", "SG")
-        self.assertEqual(len(out), 1)      # good survives; bad is skipped, not fatal
-        self.assertIn("sarif_utils: skipping result bad:", stderr.getvalue())
+        with contextlib.redirect_stderr(stderr), self.assertRaises(ValueError) as refused:
+            it.sarif_to_findings(sarif, "semgrep", "g1", "SG")
+        self.assertEqual(str(refused.exception), "semgrep: could not read runs[0].results[1]")
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_ingest_dir_logs_skipped_file_to_stderr(self):
         with tempfile.TemporaryDirectory() as d:

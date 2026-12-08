@@ -2,24 +2,33 @@
 
 ## Unreleased
 
-- **A SARIF capture whose shape cannot be read no longer certifies a clean scan (#3842).** A
+- **A SARIF capture that cannot be read whole no longer certifies a clean scan (#3842).** A
   capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or
-  a string, when a run or a result was not an object, or when a `results` was present and not
-  a list. The scanner was recorded `empty`, the gate was PASS, coverage was certified and the
-  CI gate exited 0. Each is now a malformed capture, as torn JSON is: the scanner is recorded
-  `failed` with a fixed reason that names the place (for example
+  a string; when a run or a result was not an object; when a `results` was present and not a
+  list; or when a result was an object the converter could not convert (a location that is
+  `null`, a `message` that is a string, a `ruleId` that is `null`). The scanner was recorded
+  `empty`, the gate was PASS, coverage was certified and the CI gate exited 0. Each is now a
+  malformed capture, as torn JSON is: the scanner is recorded `failed` with a fixed reason
+  that names the place (for example
   `unparseable: trivy: expected an object at runs[0].results[2]`), no finding is taken from
   the capture, the gate is INCONCLUSIVE, coverage is not certified and the CI gate exits 2.
   This holds for every scanner read through the shared SARIF converter (semgrep, bandit,
   trivy, gitleaks, gosec).
-  - **Two pins moved.** A run or a result that is not an object used to be passed over, and
-    the results beside it were kept. It now costs the whole capture, the readable results
-    with it. `test_ingest_dir_tolerant_of_structural_garbage` and
-    `test_sarif_bad_result_does_not_drop_siblings` asserted the old behaviour; they assert
-    the new one, under new names.
+  - **Three pins moved.** A run or a result that could not be read used to be passed over,
+    and the results beside it were kept. It now costs the whole capture, the readable results
+    with it. `test_ingest_dir_tolerant_of_structural_garbage`,
+    `test_sarif_bad_result_does_not_drop_siblings` and
+    `test_sarif_mid_parse_exception_does_not_drop_siblings` asserted the old behaviour; they
+    assert the new one, under new names.
+  - **#3713's ruling stands, and its pin moved.** #3713 ruled that a Semgrep capture holding
+    a malformed result is taken the same way in a tree with a Dockerfile variant as in one
+    without, and `test_a_malformed_primary_result_keeps_the_primary_too` pinned `ok` for it.
+    For the six of its results the converter cannot convert, the capture is now `failed` in
+    both kinds of tree. The merge still declines such a result and keeps the primary capture.
+  - The stderr line `sarif_utils: skipping result <rule id>: <error>` is gone. It printed the
+    capture's own rule id and error text.
   - Unchanged: a run with an empty `results` list, a run that leaves `results` out, and a log
-    with an empty list of runs are clean scans. A result that is an object and still cannot
-    be converted is skipped as before, and the results beside it are kept.
+    with an empty list of runs are clean scans.
   - The semgrep smoke check asked only for a `runs` key. It now asks for a list.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every

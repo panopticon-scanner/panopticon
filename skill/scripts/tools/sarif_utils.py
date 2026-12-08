@@ -436,6 +436,8 @@ def relationship_cwes(rule):
     `relationships` (fix round 2), which `or []` let through to a `TypeError`
     that `sarif_to_findings`'s per-result `except` then swallowed by dropping
     every result citing that rule with one `skipping result` line.
+    (Since #3842 that `except` fails the capture, so an error here would cost
+    the whole scan and not one rule's results.)
     """
     out: list[str] = []
     if not isinstance(rule, dict):
@@ -620,26 +622,28 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     untrusted and the result is an ordinary finding. A caller naming NO mode
     drops nothing, which is the behaviour every caller had before this.
 
-    A LOG WHOSE SHAPE CANNOT BE READ IS NOT USED AT ALL (#3842). ValueError,
+    A LOG THAT CANNOT BE READ WHOLE IS NOT USED AT ALL (#3842). ValueError,
     naming the place and nothing from the capture (`_malformed`), for:
 
     - a document without a list of runs (`_runs`);
     - a run that is not an object, or whose rules cannot be indexed;
     - a `results` that is present and not a list (a run may omit it: it then has
       no results, as the roslyn-secguard adapter reads it);
-    - a result that is not an object.
+    - a result that is not an object;
+    - a result that is an object and cannot be converted: a location that is
+      null, a `message` that is a string, a `ruleId` that is null.
 
     Each of these used to be passed over, and the results beside it were kept.
     But a capture holding nothing else converted to no findings, the ingest
     recorded the scanner `empty`, and a scan nobody could read was certified
-    clean. A place that could not be read is a place findings may be missing
+    clean. A place that could not be read is a place a finding may be missing
     from, so the capture is not this scanner's answer: the ingest records the
     scanner `failed` and takes no finding from it, as it does for torn JSON,
     whose readable part is not used either.
 
-    A result that IS an object and still cannot be converted is another matter,
-    and is not changed here: it is skipped with a line on stderr and the results
-    beside it are kept, which #3713 relies on.
+    #3713 ruled that a Semgrep capture holding such a result is taken the same
+    way in a tree with a Dockerfile variant as in one without. That stands: it
+    is `failed` in both.
     """
     out = []
     n = start
@@ -753,9 +757,10 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 finding["provenance"] = tool_provenance(tool_name, reasoning=inert_rule_id)
                 if cites:
                     finding["citations"] = cites
-            except Exception as exc:  # noqa: BLE001 - tolerant by design: skip only this result
-                print(f"sarif_utils: skipping result {res.get('ruleId', res.get('rule', {}).get('id'))}: {exc!r}", file=sys.stderr)
-                continue
+            except Exception as exc:  # noqa: BLE001 - whatever it is, the result was not read
+                # This used to print the result's rule id and the error, both the
+                # capture's words, and go on to the next result.
+                raise _malformed(tool_name, "could not read %s" % here) from exc
             out.append(finding)
             n += 1
     return out

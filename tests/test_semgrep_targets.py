@@ -744,10 +744,10 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         self.assertEqual((["bandit", "semgrep"], []), (sorted(run["manifest"]["produced"]),
                                                        run["manifest"]["missing"]))
 
-    def _assert_the_primary_was_kept_as_partial(self, run, reason,
-                                                said="output could not be merged"):
-        """The second pass's finding is not there, the variant reads unanalyzed, the
-        capture says why in a fixed word, and the report does not certify on it."""
+    def _assert_the_capture_kept_the_primary(self, run, reason,
+                                             said="output could not be merged"):
+        """What `run_tools` wrote: the second pass's finding is not there, the variant
+        reads unanalyzed, and the capture says why in a fixed word."""
         properties = run["capture"]["runs"][0]["properties"]
         rules = [result.get("ruleId") for result in run["capture"]["runs"][0]["results"]
                  if isinstance(result.get("ruleId"), str)]
@@ -758,11 +758,17 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                          properties[st.DOCKERFILE_STAMP_KEY])
         self.assertEqual(reason, properties[st.MERGE_DECLINED_KEY])
         self.assertIn(reason, st.DECLINED_REASONS)
+        self.assertIn("semgrep Dockerfile-pass %s" % said, run["stderr"])
+        self.assertIn("; retaining primary capture with partial coverage", run["stderr"])
+
+    def _assert_the_primary_was_kept_as_partial(self, run, reason,
+                                                said="output could not be merged"):
+        """The capture kept the primary, the ingest reads it as partial file coverage,
+        and the report does not certify on it."""
+        self._assert_the_capture_kept_the_primary(run, reason, said)
         self.assertEqual("partial", run["disposition"]["file_coverage"]["status"])
         self.assertIn({"file": "Dockerfile.prod", "reason": "dockerfile_rules_skipped"},
                       run["disposition"]["file_coverage"]["files"])
-        self.assertIn("semgrep Dockerfile-pass %s" % said, run["stderr"])
-        self.assertIn("; retaining primary capture with partial coverage", run["stderr"])
         # Normalized as synthesis normalizes a tool finding before it reports it.
         with contextlib.redirect_stderr(io.StringIO()):
             findings = [findings_mod.normalize_finding(f) for f in run["findings"]]
@@ -794,16 +800,54 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 self._assert_the_primary_was_kept_as_partial(
                     run, st.DECLINED_RESULT_MALFORMED)
 
+    #: The entries of MALFORMED the shared SARIF converter cannot convert. The others
+    #: convert, wrong-typed field and all.
+    UNCONVERTIBLE = frozenset({"message a list", "ruleId a list", "ruleId an object",
+                               "region a list", "region an empty list", "region a string"})
+
+    @staticmethod
+    def _where_semgrep_ran_once(extra):
+        """The ingest's record of the same primary capture in a tree with no Dockerfile
+        variant: the document the first pass wrote, ingested as it stands."""
+        doc = _dockerfile_capture(False)
+        doc["runs"][0]["results"] += [extra]
+        doc["runs"][0]["results"].insert(0, _located())
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(io.StringIO()):
+            with open(os.path.join(out, "semgrep.sarif"), "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            _findings, dispositions = ingest.ingest_dir_detailed(out, "g1")
+        return dispositions["semgrep"]
+
     def test_a_malformed_primary_result_keeps_the_primary_too(self):
-        """Ruling (a): the ingest takes this capture as it stands in a tree with no
-        Dockerfile variant, so a tree with one must not fail on it."""
+        """Ruling (a) of #3713: the ingest takes this capture in a tree with a Dockerfile
+        variant as it takes it in a tree with none, so the merge must not be what fails
+        it. That stands: the merge is declined, the primary capture is kept whole and
+        the run goes on.
+
+        What the ingest then does with the capture moved in #3842. A result the shared
+        converter cannot convert used to be skipped, and the capture read `ok`. It now
+        fails the capture, because alone such a result left a scan that read as clean.
+        It fails it in both kinds of tree, which is what the ruling asks of them."""
         for label, result in MALFORMED.items():
             with self.subTest(label):
                 run = self._run(primary_extra=result)
                 self._assert_the_run_went_on(run)
-                self._assert_the_primary_was_kept_as_partial(
-                    run, st.DECLINED_RESULT_MALFORMED)
-                self.assertEqual("ok", run["disposition"]["status"])
+                once = self._where_semgrep_ran_once(result)
+                if label not in self.UNCONVERTIBLE:
+                    self._assert_the_primary_was_kept_as_partial(
+                        run, st.DECLINED_RESULT_MALFORMED)
+                    self.assertEqual(("ok", "ok"), (run["disposition"]["status"], once["status"]))
+                    continue
+                self._assert_the_capture_kept_the_primary(run, st.DECLINED_RESULT_MALFORMED)
+                last = len(run["capture"]["runs"][0]["results"]) - 1
+                failed = {"status": "failed", "findings": 0,
+                          "reason": "unparseable: semgrep: could not read runs[0].results[%d]"
+                                    % last}
+                self.assertEqual((failed, failed), (run["disposition"], once))
+                self.assertEqual([], run["findings"])
+                summary = TestDockerfileVariantCoverage._report([], run["disposition"])["summary"]
+                self.assertEqual(("INCONCLUSIVE", False),
+                                 (summary["gate"], summary["coverage_certified"]))
 
     def test_each_way_a_second_pass_is_not_folded_in_has_its_own_word(self):
         patch = unittest.mock.patch

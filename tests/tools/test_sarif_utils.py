@@ -323,8 +323,9 @@ def _result_at(run, result):
     return "runs[%d].results[%d]" % (run, result)
 
 
-# One level down: a list of runs is there, and its shape cannot be read. Each of these
-# converted to no findings (or to the readable ones beside it) and said nothing.
+# One level down: a list of runs is there, and a part of it cannot be read. Each of
+# these converted to no findings (or to the readable ones beside it). The first sixteen
+# said nothing; the last four printed the capture's rule id and the error.
 NESTED = (
     ("a run that is null", {"runs": [None]}, "expected an object at runs[0]"),
     ("a run that is false", {"runs": [False]}, "expected an object at runs[0]"),
@@ -348,6 +349,18 @@ NESTED = (
      "expected an object at " + _result_at(0, 1)),
     ("a run whose tool is null", {"runs": [{"tool": None, "results": []}]},
      "could not read runs[0]"),
+    # An object, and still not a result this converter can convert.
+    ("a result whose location is null",
+     _one_run({"ruleId": "private capture", "locations": [None]}),
+     "could not read " + _result_at(0, 0)),
+    ("a result whose physical location is a string",
+     _one_run(_READABLE, dict(_READABLE, locations=[{"physicalLocation": "private capture"}])),
+     "could not read " + _result_at(0, 1)),
+    ("a result whose message is a string",
+     _one_run({"ruleId": "R1", "message": "private capture"}),
+     "could not read " + _result_at(0, 0)),
+    ("a result whose rule id is null", _one_run({"ruleId": None}),
+     "could not read " + _result_at(0, 0)),
 )
 # Every capture this converter refuses, with what it says about it.
 UNREADABLE = tuple((label, document, NO_RUNS_MESSAGE) for label, document in NO_RUNS) + NESTED
@@ -376,7 +389,7 @@ def _reason(tool, message):
 
 class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
     """#3842: a capture with no list of runs read as a log with no runs, and a run, a
-    `results` or a result of the wrong type was passed over. Either way the adapter
+    `results` or a result that could not be read was passed over. Either way the adapter
     could be recorded `empty`, and a selected scanner whose output nobody could read
     certified a clean scan. Such a capture is malformed, as torn JSON is: none of it is
     used."""
@@ -413,15 +426,15 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         return (published["summary"]["gate"], published["summary"]["coverage_certified"],
                 published["meta"]["coverage"]["divergence"]["tools"])
 
-    def _ci_gate(self, raw):
-        """(exit code, everything said) of the CI gate on one Trivy capture."""
+    def _ci_gate(self, tool, raw):
+        """(exit code, everything said) of the CI gate on one capture of `tool`."""
         with tempfile.TemporaryDirectory() as directory:
             captures = Path(directory) / "captures"
             captures.mkdir()
-            (captures / "trivy.sarif").write_bytes(raw)
+            (captures / (tool + ".sarif")).write_bytes(raw)
             manifest = Path(directory) / "manifest.json"
             manifest.write_text(json.dumps(
-                {"selected": ["trivy"], "produced": ["trivy"], "missing": []}))
+                {"selected": [tool], "produced": [tool], "missing": []}))
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = gate.main(["--tools-dir", str(captures), "--manifest", str(manifest)])
@@ -433,7 +446,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                           {"runs": "private capture"}])
         labels = [label for label, _document, _message in UNREADABLE]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((len(NO_RUNS), len(NESTED)), (15, 16))
+        self.assertEqual((len(NO_RUNS), len(NESTED)), (15, 20))
 
     def test_the_converter_refuses_the_capture_and_names_the_place(self):
         for tool in SARIF_TOOLS:
@@ -468,32 +481,36 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                         tool: {"kind": "unusable", "reason": _reason(tool, message)}})
 
     def test_a_selected_scanner_with_such_a_capture_is_inconclusive_and_uncertified(self):
-        torn = self._gate_and_coverage("trivy", TORN)
-        self.assertEqual(torn, ("INCONCLUSIVE", False, {"trivy": "produced_unusable"}))
-        for label, document, message in UNREADABLE:
-            with self.subTest(document=label):
-                findings, dispositions, _ = self._ingest("trivy", json.dumps(document).encode())
-                published = self._report("trivy", findings, dispositions)
-                summary, coverage = published["summary"], published["meta"]["coverage"]
-                # The disposition of torn JSON, in every part a reader of the report sees.
-                self.assertEqual((summary["gate"], summary["coverage_certified"],
-                                  coverage["divergence"]["tools"]), torn)
-                self.assertEqual(coverage["adapters"]["trivy"]["reason"],
-                                 _reason("trivy", message))
-                self.assertEqual(published["findings"], [])
-                self.assertNotIn("private capture", json.dumps(published))
+        for tool in SARIF_TOOLS:
+            torn = self._gate_and_coverage(tool, TORN)
+            self.assertEqual(torn, ("INCONCLUSIVE", False, {tool: "produced_unusable"}))
+            for label, document, message in UNREADABLE:
+                with self.subTest(tool=tool, document=label):
+                    findings, dispositions, _ = self._ingest(
+                        tool, json.dumps(document).encode())
+                    published = self._report(tool, findings, dispositions)
+                    summary, coverage = published["summary"], published["meta"]["coverage"]
+                    # The disposition of torn JSON, in every part a reader of the report
+                    # sees.
+                    self.assertEqual((summary["gate"], summary["coverage_certified"],
+                                      coverage["divergence"]["tools"]), torn)
+                    self.assertEqual(coverage["adapters"][tool]["reason"],
+                                     _reason(tool, message))
+                    self.assertEqual(published["findings"], [])
+                    self.assertNotIn("private capture", json.dumps(published))
 
     def test_the_ci_gate_does_not_pass_on_such_a_capture(self):
-        torn, _ = self._ci_gate(TORN)
-        clean, _ = self._ci_gate(json.dumps(TRIVY_CLEAN).encode())
-        self.assertEqual((torn, clean), (2, 0))
-        for label, document, message in UNREADABLE:
-            with self.subTest(document=label):
-                code, said = self._ci_gate(json.dumps(document).encode())
-                self.assertEqual(code, torn, said)
-                self.assertIn("security-gate: scanner coverage incomplete:", said)
-                self.assertIn("  - trivy: " + _reason("trivy", message), said)
-                self.assertNotIn("private capture", said)
+        for tool in SARIF_TOOLS:
+            torn, _ = self._ci_gate(tool, TORN)
+            clean, _ = self._ci_gate(tool, json.dumps(TRIVY_CLEAN).encode())
+            self.assertEqual((torn, clean), (2, 0), tool)
+            for label, document, message in UNREADABLE:
+                with self.subTest(tool=tool, document=label):
+                    code, said = self._ci_gate(tool, json.dumps(document).encode())
+                    self.assertEqual(code, torn, said)
+                    self.assertIn("security-gate: scanner coverage incomplete:", said)
+                    self.assertIn("  - %s: %s" % (tool, _reason(tool, message)), said)
+                    self.assertNotIn("private capture", said)
 
     def test_a_log_with_no_results_is_still_a_clean_scan(self):
         # A list of runs is all the envelope rule asks for, and an empty one stays the
