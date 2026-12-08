@@ -575,15 +575,32 @@ def _trivy_record(run, res, rule_id, rule_tags):
                            scanner_location=_trivy_location(run, res))
 
 
-def _malformed(tool_name, what):
-    """The error for a SARIF capture, or a part of one, that cannot be read (#3842).
+def _unusable(tool_name, why):
+    """The error for a SARIF capture that is not used: one that cannot be read whole,
+    or one whose own scanner says the run failed (#3842).
 
     `ingest_dir_detailed` turns it into the adapter's `failed` disposition, and its
     text is the reason the report gives. So the text is fixed words, the adapter's
     own name and a structural place such as `runs[0].results[2]`: nothing from the
     capture.
     """
-    return ValueError("%s: %s" % (tool_name, what))
+    return ValueError("%s: %s" % (tool_name, why))
+
+
+def _failed_invocation(run):
+    """The index of the first invocation of `run` that says the tool failed, or None.
+
+    `executionSuccessful: false` is SARIF's own field for it. A run with no
+    `invocations`, or an invocation that leaves the flag out, says nothing either
+    way and is read as it always was. So is a flag that is not a boolean, and an
+    `invocations` or an invocation of the wrong type: `legacy_sarif` reads those
+    containers too, and tolerates them.
+    """
+    invocations = run.get("invocations")
+    for index, invocation in enumerate(invocations if isinstance(invocations, list) else []):
+        if isinstance(invocation, dict) and invocation.get("executionSuccessful") is False:
+            return index
+    return None
 
 
 def _runs(sarif, tool_name):
@@ -599,7 +616,7 @@ def _runs(sarif, tool_name):
     """
     runs = sarif.get("runs") if isinstance(sarif, dict) else None
     if not isinstance(runs, list):
-        raise _malformed(tool_name, "expected an object with a runs array")
+        raise _unusable(tool_name, "expected an object with a runs array")
     return runs
 
 
@@ -623,7 +640,7 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     drops nothing, which is the behaviour every caller had before this.
 
     A LOG THAT CANNOT BE READ WHOLE IS NOT USED AT ALL (#3842). ValueError,
-    naming the place and nothing from the capture (`_malformed`), for:
+    naming the place and nothing from the capture (`_unusable`), for:
 
     - a document without a list of runs (`_runs`);
     - a run that is not an object, or whose rules cannot be indexed;
@@ -644,24 +661,34 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     #3713 ruled that a Semgrep capture holding such a result is taken the same
     way in a tree with a Dockerfile variant as in one without. That stands: it
     is `failed` in both.
+
+    A RUN ITS OWN SCANNER CALLS FAILED IS NOT USED EITHER (#3844 review). An
+    invocation with `executionSuccessful: false` is the scanner saying the run
+    did not complete, and the converter never read it: such a run with no
+    results was a clean scan. The capture fails in the same way, whatever
+    results the run holds (`_failed_invocation`).
     """
     out = []
     n = start
     for run_index, run in enumerate(_runs(sarif, tool_name)):
         at = "runs[%d]" % run_index
         if not isinstance(run, dict):
-            raise _malformed(tool_name, "expected an object at %s" % at)
+            raise _unusable(tool_name, "expected an object at %s" % at)
+        failed = _failed_invocation(run)
+        if failed is not None:
+            raise _unusable(tool_name, "the scanner reported a failed execution at "
+                                       "%s.invocations[%d]" % (at, failed))
         results = run.get("results", [])
         if not isinstance(results, list):
-            raise _malformed(tool_name, "expected an array at %s.results" % at)
+            raise _unusable(tool_name, "expected an array at %s.results" % at)
         try:
             rules = _rules_index(run)
         except Exception as exc:  # noqa: BLE001 - whatever it is, the run was not read
-            raise _malformed(tool_name, "could not read %s" % at) from exc
+            raise _unusable(tool_name, "could not read %s" % at) from exc
         for result_index, res in enumerate(results):
             here = "%s.results[%d]" % (at, result_index)
             if not isinstance(res, dict):
-                raise _malformed(tool_name, "expected an object at %s" % here)
+                raise _unusable(tool_name, "expected an object at %s" % here)
             try:
                 rule_id = res.get("ruleId")
                 if tool_name == "bandit" and rule_id in NOISE_RULES:
@@ -760,7 +787,7 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
             except Exception as exc:  # noqa: BLE001 - whatever it is, the result was not read
                 # This used to print the result's rule id and the error, both the
                 # capture's words, and go on to the next result.
-                raise _malformed(tool_name, "could not read %s" % here) from exc
+                raise _unusable(tool_name, "could not read %s" % here) from exc
             out.append(finding)
             n += 1
     return out

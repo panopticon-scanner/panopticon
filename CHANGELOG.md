@@ -3,17 +3,23 @@
 ## Unreleased
 
 - **A SARIF capture that cannot be read whole no longer certifies a clean scan (#3842).** A
-  capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or
-  a string; when a run or a result was not an object; when a `results` was present and not a
+  capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or a
+  string; when a run or a result was not an object; when a `results` was present and not a
   list; or when a result was an object the converter could not convert (a location that is
-  `null`, a `message` that is a string, a `ruleId` that is `null`). The scanner was recorded
-  `empty`, the gate was PASS, coverage was certified and the CI gate exited 0. Each is now a
-  malformed capture, as torn JSON is: the scanner is recorded `failed` with a fixed reason
-  that names the place (for example
+  `null`, a `physicalLocation` that is a string, a `message` that is a string, a `ruleId` that
+  is `null`). The scanner was recorded `empty`, the gate was PASS, coverage was certified and
+  the CI gate exited 0. Each is now a malformed capture, as torn JSON is: the scanner is
+  recorded `failed` with a fixed reason that names the place (for example
   `unparseable: trivy: expected an object at runs[0].results[2]`), no finding is taken from
   the capture, the gate is INCONCLUSIVE, coverage is not certified and the CI gate exits 2.
   This holds for every scanner read through the shared SARIF converter (semgrep, bandit,
   trivy, gitleaks, gosec).
+  - **A run its own scanner calls failed is not a clean scan either.** An invocation with
+    `executionSuccessful: false` is SARIF's field for a run that did not complete, and the
+    converter never read it: such a run with no results was recorded `empty` and could
+    certify. It now fails the capture in the same way, whatever results the run holds
+    (`the scanner reported a failed execution at runs[0].invocations[0]`). A run with no
+    `invocations`, or whose invocation leaves the flag out, is read as before.
   - **Three pins moved.** A run or a result that could not be read used to be passed over,
     and the results beside it were kept. It now costs the whole capture, the readable results
     with it. `test_ingest_dir_tolerant_of_structural_garbage`,

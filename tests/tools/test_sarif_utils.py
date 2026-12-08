@@ -323,6 +323,13 @@ def _result_at(run, result):
     return "runs[%d].results[%d]" % (run, result)
 
 
+def _failed_at(run, invocation):
+    """What a refusal says of a run whose own scanner calls it failed. Built for the
+    same reason as `_result_at`."""
+    return "the scanner reported a failed execution at runs[%d].invocations[%d]" % (
+        run, invocation)
+
+
 # One level down: a list of runs is there, and a part of it cannot be read. Each of
 # these converted to no findings (or to the readable ones beside it). The first sixteen
 # said nothing; the last four printed the capture's rule id and the error.
@@ -362,8 +369,25 @@ NESTED = (
     ("a result whose rule id is null", _one_run({"ruleId": None}),
      "could not read " + _result_at(0, 0)),
 )
+_SAID_FAILED, _SAID_FINE = {"executionSuccessful": False}, {"executionSuccessful": True}
+# A capture that reads well, whose scanner says the run failed. The converter never
+# read the field, so a failed run with no results was a clean scan (#3844 review).
+FAILED_RUNS = (
+    ("a failed run with no results key", {"runs": [{"invocations": [_SAID_FAILED]}]},
+     _failed_at(0, 0)),
+    ("a failed run with an empty results list",
+     {"runs": [{"invocations": [_SAID_FAILED], "results": []}]}, _failed_at(0, 0)),
+    ("a failed run with a readable result",
+     {"runs": [{"invocations": [_SAID_FAILED], "results": [_READABLE]}]}, _failed_at(0, 0)),
+    ("the second of two invocations failed",
+     {"runs": [{"invocations": [_SAID_FINE, _SAID_FAILED], "results": []}]}, _failed_at(0, 1)),
+    ("the second of two runs failed",
+     {"runs": [{"invocations": [_SAID_FINE], "results": []},
+               {"invocations": [_SAID_FAILED], "results": []}]}, _failed_at(1, 0)),
+)
 # Every capture this converter refuses, with what it says about it.
-UNREADABLE = tuple((label, document, NO_RUNS_MESSAGE) for label, document in NO_RUNS) + NESTED
+REFUSED = (tuple((label, document, NO_RUNS_MESSAGE) for label, document in NO_RUNS)
+           + NESTED + FAILED_RUNS)
 SARIF_TOOLS = sorted(legacy.LEGACY_SARIF_TOOLS)
 
 TRIVY_CLEAN = {"version": "2.1.0", "runs": [{
@@ -392,7 +416,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
     `results` or a result that could not be read was passed over. Either way the adapter
     could be recorded `empty`, and a selected scanner whose output nobody could read
     certified a clean scan. Such a capture is malformed, as torn JSON is: none of it is
-    used."""
+    used. Nor is a capture whose own scanner says the run failed."""
 
     def _ingest(self, tool, raw):
         with tempfile.TemporaryDirectory() as directory:
@@ -444,13 +468,13 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         self.assertEqual([document for _label, document in NAMED_IN_3842],
                          [{}, {"runs": None}, {"runs": False}, {"runs": {}},
                           {"runs": "private capture"}])
-        labels = [label for label, _document, _message in UNREADABLE]
+        labels = [label for label, _document, _message in REFUSED]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((len(NO_RUNS), len(NESTED)), (15, 20))
+        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 20, 5))
 
     def test_the_converter_refuses_the_capture_and_names_the_place(self):
         for tool in SARIF_TOOLS:
-            for label, document, message in UNREADABLE:
+            for label, document, message in REFUSED:
                 with self.subTest(tool=tool, document=label):
                     stderr = io.StringIO()
                     with contextlib.redirect_stderr(stderr), \
@@ -463,7 +487,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
 
     def test_every_sarif_adapter_records_the_capture_as_failed_and_uses_none_of_it(self):
         for tool in SARIF_TOOLS:
-            for label, document, message in UNREADABLE:
+            for label, document, message in REFUSED:
                 with self.subTest(tool=tool, document=label):
                     findings, dispositions, diagnostic = self._ingest(
                         tool, json.dumps(document).encode())
@@ -484,7 +508,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         for tool in SARIF_TOOLS:
             torn = self._gate_and_coverage(tool, TORN)
             self.assertEqual(torn, ("INCONCLUSIVE", False, {tool: "produced_unusable"}))
-            for label, document, message in UNREADABLE:
+            for label, document, message in REFUSED:
                 with self.subTest(tool=tool, document=label):
                     findings, dispositions, _ = self._ingest(
                         tool, json.dumps(document).encode())
@@ -504,7 +528,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
             torn, _ = self._ci_gate(tool, TORN)
             clean, _ = self._ci_gate(tool, json.dumps(TRIVY_CLEAN).encode())
             self.assertEqual((torn, clean), (2, 0), tool)
-            for label, document, message in UNREADABLE:
+            for label, document, message in REFUSED:
                 with self.subTest(tool=tool, document=label):
                     code, said = self._ci_gate(tool, json.dumps(document).encode())
                     self.assertEqual(code, torn, said)
@@ -516,9 +540,15 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         # A list of runs is all the envelope rule asks for, and an empty one stays the
         # valid empty capture #2105 made it for roslyn-secguard. A run may leave
         # `results` out, as that adapter reads it too.
+        # A run that says it succeeded, or says nothing, is read as it always was. So is
+        # a flag that is not the boolean `false`: only the scanner's own word counts.
+        said_nothing = [{"invocations": value, "results": []} for value in (
+            [_SAID_FINE], [], [{}], [{"executionSuccessful": None}],
+            [{"executionSuccessful": "false"}], [{"executionSuccessful": 0}], [None], "none")]
         for label, document in (("a run with no results", TRIVY_CLEAN),
                                 ("no runs", {"version": "2.1.0", "runs": []}),
-                                ("a run that leaves results out", {"runs": [{}]})):
+                                ("a run that leaves results out", {"runs": [{}]}),
+                                ("runs that do not say they failed", {"runs": said_nothing})):
             with self.subTest(document=label):
                 findings, dispositions, diagnostic = self._ingest(
                     "trivy", json.dumps(document).encode())
