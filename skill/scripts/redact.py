@@ -309,6 +309,17 @@ def redact(text):
     return _mask_overlong_keys(out)
 
 
+#: Every mask `redact` writes starts so (pinned by tests/test_advisory_groups.py).
+MASK = "[REDACTED"
+
+
+def masked(text):
+    """Whether `text` holds a mask, or `redact` would still change it. A text that
+    holds a mask may once have been anything; one that would change is not yet what
+    the report will say. Either way it identifies nothing (#3835, #3824)."""
+    return MASK in text or redact(text) != text
+
+
 # Operator excerpts may discard the remainder of a capture; structured/general
 # redaction above must preserve it. Bound work before scanning, never start at
 # the tail: a key's opening delimiter may be far before the displayed suffix.

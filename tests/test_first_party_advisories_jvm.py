@@ -97,7 +97,10 @@ def _jvm_tree(root):
 
 def _finding(package, *, path, source):
     tool_evidence = {"rule_id": "GHSA-xxxx-yyyy-zzzz", "package_name": package[0],
-                     "vulnerable_versions": package[1]}
+                     "vulnerable_versions": package[1],
+                     # #3824 gate 2: as each adapter writes one; the marker reads it.
+                     "advisory_record": {"kind": "vulnerability", "ids": ["GHSA-xxxx-yyyy-zzzz"],
+                                         "package": package[0], "version": package[1]}}
     if source == "tool:osv-scanner":
         # As osv-scanner reports it. Without this the finding is refused for declaring
         # no ecosystem, before any JVM manifest could be read -- which would hide a

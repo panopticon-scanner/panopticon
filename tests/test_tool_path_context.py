@@ -702,6 +702,52 @@ def test_a_trivy_secret_in_a_dev_named_file_is_never_a_dev_manifest(tmp_path):
         assert [evidence.path_context(finding) for finding in found] == [expected], (uri, secret)
 
 
+def _trivy_tagged(uri, tags, text):
+    document = _trivy(uri, secret=False, text=text)
+    document["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["tags"] = tags
+    return document
+
+
+@pytest.mark.parametrize("tags", [["misconfiguration", "security", "HIGH"],
+                                  ["license", "security", "HIGH"], ["security", "HIGH"]])
+def test_a_trivy_record_that_is_not_a_vulnerability_is_never_a_dev_manifest(tmp_path, tags):
+    """#3824: the rule reads the adapter's advisory record. A misconfiguration or
+    licence record whose message named a package and a version was an advisory for
+    this rule, read from its title, and was put out of the gate."""
+    root = _tree(tmp_path, {"requirements-dev.txt": "left-pad==1.0.0\n",
+                            "tests/package-lock.json": "{}"})
+    text = "Package: left-pad\nInstalled Version: 1.0.0\nVulnerability CVE-2099-1"
+    for uri, expected in (("requirements-dev.txt", None), ("tests/package-lock.json", "test")):
+        found = _ingest_in(root, {"trivy.sarif": _trivy_tagged(uri, tags, text)})
+        assert [evidence.path_context(finding) for finding in found] == [expected], uri
+        assert [evidence.advisory_record(finding) for finding in found] == [None]
+
+
+def test_a_trivy_vulnerability_named_past_the_titles_cut_is_a_dev_manifest(tmp_path):
+    """#3824: the title is cut at the display limit, and a package named after it was
+    not seen: the advisory in a dev-only manifest stayed in the gate."""
+    root = _tree(tmp_path, {"requirements-dev.txt": "left-pad==1.0.0\n"})
+    text = "x" * 2100 + "\nPackage: left-pad\nInstalled Version: 1.0.0\n"
+    found = _ingest_in(root, {"trivy.sarif": _trivy("requirements-dev.txt", secret=False,
+                                                    text=text)})
+    assert "Package:" not in found[0]["title"]
+    assert [evidence.path_context(finding) for finding in found] == ["dev_manifest"]
+
+
+@pytest.mark.parametrize("text", [
+    "Package: left-pad Installed Version: 1.0.0 Vulnerability CVE-2099-1",
+    "Package: left-pad\nVulnerability CVE-2099-1",
+    "Package: left-pad\nInstalled Version: 1.0.0\nPackage: other\n"])
+def test_a_trivy_vulnerability_whose_record_names_no_release_is_not_a_dev_manifest(
+        tmp_path, text):
+    """One parse: a message the adapter's record does not read gives the rule no
+    package either. The finding stays in the gate."""
+    root = _tree(tmp_path, {"requirements-dev.txt": "left-pad==1.0.0\n"})
+    found = _ingest_in(root, {"trivy.sarif": _trivy("requirements-dev.txt", secret=False,
+                                                    text=text)})
+    assert [evidence.path_context(finding) for finding in found] == [None]
+
+
 def test_a_reviewer_cannot_write_the_gate_marker_on_its_own_finding(tmp_path, monkeypatch):
     """An agent CRITICAL that said `gate: {eligible: false}` of itself was published so,
     on a row that failed the gate."""

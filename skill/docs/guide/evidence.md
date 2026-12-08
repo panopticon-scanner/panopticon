@@ -49,7 +49,17 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   carries `tool_evidence.uri_base: "outside"` and is never matched against a lock (a `uriBaseId` the
   run never defines, such as semgrep's `%SRCROOT%`, is read as no base), and neither is a path that
   is not plain (a scheme, `%`, `?`, `#`, a backslash, a control character); and a Trivy
-  record is matched only when Trivy itself tagged it a vulnerability. Gate-eligible.
+  record is matched only when Trivy itself tagged it a vulnerability, by the package and the
+  installed version its advisory record holds (#3824: each on its own line of Trivy's message, read
+  before any display limit; a message in another form names no package). An advisory in which
+  redaction masked the rule id, the package, the version or the record is never confirmed here,
+  from any scanner, even where a lock spells the mask out; and a package at a Python lock is
+  matched only when it is an ASCII PEP 508 project name, so `acme-lib` followed by U+212A is not
+  the project's `acme-libk` (#3824). Nor is one whose record does not hold its rule id, package
+  and version whole: a value past the 2,000-character display limit is shown cut and left out of
+  the record, so what followed the cut cannot be checked. A rule id that reads as a cut one (it
+  ends in `…` or is over the limit) is refused whatever the record holds, because an alias can be
+  written as exactly that text. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;

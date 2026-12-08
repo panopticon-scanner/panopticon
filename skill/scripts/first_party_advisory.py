@@ -52,7 +52,7 @@ import os
 import re
 import tomllib
 
-from scripts import evidence, safe_write
+from scripts import evidence, redact, safe_write
 from scripts.tools import ADVISORY_ADAPTERS
 from scripts.tools.base import INERT_CUT, inert_text
 from scripts.tools.sarif_utils import VULNERABILITY_KIND
@@ -90,8 +90,6 @@ LOCK_ECOSYSTEMS = {"Cargo.lock": "crates.io",
 # may omit it; osv-scanner always sets one, so its absence is malformed input.
 ADAPTERS_WITHOUT_ECOSYSTEM = frozenset({"trivy", "pip-audit", "npm-audit", "bundler-audit",
                                         "cargo-audit", "dependency-check"})
-_TRIVY_PACKAGE = re.compile(
-    r"(?:^|\s)Package:\s*(\S+)\s+Installed Version:\s*(\S+)(?:\s|$)")
 _DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 _MISSING = object()
 
@@ -997,7 +995,13 @@ def _ecosystem_agrees(tool, tool_evidence, lock_name):
 
 
 def _advisory_package(finding):
-    """Return the advisory's package/version, including Trivy's SARIF prose."""
+    """The advisory's (package, version), else None.
+
+    An advisory adapter names both in `tool_evidence`. Trivy's are the ones its
+    adapter parsed once, from the raw message, into the advisory record (#3773), and
+    are read from there (#3824). They used to be parsed a second time here, from the
+    title: a message already cut at the display limit, by a looser pattern. A record
+    that is unreadable, or holds no package or no version, gives None."""
     tool_evidence = finding.get("tool_evidence")
     tool_evidence = tool_evidence if isinstance(tool_evidence, dict) else {}
     name = tool_evidence.get("package_name")
@@ -1006,13 +1010,28 @@ def _advisory_package(finding):
         return name, version
     if evidence.tool_name(finding) != "trivy":
         return None
-    title = finding.get("title")
-    match = _TRIVY_PACKAGE.search(title) if isinstance(title, str) else None
-    return (match.group(1), match.group(2)) if match else None
+    return evidence.advisory_release(finding)
 
 
 #: The advisory's (package, version), for a caller outside this module (#3755).
 advisory_package = _advisory_package
+
+
+def _masked(finding):
+    """Whether redaction changed, or would change, anything this finding carries as
+    its advisory record (#3824 gate 1).
+
+    A scanner's capture is redacted as it is written, so a mask here may once have
+    been any text: `[REDACTED_TOKEN]` is not an advisory id, and a version that ends
+    in one is not the lock's version, even where a hostile lock spells the mask out.
+    Such a finding is never confirmed here, at any message length and from any
+    adapter. It stays with the advisor, as the grouping keeps it apart from every
+    other record (`advisory_groups._masked`, the same rule).
+
+    The record is all that needs reading, and only because the caller has first
+    held the finding's rule id, package and version to it
+    (`evidence.advisory_names_whole`): each is in the record, whole (gate 2)."""
+    return redact.masked("\n".join(evidence.carried_advisory_text(finding) or []))
 
 
 def _unstable_decided(cache: IngestCache, lock_path, origins):
@@ -1067,7 +1086,12 @@ def _mark_finding(finding, target_root, cache):
     if tool == "trivy" and tool_evidence.get("kind") != VULNERABILITY_KIND:
         return
     package = _advisory_package(finding)
-    if package is None:
+    # #3824 gate 2: the mask check reads what the finding carries, and a rule id past
+    # the display limit is carried cut, with whatever followed the cut gone. A
+    # finding whose rule id, package or version the record does not hold whole is
+    # never confirmed here.
+    if (package is None or not evidence.advisory_names_whole(finding, package)
+            or _masked(finding)):
         return
     lock_path = _lock_path(target_root, finding, FIRST_PARTY_LOCKS)
     if lock_path is None:
@@ -1085,6 +1109,12 @@ def _mark_finding(finding, target_root, cache):
             if os.path.dirname(lock_path) != target_root or tool not in NPM_INSTALLED_VERSION_TOOLS:
                 return
             ecosystem, member = "Python", "workspace/path package"
+            # #3824 gate 1: PEP 503 folds case, and `str.lower` folds more than ASCII
+            # (U+212A KELVIN SIGN lowers to `k`), so a name that is not a PEP 508
+            # project name would be matched against another project's entry. The
+            # lock's own names are held to the same rule (`_python_package_origins`).
+            if not _pep508_name(package[0]):
+                return
             key = (_pep503(package[0]), package[1])
             origins = _python_package_origins(lock_path, target_root, cache).get(key, set())
         else:

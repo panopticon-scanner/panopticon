@@ -86,6 +86,12 @@ def _raw_advisory_finding(*, path="Cargo.lock", source="tool:osv-scanner",
         tool_evidence["kind"] = "vulnerability"
     if kind is not None:
         tool_evidence["kind"] = kind
+    if isinstance(package, str) and package and isinstance(version, str) and version:
+        # #3824 gate 2: the marker confirms only what the adapter's record holds
+        # whole, as every advisory adapter writes one.
+        tool_evidence["advisory_record"] = {
+            "kind": "vulnerability", "ids": ["RUSTSEC-2099-0001"],
+            "package": package, "version": version}
     return {
         "id": "OS-001",
         "title": "%s %s: RUSTSEC-2099-0001" % (package, version),
@@ -2447,6 +2453,9 @@ class TestTheAdvisoryEcosystemMustAgreeWithItsLock(unittest.TestCase):
                 "vulnerable_versions": package[1]}
         if source == "tool:trivy":
             body["kind"] = "vulnerability"             # #3765: as Trivy reports one
+        body["advisory_record"] = {                    # #3824 gate 2: as each adapter writes
+            "kind": "vulnerability", "ids": ["GHSA-xxxx-yyyy-zzzz"],
+            "package": package[0], "version": package[1]}
         body.update(tool_evidence)
         return {"id": "OS-001", "title": "%s %s: GHSA-xxxx-yyyy-zzzz" % package,
                 "source": source, "severity": "MEDIUM", "confidence": "CERTAIN",
