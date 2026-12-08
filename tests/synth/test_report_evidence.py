@@ -15,6 +15,10 @@ from tests._test_helpers import only
 from tests.synth.helpers import _agentic, _VERDICT_STATUS
 
 
+#: `summary.counts.advisories` (#3748) of a run in which no scanner advisory was joined.
+NO_ADVISORIES = {"counted": 0, "rows": 0, "over_bound_groups": 0, "over_bound_records": 0,
+                 "counted_records": 0, "masked_records": 0}
+
 class TestEvidenceReport(unittest.TestCase):
     def _report(self, findings, verdicts=None, gate_unverified=False, fail_on="high"):
         return report_mod.build_report(report_mod.ReportInputs(
@@ -923,7 +927,7 @@ class TestAConfirmedFindingIsNotAbsorbed(unittest.TestCase):
                     self.assertEqual(self._fates(report), [
                         ("decoy critical", "CRITICAL", "rejected"),
                         ("honest high", "HIGH", "advisor_confirmed")])
-                    self.assertEqual(report["summary"]["counts"], {"active": 1, "discarded": 1, "total": 2})
+                    self.assertEqual(report["summary"]["counts"], {"active": 1, "discarded": 1, "total": 2, "advisories": NO_ADVISORIES})
 
     def test_no_non_confirmed_survivor_absorbs_a_confirmed_member(self):
         for decoy, status in (("NEEDS_MORE_INFO", "needs_more_info"), (None, "unverified")):
@@ -1073,7 +1077,7 @@ class TestADiscardedSurvivorGivesBackItsMembers(unittest.TestCase):
                                       ("real", "findings", "unverified")], self._fates(report))
                     # It was: PASS, with `real` in neither list.
                     self.assertEqual("INCONCLUSIVE", report["summary"]["gate"])
-                    self.assertEqual({"active": 1, "discarded": 1, "total": 2},
+                    self.assertEqual({"active": 1, "discarded": 1, "total": 2, "advisories": NO_ADVISORIES},
                                      report["summary"]["counts"])
                     self.assertEqual(1, report["meta"]["coverage"]["verdicts"]["unanswered"])
 
@@ -1441,7 +1445,7 @@ class TestAClaimGivesBackTheScannerLinesItCarried(unittest.TestCase):
                     self.assertEqual("INCONCLUSIVE", report["summary"]["gate"])
                     self.assertEqual(alone["summary"]["gate"], report["summary"]["gate"])
                     self.assertIs(False, report["summary"]["coverage_certified"])
-                    self.assertEqual({"active": 1, "discarded": 1, "total": 2},
+                    self.assertEqual({"active": 1, "discarded": 1, "total": 2, "advisories": NO_ADVISORIES},
                                      report["summary"]["counts"])
 
     def test_an_unsure_claim_beside_the_returned_scanner_finding_shows_each_hit_once(self):

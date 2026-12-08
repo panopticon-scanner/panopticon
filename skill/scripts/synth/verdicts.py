@@ -94,6 +94,9 @@ class Resolved:
     # holds them -- so they are carried separately rather than partitioned out
     # of one of those lists. `[]` outside redteam; #3269's two reasons never enter.
     gated_suppressed: list = field(default_factory=list)
+    # #3748: what `advisory_groups.assign` left unjoined over this run's scanner
+    # records, as the summary discloses it.
+    advisories_unjoined: dict = field(default_factory=dict)
     # #3750: active findings in the gate's scope that would count if an advisor
     # confirmed them (not rejected, not kept out by #3755's path rule), and do not
     # count now. `grading.if_confirmed` restates health and the letter with them.
@@ -1040,7 +1043,11 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
     ingested_tools = [f for f in fs.findings
                       if isinstance(f, dict) and evidence_mod.is_tool_sourced(f)]
     ocrdb_bundle = ocrdb.load_bundle()
-    findings, integration_findings = corroborate_mod.prepare_for_queue(fs.findings, ocrdb_bundle)
+    # #3748: the grouping is made here, once, and kept: the report discloses what it
+    # left unjoined, beside the counts that read its labels.
+    assignment = advisory_groups.assign(fs.findings)
+    findings, integration_findings = corroborate_mod.prepare_for_queue(
+        fs.findings, ocrdb_bundle, assignment)
     absorbed_into = _absorbed_into(findings)
     catalog = fs.catalog if fs.catalog is not None else load_cwe_catalog()
     ocrdb_coverage = codes_mod.validate_finding_codes(findings, ocrdb_bundle)
@@ -1112,4 +1119,5 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
                     unanswered_tools=matches.unanswered_tools if _verify_owed(fs) else 0,
                     gated_suppressed=gated, suppressed_not_gated=suppressed_not_gated,
                     context_not_gated=context_not_gated,
-                    unknown_severity_ids=unknown_severity)
+                    unknown_severity_ids=unknown_severity,
+                    advisories_unjoined=assignment.unjoined())

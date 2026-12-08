@@ -389,9 +389,7 @@ def _is_advisory(finding):
     tool = evidence_mod.tool_name(finding)
     if tool in ADVISORY_ADAPTERS:
         return True
-    return (tool == "trivy"
-            and evidence_mod._tool_evidence(finding).get("kind") != SECRET_KIND
-            and first_party_advisory.advisory_package(finding) is not None)
+    return tool == "trivy" and first_party_advisory.advisory_package(finding) is not None
 
 
 def _dev_only(rel):

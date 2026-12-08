@@ -64,6 +64,11 @@ IDS_MAX = evidence.ADVISORY_IDS_MAX
 #: The stamp `assign` leaves on a finding: its group. Private, stripped before the
 #: report (`synth.report.assemble`), and read only through `group_of`.
 GROUP_FIELD = "_advisory_group"
+#: The second stamp `assign` leaves (#3748): which advisory the finding is counted as.
+#: Private too; the report publishes it as `advisory` (`synth.report.assemble`), and
+#: it is read only through `advisory_of`.
+LABEL_FIELD = "_advisory"
+PUBLIC_LABEL = "advisory"
 #: One release and a common id; one whole record; the same two for a first-party one.
 RELEASE_PREFIX, RECORD_PREFIX, OWN_PREFIX = "adv-", "rec-", "own-"
 #: A record its scanner located outside the scan mount (#3765): a pool, as `own-` is.
@@ -72,7 +77,7 @@ OUTSIDE_PREFIX = "out-"
 PEP440, RAW = "pep440", "raw"
 _PYPI = "PyPI"
 #: Every mask `redact` writes starts so (pinned by tests/test_advisory_groups.py).
-_MASK = "[REDACTED"
+_MASK = redact.MASK
 
 
 def _digest(*parts):
@@ -122,8 +127,7 @@ def _masked(finding, carried):
     texts.append(str(evidence.tool_rule_id(finding) or ""))
     texts.append(evidence.artifact_term(finding) or "")
     texts.append(str((location.get("file") if isinstance(location, dict) else "") or ""))
-    joined = "\n".join(texts)
-    return _MASK in joined or redact.redact(joined) != joined
+    return redact.masked("\n".join(texts))
 
 
 def _pool(finding):
@@ -165,7 +169,7 @@ def _shown(finding):
     redacted (the driver's list is not, and synthesis's is; redaction of a redacted
     text changes nothing, so both read the same)."""
     shown = redact.redact_tree({key: value for key, value in finding.items()
-                                if key != GROUP_FIELD})
+                                if key not in (GROUP_FIELD, LABEL_FIELD)})
     return json.dumps(shown, sort_keys=True, ensure_ascii=True, default=str)
 
 
@@ -207,11 +211,55 @@ class Assignment:
     """What `assign` decided: each finding's group, and what was left unjoined."""
 
     def __init__(self):
+        self.assigned: set[int] = set()         # id() of each finding `assign` went over
         self.groups: dict[int, str] = {}        # id(finding) -> its group
+        self.labels: dict[int, str] = {}        # id(finding) -> its advisory (#3748)
+        self.read: dict[int, str | None] = {}   # id(finding) -> what was read of it (`_read`)
         self.over_bound_groups = 0              # connected groups over `IDS_MAX` ids
         self.over_bound_records = 0             # the records in them, plus the next
         self.counted_records = 0                # records whose adapter counted its ids
         self.masked_records = 0                 # records redaction changed (`_masked`)
+
+    def is_of(self, findings):
+        """Whether these findings carry exactly the stamps this assignment gave them:
+        the same findings, in any order, none added, no stamp changed since, and
+        nothing the assignment read of a finding changed since (`_read`)."""
+        seen = set()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            seen.add(id(finding))
+            if (id(finding) not in self.assigned
+                    or finding.get(GROUP_FIELD) != self.groups.get(id(finding))
+                    or finding.get(LABEL_FIELD) != self.labels.get(id(finding))
+                    or _read(finding) != self.read.get(id(finding))):
+                return False
+        return seen == self.assigned
+
+    def unjoined(self):
+        """What was left unjoined, as the report discloses it (#3748): scanner
+        records that each stand alone, so each is counted by itself."""
+        return {"over_bound_groups": self.over_bound_groups,
+                "over_bound_records": self.over_bound_records,
+                "counted_records": self.counted_records,
+                "masked_records": self.masked_records}
+
+
+def _read(finding):
+    """What an assignment read of one finding to decide its group and its advisory,
+    as one text, or None for a finding that carries no record: the record as it is
+    carried, the rule id, the artifact, the file and the pool (#3840 r2). A finding
+    in which any of these changed after `assign` no longer has the stamps it would
+    be given, and `Assignment.is_of` refuses it."""
+    if evidence.carried_advisory_text(finding) is None:
+        return None
+    tool_evidence = finding.get("tool_evidence")
+    location = finding.get("location")
+    return json.dumps(
+        [tool_evidence.get(evidence.ADVISORY_RECORD) if isinstance(tool_evidence, dict) else None,
+         evidence.tool_rule_id(finding), evidence.artifact_term(finding),
+         location.get("file") if isinstance(location, dict) else None, _pool(finding)],
+        sort_keys=True, ensure_ascii=True, default=str)
 
 
 def _plan(findings):
@@ -223,6 +271,7 @@ def _plan(findings):
     for finding in findings:
         if not isinstance(finding, dict):
             continue
+        plan.read[id(finding)] = _read(finding)
         carried = evidence.carried_advisory_text(finding)
         if carried is None:
             continue
@@ -245,6 +294,13 @@ def _plan(findings):
             plan.over_bound_groups += 1
             plan.over_bound_records += len(group)
             alone.update(group)
+        elif distinct:
+            # #3748: what the headline counts once. The same advisory, by the first
+            # rule alone: every package, version, scanner, file and pool it was
+            # reported against. A digest of its ids, and never the ids.
+            label = _digest("advisory-", *sorted(distinct))
+            for index in group:
+                plan.labels[id(carrying[index][0])] = label
     pools: dict[tuple, list[int]] = {}
     for index, (finding, record) in enumerate(carrying):
         own = _pool(finding)
@@ -291,12 +347,33 @@ def assign(findings):
     for finding in findings:
         if not isinstance(finding, dict):
             continue
+        plan.assigned.add(id(finding))
         group = plan.groups.get(id(finding))
         if group is None:
             finding.pop(GROUP_FIELD, None)
         else:
             finding[GROUP_FIELD] = group
+        label = plan.labels.get(id(finding))
+        if label is None:
+            finding.pop(LABEL_FIELD, None)
+        else:
+            finding[LABEL_FIELD] = label
     return plan
+
+
+def advisory_of(finding):
+    """The advisory a finding is counted as (#3748), or None: 16 hex characters that
+    every finding of one advisory shares, across packages, versions, scanners, files
+    and pools.
+
+    Only the stamp `assign` left, on a finding that carries a record. A finding with
+    no ids, a masked one, and one in a group over the bound have none: each is
+    counted by itself, as every finding was before, so a count made with these can
+    only be lower than the number of rows."""
+    if evidence.carried_advisory_text(finding) is None:
+        return None
+    stamped = finding.get(LABEL_FIELD)
+    return stamped if isinstance(stamped, str) and stamped else None
 
 
 def group_of(finding):

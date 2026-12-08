@@ -340,6 +340,13 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
         f.pop(evidence_mod.CELL_DOMAIN_FIELD, None)
         f.pop("_repo_root", None)
         f.pop(advisory_groups.GROUP_FIELD, None)
+        # #3748: the advisory a row is counted as, published. Only the grouping's own
+        # stamp: a value that came in under the public name is not one.
+        label = advisory_groups.advisory_of(f)
+        f.pop(advisory_groups.LABEL_FIELD, None)
+        f.pop(advisory_groups.PUBLIC_LABEL, None)
+        if label is not None:
+            f[advisory_groups.PUBLIC_LABEL] = label
         if "cvss" in f and f["cvss"] in (None, "", {}):
             del f["cvss"]          # #3162: an empty score is no score -- unscored, not malformed
         _fill_category(f, resolved.ocrdb_bundle)
