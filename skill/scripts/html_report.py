@@ -1172,6 +1172,7 @@ def _render_compare_summary(label, report):
 </div>
 <div class="health-basis">{_escape(health_basis.rendered_note(summary.get('health')))}</div>{delta_note}
 <div class="stat-minis">{stat_cards}</div>
+{_render_compare_counts_note(summary)}
 {host_caps}
 {carve_out}
 {excluded_tools}
@@ -1250,13 +1251,17 @@ def _render_compare_findings(matches):
 """
 
 
-def _render_bar_chart(rows, color_class_fn, title):
+def _render_bar_chart(rows, color_class_fn, title, held=None):
     """Render a horizontal bar chart from (label, count) rows.
+
+    `held` (#3840 r2) is the report's rows per label, for a chart whose counts are
+    not rows: a label whose count differs from its rows shows both, `0 (2 rows)`.
 
     Bar width is the category's share of the total (0-100%), not max-normalized,
     so a bar's length reads as an absolute percentage of all findings rather than
     relative to the largest category. The exact share is on the row's tooltip."""
     row_html = []
+    held = held or {}
     if rows:
         total = sum(count for _, count in rows) or 1
         for label, count in rows:
@@ -1267,7 +1272,7 @@ def _render_bar_chart(rows, color_class_fn, title):
                 f"<div class='chart-bar-wrap'>"
                 f"<div class='chart-bar {color_class_fn(label)}' style='width: {pct:.1f}%'></div>"
                 f"</div>"
-                f"<span class='chart-value'>{count}</span>"
+                f"<span class='chart-value'>{count}{_rows_beside(count, held.get(label))}</span>"
                 f"</div>"
             )
     return f"""
@@ -1290,6 +1295,71 @@ def _render_gate_legend(roles):
             "confirmed findings and are what the gate verdict is made of.</div>")
 
 
+def _advisory_counts(summary):
+    """`summary.counts.advisories` (#3748), or None for a report written before it,
+    whose `stats` counts rows."""
+    counts = summary.get("counts") if isinstance(summary, dict) else None
+    block = counts.get("advisories") if isinstance(counts, dict) else None
+    return block if isinstance(block, dict) else None
+
+
+def _render_compare_counts_note(summary):
+    """Under one compare panel's severity counts, what they count (#3840 review). A
+    report from before #3748 counts rows and one from after counts an advisory once,
+    so the same findings read lower in the newer panel with nothing to say why."""
+    block = _advisory_counts(summary)
+    if block is None:
+        counts = summary.get("counts") if isinstance(summary, dict) else None
+        if isinstance(counts, dict) and "advisories" in counts:
+            return ""          # a block that is not an object says nothing either way
+        return ("<div class='gate-legend'>These counts are rows: this report was written "
+                "before an advisory was counted once (#3748).</div>")
+    counted, rows = block.get("counted"), block.get("rows")
+    if isinstance(counted, int) and isinstance(rows, int) and rows > counted:
+        return ("<div class='gate-legend'>%s advisory(ies) are reported in %s rows; each is "
+                "counted once, at its highest severity.</div>" % (_escape(counted), _escape(rows)))
+    return ""
+
+
+def _render_advisory_note(findings, summary):
+    """#3748: under the cards, what they counted once: each advisory reported in more
+    than one of the report's rows, with its rows. Empty when every finding was counted
+    by itself."""
+    counts = (summary.get("counts") or {}).get("advisories") if isinstance(summary, dict) else None
+    counts = counts if isinstance(counts, dict) else {}
+    rows: dict[str, list[dict]] = {}
+    for finding in findings if isinstance(findings, list) else []:
+        label = finding.get("advisory") if isinstance(finding, dict) else None
+        if isinstance(label, str) and label:
+            rows.setdefault(label, []).append(finding)
+    shared = sorted(
+        ((min((_SEV_ORDER.index(str(m.get("severity"))) if str(m.get("severity")) in _SEV_ORDER
+               else len(_SEV_ORDER)) for m in members), label, members)
+         for label, members in rows.items() if len(members) > 1),
+        key=lambda row: row[:2])
+    parts = []
+    if shared:
+        items = "".join(
+            "<li><code>%s</code> %s, %d rows: %s</li>" % (
+                _escape(label),
+                _escape(_SEV_ORDER[place] if place < len(_SEV_ORDER) else "unknown"),
+                len(members), ", ".join(_escape(m.get("id")) for m in members))
+            for place, label, members in shared)
+        parts.append(
+            "<div class='gate-legend'>%s advisory(ies) are reported in %s rows; each is "
+            "counted once above, at its highest severity.<ul>%s</ul></div>" % (
+                _escape(counts.get("counted", 0)), _escape(counts.get("rows", 0)), items))
+    alone = [(name, counts.get(key)) for key, name in (
+        ("over_bound_records", "in a set over the 32-id bound"),
+        ("counted_records", "naming more than 32 ids"),
+        ("masked_records", "masked by redaction")) if counts.get(key)]
+    if alone:
+        parts.append("<div class='gate-legend'>Scanner records counted by themselves: %s.</div>"
+                     % ", ".join("%s %s" % (_escape(count), _escape(name))
+                                 for name, count in alone))
+    return "\n".join(parts)
+
+
 def _gate_card_class(sev, roles):
     """The gate-reach class for one severity card, or "" when --fail-on leaves
     this level out of play entirely."""
@@ -1301,7 +1371,7 @@ def _gate_card_class(sev, roles):
 
 
 def _gate_card_mark(sev, roles, count):
-    """The text half of the gate mark. Colour alone would not survive a
+    """The text half of the gate mark. `count` is the level's active ROWS. Colour alone would not survive a
     colourblind reader or a black-and-white print, and this is the field that
     says whether a build breaks.
 
@@ -1317,14 +1387,32 @@ def _gate_card_mark(sev, roles, count):
     return ""
 
 
+def _rows_text(rows):
+    return "%d row%s" % (rows, "" if rows == 1 else "s")
+
+
+def _rows_beside(count, rows):
+    """` (2 rows)` beside a count that is not its level's rows, else nothing."""
+    return " (%s)" % _rows_text(rows) if isinstance(rows, int) and rows != count else ""
+
+
 def _render_dashboard(report):
     summary = report.get("summary", {})
     stats = summary.get("stats", {})
     roles = summary.get("gate_severities") or {}
     cards = []
+    findings = report.get("findings", [])
+    # #3840 review: whether a level holds anything is read off its ROWS. `stats`
+    # counts an advisory once (#3748), so a level can count 0 and hold rows.
+    held = {sev: 0 for sev in _SEV_ORDER}
+    for finding in findings if isinstance(findings, list) else []:
+        if isinstance(finding, dict) and finding.get("severity") in held:
+            held[finding["severity"]] += 1
     for sev in _SEV_ORDER:
         count = int(stats.get(sev.lower(), 0)) if isinstance(stats, dict) else 0
-        mark = _gate_card_mark(sev, roles, count)
+        mark = _gate_card_mark(sev, roles, held[sev])
+        if held[sev] != count:
+            mark = "%s; %s" % (_rows_text(held[sev]), mark) if mark else _rows_text(held[sev])
         mark_html = (f"<div class='stat-gate'>{_escape(mark)}</div>" if mark
                      else "<div class='stat-gate stat-gate-spacer'></div>")
         cards.append(
@@ -1337,13 +1425,12 @@ def _render_dashboard(report):
     top = summary.get("top_issues", [])[:3]
     top_list = "\n".join(f"<li>{_escape(t)}</li>" for t in top) or "<li>None</li>"
 
-    findings = report.get("findings", [])
     severity_rows = [(sev, int(stats.get(sev.lower(), 0))) for sev in _SEV_ORDER]
     panel_rows = list(_panel_counts(findings).items())
     category_rows = _top_category_counts(findings)
 
     charts = "\n".join([
-        _render_bar_chart(severity_rows, _severity_class, "Findings by severity"),
+        _render_bar_chart(severity_rows, _severity_class, "Findings by severity", held),
         _render_bar_chart(panel_rows, _panel_class, "Findings by panel"),
         _render_bar_chart(category_rows, lambda _: "sev-info", "Top finding categories"),
     ])
@@ -1353,6 +1440,7 @@ def _render_dashboard(report):
 <h2>Dashboard</h2>
 <div class="stats">{stat_cards}</div>
 {_render_gate_legend(roles)}
+{_render_advisory_note(findings, summary)}
 {charts}
 {_render_heatmap(report)}
 <h3>Top issues</h3>

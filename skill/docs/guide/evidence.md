@@ -87,7 +87,16 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   scan mount (`tool_evidence.uri_base`, #3765) is never asked about with one located in the tree,
   though both name one path: an advisor can reject the outside one for a reason that is true only
   there. That holds for a scanner finding with no advisory record too: an outside hit and an in-tree
-  hit of one rule at one path are two findings. A verdict that lands unloadable (a
+  hit of one rule at one path are two findings. The severity counts are a third thing (#3748): one
+  advisory, meaning scanner findings whose advisory ids overlap, is counted once in `summary.stats`
+  at the highest severity among its active rows, whatever packages, versions, scanners, files and
+  pools reported it. Its rows stay, each with its own answer, and each carries the same `advisory`
+  value (a digest of the ids). `summary.counts.advisories` reconciles the count with the rows and
+  says how many records were counted by themselves: masked, or over the 32-id bound. The gate,
+  the health score and `evidence_stats` still read rows, and so do the gate marks beside the
+  counts: a level that counts 0 and holds rows says so (`HIGH: 0 (2 rows)`). The values are made
+  over every scanner record, so a rejected row can still join two advisories in the count; the
+  count is for display, and no verdict or gate reads it. A verdict that lands unloadable (a
   parse/schema failure surfaced at
   `meta.coverage.verdicts.unloadable`, never silently dropped) and forces `INCONCLUSIVE` — lost
   verify coverage never certifies a clean gate (#979). That count includes a bad entry inside a

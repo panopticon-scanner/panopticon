@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **The severity counts count an advisory once, however many rows report it (#3748, the third
+  part of #3773).** One advisory reported by two scanners against a workspace sub-package and
+  the root was three CRITICAL rows and a headline of three criticals. The rows stay, each with
+  its own advisor answer. `summary.stats`, the terminal summary's Findings block and the page's
+  severity cards now count the advisory once, at the highest severity among its active rows.
+  - **What one advisory is.** Scanner findings whose advisory ids overlap, closed transitively,
+    across packages, versions, scanners, files and pools (first-party, outside the scan mount):
+    the first rule of `advisory_groups`, which is the only place that decides it. Each such
+    row carries the same `advisory` value, a 16-hex digest of the ids and never the ids.
+  - **What is counted by itself, as before.** A finding with no advisory record or no ids, one
+    whose record redaction masked, and one in a set over the 32-id bound carry no `advisory`
+    value. So the counts can only be lower than the number of rows, and equal it when no
+    advisory is reported twice.
+  - **Output change:** `summary.stats` can read lower than `summary.counts.active`.
+    `summary.counts.advisories` reconciles the two (`counted` advisories in `rows` rows) and
+    publishes what the grouping left unjoined, which no report field carried before:
+    `over_bound_groups`, `over_bound_records`, `counted_records` and `masked_records`.
+    Scanner findings gain `advisory`. The terminal summary and the page list the rows of each
+    advisory that was counted once, and say how many records were counted by themselves.
+  - **The gate marks beside the counts read rows.** An advisory with one CRITICAL row and two
+    HIGH rows is counted under CRITICAL alone. "In play, none found" and "fails the gate" are
+    decided from the rows a level holds, and a level whose count and rows differ shows both
+    (`HIGH: 0 (2 rows)`), so a level never reads as clear, or as failing with a count of 0,
+    against its own rows. The `--compare` page says, under each report's counts, when they
+    are rows (a report written before this change) and when advisories were counted once.
+  - **What does not change:** the rows, their ids, fingerprints and verdicts; the gate and
+    `gate_severities`; `evidence_stats`; `counts.active`, `discarded` and `total`; and the
+    health score and the letter, which still weigh every row. An agent's own finding of the
+    same advisory still stands beside it.
 - **The first-party marker reads a Trivy finding's package and version from its advisory
   record, not from its title (#3824).** The adapter parses both once, from Trivy's raw
   message, into `tool_evidence.advisory_record` (#3773). The marker parsed them a second

@@ -876,7 +876,7 @@ find = {"severity": "HIGH", "panel": "code", "title": "t", "_group": "App",
         "location": {"file": "app.py"}}
 resolved = types.SimpleNamespace(
     gate_eligible=[find], active=[find], rejected=[], findings=[find],
-    verdict_unloadable=[], unanswered_gate=0)
+    verdict_unloadable=[], unanswered_gate=0, advisories_unjoined={})
 reconciled = types.SimpleNamespace(
     groups_meta=[{"name": "App", "files": ["app.py"], "parent": "App"}],
     panels_incomplete=[], tools_absent=[], tools_network_excluded=[], integrity_ok=True,
@@ -992,7 +992,7 @@ class TestNoReviewCellAnsweredReadsUnknown(unittest.TestCase):
                   "location": {"file": "app.py"}} for i, sev in enumerate(severities)]
         resolved = types.SimpleNamespace(
             gate_eligible=found, active=found, rejected=[], findings=found,
-            verdict_unloadable=[], unanswered_gate=0)
+            verdict_unloadable=[], unanswered_gate=0, advisories_unjoined={})
         audit = {"missing_floor": [] if reviewed else [["App", "SEC"]],
                  "planned_pairs": [["App", "SEC"]], "reviewed": [list(p) for p in reviewed]}
         reconciled = types.SimpleNamespace(

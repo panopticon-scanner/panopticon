@@ -148,17 +148,80 @@ def _shortfall_suffix(summary):
     is held back for undone verify work, said beside the health score (#3672)."""
     return "".join("; " + tool_base.inert_text(r) for r in shortfall_list(summary))
 
-def _render_severity_block(stats, roles, gate_eligible_stats=None):
+def advisory_rows(findings):
+    """#3748: the advisories reported in more than one of a report's active rows
+    (`findings`), worst first: [(label, severity, [row ids])]. Read off the rows' own
+    `advisory` values."""
+    rows: dict[str, list[dict]] = {}
+    for finding in findings or []:
+        label = finding.get("advisory") if isinstance(finding, dict) else None
+        if isinstance(label, str) and label:
+            rows.setdefault(label, []).append(finding)
+    place = {sev: index for index, sev in enumerate(findings_mod.SEV_ORDER)}
+    shared = []
+    for label, members in rows.items():
+        if len(members) > 1:
+            worst = min((str(m.get("severity")) for m in members),
+                        key=lambda sev: place.get(sev, len(place)))
+            shared.append((label, worst, [str(m.get("id")) for m in members]))
+    return sorted(shared, key=lambda row: (place.get(row[1], len(place)), row[0]))
+
+
+def _render_advisories(findings, summary):
+    """The lines under the severity block that say what it counted once (#3748), or
+    none when every finding was counted by itself."""
+    counts = (summary.get("counts") or {}).get("advisories") or {}
+    lines = []
+    shared = advisory_rows(findings)
+    if shared:
+        lines += ["**Advisories counted once:** %d advisory(ies) are reported in %d rows; each is "
+                  "counted once above, at its highest severity" % (
+                      counts.get("counted", 0), counts.get("rows", 0)), ""]
+        lines += ["- `%s` %s, %d rows: %s" % (
+            label, tool_base.inert_text(worst), len(ids),
+            ", ".join(tool_base.inert_text(one) for one in ids)) for label, worst, ids in shared]
+        lines.append("")
+    alone = [(name, counts.get(key, 0)) for key, name in (
+        ("over_bound_records", "in a set over the 32-id bound"),
+        ("counted_records", "naming more than 32 ids"),
+        ("masked_records", "masked by redaction")) if counts.get(key)]
+    if alone:
+        lines += ["**Advisories not joined:** scanner records counted by themselves: %s" % ", ".join(
+            "%d %s" % (count, name) for name, count in alone), ""]
+    return lines
+
+
+def rows_by_severity(findings):
+    """How many of a report's active rows (`findings`) sit at each severity. Since
+    #3748 `summary.stats` counts an advisory once, so this is what says whether a
+    level holds any row at all."""
+    rows = {sev: 0 for sev in findings_mod.SEV_ORDER}
+    for finding in findings or []:
+        sev = finding.get("severity") if isinstance(finding, dict) else None
+        if sev in rows:
+            rows[sev] += 1
+    return rows
+
+
+def _render_severity_block(stats, roles, gate_eligible_stats=None, rows=None):
     """The severity distribution with the gate's reach marked on it.
 
     A bare distribution does not say which levels can actually fail a build --
     that depends entirely on --fail-on, which lives elsewhere in the report. So
     each level is annotated with its gate role, and the threshold is named.
 
-    Counts stay the ACTIVE population (unchanged, and what `stats` reports); the
-    ROLES come from the gate-eligible set. Where a level is in play, has active
-    findings, but none of them confirmed, both facts are shown -- that is a level
-    that looks alarming and cannot gate, and hiding either half misleads.
+    Counts are `stats`: the ACTIVE population, an advisory counted once at its
+    highest severity (#3748). The ROLES come from the gate-eligible set. Where a
+    level is in play, has active findings, but none of them confirmed, both facts are
+    shown -- that is a level that looks alarming and cannot gate, and hiding either
+    half misleads.
+
+    `rows` (`rows_by_severity`) is how many active ROWS each level holds, and it,
+    not the count, says whether anything was found there: an advisory with a CRITICAL
+    row and two HIGH rows is counted under CRITICAL alone, and HIGH read `0, in play,
+    none found`, or `0, FAILS THE GATE` once a HIGH row was confirmed (#3840 review).
+    A level whose rows and count differ shows both. Without `rows` (a caller with no
+    rows to hand) the count stands for them, as it did.
     """
     roles = roles or {}
     contributing = set(roles.get("contributing") or [])
@@ -168,11 +231,14 @@ def _render_severity_block(stats, roles, gate_eligible_stats=None):
     lines = [head, ""]
     for sev in findings_mod.SEV_ORDER:
         count = stats.get(sev.lower(), 0)
+        held = count if rows is None else rows.get(sev, 0)
         label = "%s: %d" % (sev, count)
+        if held != count:
+            label += " (%d row%s)" % (held, "" if held == 1 else "s")
         if sev in contributing:
             lines.append("- **%s** \u2014 %s" % (label, grading_mod._GATE_ROLE_NOTE["contributing"]))
         elif sev in in_play:
-            note = ("in play, none found" if not count
+            note = ("in play, none found" if not held
                     else grading_mod._GATE_ROLE_NOTE["in_play"])
             lines.append("- **%s** \u2014 %s" % (label, note))
         else:
@@ -557,8 +623,10 @@ def render_summary(report):
           else []),
         "**Health basis:** %s" % tool_base.inert_text(basis_note),
         "",
-    ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities")) + [
+    ] + _render_severity_block(s.get("stats") or {}, s.get("gate_severities"),
+                               rows=rows_by_severity(report["findings"])) + [
         "",
+    ] + _render_advisories(report["findings"], s) + [
         "**Evidence:** %s" % ", ".join(
             "%s %d" % (k, v) for k, v in s["evidence_stats"].items() if v),
         "",

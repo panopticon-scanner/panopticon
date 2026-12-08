@@ -415,7 +415,8 @@ def _tool_verify_entry(review_root, manifest, queue_id, finding, host, lift=None
     if isinstance(finding, dict):
         # The controller's own carriers are not part of the claim (#3773).
         finding = {key: value for key, value in finding.items()
-                   if key not in (COVERS_FIELD, advisory_groups.GROUP_FIELD)}
+                   if key not in (COVERS_FIELD, advisory_groups.GROUP_FIELD,
+                                  advisory_groups.LABEL_FIELD)}
     safe_finding = finding
     if isinstance(finding, dict) and isinstance(finding.get("location"), dict):
         safe_finding = dict(finding)
