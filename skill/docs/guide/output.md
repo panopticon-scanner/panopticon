@@ -333,6 +333,13 @@ exempting it from the gate would have made corrupting one byte of a target-writa
 cheapest way to turn an INCONCLUSIVE run into a PASS on identical findings. An ABSENT manifest when
 no run-bound tool ingest was requested (a pre-#1031 run, `--no-tools`) is a different fact and keeps
 the scout-derived gate.
+A manifest that binds a capture from a scanner it did not select takes the same path (#3842). The
+runner writes captures for the scanners it selected and for no others, so a capture that was read
+and whose scanner the manifest neither selected nor lists in `excluded_scope` is reported in
+`meta.integrity.tools_manifest_invalid`, whatever the capture holds; the CI gate (`security_gate`)
+refuses the same capture as "unexpected scanner output". And a capture that was read and could not
+be used is lost coverage (`produced_unusable`) whoever selected its scanner, one from an
+`excluded_scope` scanner included.
 **A scout file that cannot be read is an integrity failure (#3780).** With no tools manifest, the
 scanners the scouts asked for are the only required set. A `scout-*.json` whose request cannot be
 told (the read or parse fails, the content is not an object, or `tools` is there and is not a

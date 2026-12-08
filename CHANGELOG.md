@@ -20,6 +20,22 @@
     certify. It now fails the capture in the same way, whatever results the run holds
     (`the scanner reported a failed execution at runs[0].invocations[0]`). A run with no
     `invocations`, or whose invocation leaves the flag out, is read as before.
+  - **A capture that cannot be used is lost coverage whoever selected its scanner.** The
+    report counted lost coverage for the scanners its tools manifest selected and for no
+    others. Once the whole capture fails, a capture the manifest binds and did not select, or
+    lists in `excluded_scope`, could hold a confirmed CRITICAL beside one unreadable result
+    and leave a certified PASS where main reports FAIL. Such a capture is now
+    `produced_unusable` in the report and a coverage failure in the CI gate. The report also
+    applies the CI gate's "unexpected scanner output" rule: a capture from a scanner the
+    manifest neither selected nor lists in `excluded_scope`, whatever it holds, is named in
+    `meta.integrity.tools_manifest_invalid`, the gate is INCONCLUSIVE unless a finding
+    already fails it, and coverage is not certified. The runner writes no such manifest.
+  - **The Semgrep Dockerfile merge no longer repairs a `results` that is `null`.** It read
+    one as absent and wrote `[]` in its place, so the same capture was `failed` in a tree with
+    no Dockerfile variant and a clean scan in a tree with one. The merge is now declined, the
+    primary capture is kept as Semgrep wrote it, and it is `failed` in both. A second pass
+    with such a `results` is declined too, and is no longer read as a pass that found
+    nothing: the capture reads as partial.
   - **Three pins moved.** A run or a result that could not be read used to be passed over,
     and the results beside it were kept. It now costs the whole capture, the readable results
     with it. `test_ingest_dir_tolerant_of_structural_garbage`,

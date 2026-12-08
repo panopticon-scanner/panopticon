@@ -858,10 +858,12 @@ def network_exclusions(manifest):
 
 
 def lost_required_coverage(manifest, dispositions):
-    """Selected scanners that did not deliver usable coverage, with reasons.
+    """Scanners that did not deliver usable coverage, with reasons: the selected
+    ones, and any other whose capture was read and could not be used.
 
-    Returns an ordered ``{tool: {"kind": "absent"|"unusable", "reason": str}}``
-    in the manifest's own selection order. This is the single definition of
+    Returns an ordered ``{tool: {"kind": "absent"|"unusable", "reason": str}}``:
+    the selected scanners in the manifest's own order, then the others by name.
+    This is the single definition of
     "required coverage we did not get", shared by the CI gate
     (`security_gate.evaluate`) and the report's tool axis -- #1512 existed
     because those two had separate answers and the report's was derived from the
@@ -880,6 +882,14 @@ def lost_required_coverage(manifest, dispositions):
     either: #1335 judged it separately as a no-surface disclosure
     (`produced_noscan`, non-gating), and folding it in here would silently
     re-gate it.
+
+    A capture that was read and could not be used is `unusable` whoever selected
+    its scanner (#3842): one from a scanner the manifest lists as out of scope, or
+    does not list at all. The runner writes no capture for such a scanner, so the
+    manifest and the capture disagree, and what the capture held is lost. This
+    cost nothing while a capture that was unreadable in part still gave up its
+    readable findings. Since #3842 it gives up none, and a capture holding a
+    CRITICAL beside one unreadable result left a clean, certified scan.
     """
     missing = set(manifest.get("missing") or [])
     lost = {}
@@ -890,6 +900,13 @@ def lost_required_coverage(manifest, dispositions):
         if name in missing or disposition is None:
             lost[name] = {"kind": "absent", "reason": "no output"}
         elif disposition.get("status") == "failed":
+            lost[name] = {"kind": "unusable",
+                          "reason": disposition.get("reason") or "failed"}
+    for name in sorted(dispositions or {}):
+        disposition = dispositions[name]
+        # A registered adapter's: a file with no adapter is not scanner output.
+        if (name not in lost and name in ADAPTERS and isinstance(disposition, dict)
+                and disposition.get("status") == "failed"):
             lost[name] = {"kind": "unusable",
                           "reason": disposition.get("reason") or "failed"}
     lost.update({name: {"kind": "network", "reason": reason}

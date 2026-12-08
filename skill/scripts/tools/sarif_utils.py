@@ -648,7 +648,9 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
       no results, as the roslyn-secguard adapter reads it);
     - a result that is not an object;
     - a result that is an object and cannot be converted: a location that is
-      null, a `message` that is a string, a `ruleId` that is null.
+      null, a `message` that has a value and is not an object (the empty string
+      included; a result may leave `message` out or give it as null), a `ruleId`
+      that is null.
 
     Each of these used to be passed over, and the results beside it were kept.
     But a capture holding nothing else converted to no findings, the ingest
@@ -737,7 +739,14 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                     cites["cwe"] = cwes
                 if cves:
                     cites["cve"] = cves
-                title_text = (res.get("message", {}) or {}).get("text", res.get("ruleId", "finding"))
+                # A `message` that has a value is an object. `or {}` used to stand
+                # in for one that was "", 0, false or an empty list, so the empty
+                # string converted where any other string failed the capture (#3844
+                # gate run 1). A result with no message, the key left out or null,
+                # is titled by its rule as before; #3825 pins the null one for Trivy.
+                message = res.get("message")
+                title_text = ({} if message is None else message).get(
+                    "text", res.get("ruleId", "finding"))
                 # The rule id, inert for the ARTIFACT but NOT for the lookups
                 # above: `rules_index` and NOISE_RULES key on what the SARIF
                 # actually said. A null rule id stays null -- `evidence.

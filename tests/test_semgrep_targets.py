@@ -631,6 +631,18 @@ MALFORMED = {
 }
 
 
+#: #3842: a `results` that is there and is not a list. The shared converter fails such
+#: a capture. The merge used to write `[]` over the first of these.
+NOT_A_LIST = (("null", None), ("false", False), ("an object", {}), ("a string", "none"))
+
+
+def _with_results(covered, results):
+    """A pass's capture with `results` in place of its list of results."""
+    doc = _dockerfile_capture(covered)
+    doc["runs"][0]["results"] = results
+    return doc
+
+
 class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
     """#3713. The result identity goes into a set. A wrong-typed `message.text`,
     `ruleId` or `startLine` raised `TypeError: unhashable` there, and a `region` that
@@ -690,6 +702,36 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
         merged = json.loads(st.merge_sarif(self._doc(nowhere), self._doc(nowhere)))
         self.assertEqual(2, len(merged["runs"][0]["results"]))
 
+    def test_the_merge_writes_no_list_over_a_results_that_is_not_one(self):
+        """#3842. A `null` one read as absent: the merge put `[]` there, and a capture
+        the converter fails came out of the merge as one it converts."""
+        good = self._doc(_located())
+        docker = json.dumps(_dockerfile_capture(True)).encode()
+        declined = (None, st.DECLINED_NOT_MERGEABLE)
+        for label, results in NOT_A_LIST:
+            bad = json.dumps(_with_results(False, results)).encode()
+            with self.subTest(label, where="primary"):
+                self.assertEqual(declined, st.merge_sarif_detailed(bad, docker))
+            with self.subTest(label, where="second pass"):
+                self.assertEqual(declined, st.merge_sarif_detailed(
+                    good, json.dumps(_with_results(True, results)).encode()))
+            with self.subTest(label, where="a later run of the primary"):
+                two = json.loads(good)
+                two["runs"].append(json.loads(bad)["runs"][0])
+                self.assertEqual(declined, st.merge_sarif_detailed(
+                    json.dumps(two).encode(), docker))
+        # A run that leaves `results` out has no results, as the converter reads it,
+        # and still folds.
+        absent = _dockerfile_capture(False)
+        del absent["runs"][0]["results"]
+        for where, pair in (("primary", (json.dumps(absent).encode(), docker)),
+                            ("second pass", (docker, json.dumps(absent).encode()))):
+            with self.subTest("results left out", where=where):
+                merged = json.loads(st.merge_sarif(*pair))
+                self.assertEqual(
+                    ["dockerfile.security.last-user-is-root.last-user-is-root"],
+                    [result["ruleId"] for result in merged["runs"][0]["results"]])
+
 
 class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
     """#3713, end to end through `run_tools.run_tools` over a tree with a Dockerfile
@@ -699,9 +741,10 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
     FIXTURE = TestDockerfileVariantCoverage.FIXTURE
 
     def _run(self, primary_extra=None, docker_extra=None, patch=None, fail_docker=False,
-             docker_doc=None, preset=None):
+             docker_doc=None, preset=None, primary_doc=None):
         """`preset`: what Semgrep's own output carries, in both passes, at the key
-        that says a merge was declined."""
+        that says a merge was declined. `primary_doc` and `docker_doc`: the whole of
+        what a pass writes."""
         seen = []
 
         def runner(cmd, **_kwargs):
@@ -714,6 +757,8 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 docker_extra if docker_only else primary_extra] if r is not None]
             if not docker_only:
                 doc["runs"][0]["results"].insert(0, _located())
+                if primary_doc is not None:
+                    doc = primary_doc
             elif docker_doc is not None:
                 doc = docker_doc
             if preset is not None:
@@ -812,6 +857,12 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         doc = _dockerfile_capture(False)
         doc["runs"][0]["results"] += [extra]
         doc["runs"][0]["results"].insert(0, _located())
+        return TestAMalformedResultNeverLeavesTheCapture._ingested_once(doc)
+
+    @staticmethod
+    def _ingested_once(doc):
+        """The ingest's record of `doc` as the whole capture: what a tree with no
+        Dockerfile variant, where Semgrep runs once, hands the ingest."""
         with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(io.StringIO()):
             with open(os.path.join(out, "semgrep.sarif"), "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)
@@ -848,6 +899,42 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 summary = TestDockerfileVariantCoverage._report([], run["disposition"])["summary"]
                 self.assertEqual(("INCONCLUSIVE", False),
                                  (summary["gate"], summary["coverage_certified"]))
+
+    def test_a_primary_whose_results_is_not_a_list_fails_in_both_kinds_of_tree(self):
+        """#3713's two trees again (#3844 gate run 1). The converter fails a capture
+        whose `results` is there and is not a list. The merge read a `null` one as
+        absent and wrote `[]` there, so the same primary capture was `failed` where
+        Semgrep ran once and a clean scan where it ran twice. The merge repairs no
+        shape now: it is declined, the primary is kept as Semgrep wrote it, and the
+        converter fails it in both."""
+        failed = {"status": "failed", "findings": 0,
+                  "reason": "unparseable: semgrep: expected an array at runs[0].results"}
+        for label, results in NOT_A_LIST:
+            with self.subTest(label):
+                primary = _with_results(False, results)
+                run = self._run(primary_doc=primary)
+                self._assert_the_run_went_on(run)
+                kept = run["capture"]["runs"][0]
+                # Nothing was written over it, and the second pass was not folded in.
+                self.assertEqual(json.dumps(results), json.dumps(kept["results"]))
+                self.assertEqual(st.DECLINED_NOT_MERGEABLE,
+                                 kept["properties"][st.MERGE_DECLINED_KEY])
+                self.assertEqual((failed, failed),
+                                 (run["disposition"], self._ingested_once(primary)))
+                self.assertEqual([], run["findings"])
+                summary = TestDockerfileVariantCoverage._report([], run["disposition"])["summary"]
+                self.assertEqual(("INCONCLUSIVE", False),
+                                 (summary["gate"], summary["coverage_certified"]))
+
+    def test_a_second_pass_whose_results_is_not_a_list_is_not_a_pass_that_found_nothing(self):
+        """The same shape in the Dockerfile-only pass. A `null` there folded in as a
+        pass with no results, and the variant read as analyzed and clean."""
+        for label, results in NOT_A_LIST:
+            with self.subTest(label):
+                run = self._run(docker_doc=_with_results(True, results))
+                self._assert_the_run_went_on(run)
+                self._assert_the_primary_was_kept_as_partial(run, st.DECLINED_NOT_MERGEABLE)
+                self.assertEqual("ok", run["disposition"]["status"])
 
     def test_each_way_a_second_pass_is_not_folded_in_has_its_own_word(self):
         patch = unittest.mock.patch

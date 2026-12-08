@@ -1218,7 +1218,7 @@
             },
             "tools_manifest_invalid": {
               "type": ["string", "null"],
-              "description": "#1644/#2070: this run's tools-manifest.json could not be read or cannot bind its exact output receipt to the current run — the reason, else null. With the runner's selected set or receipt untrusted, tool coverage cannot be certified; this sinking integrity fact forces INCONCLUSIVE unless a finding already forces FAIL. An absent manifest stays benign only when no run-bound tool ingest was requested. Other optional malformed fields are repaired at the read (see meta.tools.sanitized / network)."
+              "description": "#1644/#2070: this run's tools-manifest.json could not be read or cannot bind its exact output receipt to the current run — the reason, else null. With the runner's selected set or receipt untrusted, tool coverage cannot be certified; this sinking integrity fact forces INCONCLUSIVE unless a finding already forces FAIL. An absent manifest stays benign only when no run-bound tool ingest was requested. #3842: also set, with the scanners named, when a capture that was read comes from a scanner the manifest neither selected nor lists as out of scope, whatever the capture holds (security_gate's \"unexpected scanner output\"); the runner writes no capture for such a scanner. Other optional malformed fields are repaired at the read (see meta.tools.sanitized / network)."
             },
             "tools_dir_unlistable": {
               "type": ["string", "null"],

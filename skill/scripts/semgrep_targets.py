@@ -342,6 +342,23 @@ def _run_list(run, field):
     return value if isinstance(value, list) else None
 
 
+def _run_results(run):
+    """The run's mutable `results` list, creating one for a run that leaves the key
+    out. None for a `results` that is there and is not a list, `null` included.
+
+    #3842: the shared converter fails a capture whose `results` is present and not a
+    list. `_run_list` read a `null` one as absent and wrote `[]` in its place, so the
+    merged capture converted: the same primary capture was `failed` in a tree with no
+    Dockerfile variant and a clean scan in a tree with one. The merge repairs no
+    shape. It declines this one, the primary is kept as it is, and the converter
+    fails it in both trees, which is what #3713 asks of them. A second pass with
+    such a `results` is declined too, and is not read as a pass that found nothing."""
+    if "results" not in run:
+        run["results"] = []
+    value = run["results"]
+    return value if isinstance(value, list) else None
+
+
 def _run_rules(run):
     """The driver's rule list, or None when the run cannot be merged safely."""
     try:
@@ -365,8 +382,8 @@ def _merge_run(target, source, seen):
     """Fold one Semgrep run into ``target`` without losing its evidence. None when it
     is folded, else the `DECLINED_*` word for why it cannot be."""
     target_rules, source_rules = _run_rules(target), _run_rules(source)
-    target_results = _run_list(target, "results")
-    source_results = _run_list(source, "results")
+    target_results = _run_results(target)
+    source_results = _run_results(source)
     target_invocations = _run_list(target, "invocations")
     source_invocations = _run_list(source, "invocations")
     if any(value is None for value in (
@@ -444,9 +461,11 @@ def merge_sarif_detailed(primary, dockerfile):
     file witness is summed when every source run carries one, otherwise removed
     rather than publishing a lower bound as an exact count.
 
-    Never raises. It declines a document that is not SARIF with runs, and (#3713)
-    a result in either pass whose identity cannot be compared. The caller then
-    keeps the primary capture as it is, which reads as partial.
+    Never raises. It declines a document that is not SARIF with runs, (#3713) a
+    result in either pass whose identity cannot be compared, and (#3842) a run in
+    either pass whose `results` is there and is not a list, `null` included
+    (`_run_results`). The caller then keeps the primary capture as it is, which
+    reads as partial.
     """
     try:
         doc = json.loads(depth_checked(primary))
@@ -473,7 +492,7 @@ def merge_sarif_detailed(primary, dockerfile):
         counts.append(count)
 
     target = runs[0]
-    target_results = _run_list(target, "results")
+    target_results = _run_results(target)
     if target_results is None or not all(isinstance(result, dict)
                                          for result in target_results):
         return None, DECLINED_NOT_MERGEABLE

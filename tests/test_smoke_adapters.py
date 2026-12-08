@@ -296,6 +296,15 @@ class TestCheckSemgrepScan(unittest.TestCase):
         ok, msg = sa.check_semgrep_scan(runner=_runner(0, b'{"runs": []}'))
         self.assertTrue(ok, msg)
 
+    def test_json_that_is_not_an_object_fails_and_raises_nothing(self):
+        # #3844 gate run 1: output that parses and is no object has no `runs` to ask
+        # for. The check says so in its own words, and no AttributeError leaves it.
+        for output in (b"[]", b"null", b"true", b"0", b'"runs"', b'[{"runs": []}]'):
+            with self.subTest(output=output):
+                ok, msg = sa.check_semgrep_scan(runner=_runner(0, output))
+                self.assertIs(ok, False)
+                self.assertEqual(msg, "semgrep scan: output JSON is not SARIF (no 'runs' list)")
+
     def test_unexpected_exit_code_fails(self):
         ok, msg = sa.check_semgrep_scan(
             runner=_runner(2, b"", b"fatal: bad rule syntax"))

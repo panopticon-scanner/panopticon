@@ -1920,6 +1920,65 @@ class TestManifestlessCertification(unittest.TestCase):
                          report["meta"]["coverage"]["divergence"]["tools"])
         self.assertEqual(2, rc)
 
+    def test_a_receipt_that_binds_a_capture_nobody_selected_does_not_certify(self):
+        # #3844 gate run 1. The receipt names the capture, so it is read: this is
+        # not the unbound capture above. The manifest selected Bandit alone, and the
+        # runner writes no capture for a scanner it did not select. `security_gate`
+        # calls that unexpected scanner output and refuses it; the report took it.
+        # Since #3842 a capture that cannot be read whole gives up no finding, so
+        # one holding a CRITICAL beside an unreadable result read PASS, certified.
+        manifest = {"schema_version": 1, "run_id": "rid-1", "selected": ["bandit"],
+                    "produced": ["bandit", "trivy"], "missing": [],
+                    "outputs": ["bandit.sarif", "trivy.sarif"]}
+        critical = {"ruleId": "CVE-2099-1", "level": "error",
+                    "message": {"text": "Vulnerability CVE-2099-1"},
+                    "locations": [{"physicalLocation": {
+                        "artifactLocation": {"uri": "package-lock.json"}}}]}
+
+        def trivy(*results):
+            return json.dumps({"version": "2.1.0", "runs": [{
+                "tool": {"driver": {"name": "Trivy", "rules": [{
+                    "id": "CVE-2099-1", "properties": {"security-severity": "9.8"}}]}},
+                "results": list(results)}]}).encode()
+        reason = "tools-manifest.json binds output from a scanner it did not select: trivy"
+        for label, capture, status in (
+                ("the critical, then a result that cannot be read", trivy(critical, None),
+                 "failed"),
+                ("a result that cannot be read, then the critical", trivy(None, critical),
+                 "failed"),
+                ("torn", b'{"runs": [', "failed"),
+                ("clean", trivy(), "empty")):
+            with self.subTest(capture=label), tempfile.TemporaryDirectory() as d:
+                rc, report, _err = self._run(
+                    d, {"bandit.sarif": self.EMPTY_SARIF, "trivy.sarif": capture},
+                    extra=("--run-id", "rid-1"), manifest=manifest)
+                integrity = report["meta"]["integrity"]
+                self.assertEqual(reason, integrity["tools_manifest_invalid"])
+                self.assertEqual([], integrity["unbound_tool_outputs"])
+                self.assertEqual(status, report["meta"]["coverage"]["adapters"]["trivy"]["status"])
+                self.assertFalse(report["summary"]["coverage_certified"])
+                self.assertEqual("INCONCLUSIVE", report["summary"]["gate"])
+                self.assertEqual(2, rc)
+                # The summary says why, in the line every sinking integrity key has.
+                self.assertIn("TOOLS MANIFEST UNREADABLE/INVALID", self.stdout.getvalue())
+                self.assertIn(reason, self.stdout.getvalue())
+        # The control: the same captures, with Trivy selected, are judged on what they
+        # hold. A clean pair certifies, and a capture that cannot be read is Trivy's
+        # lost coverage and nothing is said against the manifest.
+        selected = dict(manifest, selected=["bandit", "trivy"])
+        for capture, certified, divergence in (
+                (trivy(), True, {}), (trivy(critical, None), False,
+                                      {"trivy": "produced_unusable"})):
+            with self.subTest(selected=True, certified=certified), \
+                    tempfile.TemporaryDirectory() as d:
+                rc, report, _err = self._run(
+                    d, {"bandit.sarif": self.EMPTY_SARIF, "trivy.sarif": capture},
+                    extra=("--run-id", "rid-1"), manifest=selected)
+                self.assertIsNone(report["meta"]["integrity"]["tools_manifest_invalid"])
+                self.assertEqual(certified, report["summary"]["coverage_certified"])
+                self.assertEqual(divergence, report["meta"]["coverage"]["divergence"]["tools"])
+                self.assertEqual(0 if certified else 2, rc)
+
 
 class TestAScoutRequestThatCannotBeRead(unittest.TestCase):
     """#3780. With no tools manifest the scouts' requests are the only required set. A

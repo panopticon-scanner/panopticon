@@ -330,9 +330,12 @@ def _failed_at(run, invocation):
         run, invocation)
 
 
-# One level down: a list of runs is there, and a part of it cannot be read. Each of
-# these converted to no findings (or to the readable ones beside it). The first sixteen
-# said nothing; the last four printed the capture's rule id and the error.
+# One level down: a list of runs is there, and a part of it cannot be read. A run or a
+# result that was not an object, and a `results` that was not a list, were passed over
+# and said nothing. A run whose rules cannot be indexed failed, with Python's error text
+# as the reason. A result that could not be converted was skipped, and the capture's
+# rule id and the error were printed. A `message` that was the empty string or an empty
+# list converted, titled by its rule id.
 NESTED = (
     ("a run that is null", {"runs": [None]}, "expected an object at runs[0]"),
     ("a run that is false", {"runs": [False]}, "expected an object at runs[0]"),
@@ -356,6 +359,8 @@ NESTED = (
      "expected an object at " + _result_at(0, 1)),
     ("a run whose tool is null", {"runs": [{"tool": None, "results": []}]},
      "could not read runs[0]"),
+    ("a run whose rules are a number",
+     {"runs": [{"tool": {"driver": {"rules": 7}}, "results": []}]}, "could not read runs[0]"),
     # An object, and still not a result this converter can convert.
     ("a result whose location is null",
      _one_run({"ruleId": "private capture", "locations": [None]}),
@@ -368,6 +373,14 @@ NESTED = (
      "could not read " + _result_at(0, 0)),
     ("a result whose rule id is null", _one_run({"ruleId": None}),
      "could not read " + _result_at(0, 0)),
+    ("a result whose rule id is an object", _one_run({"ruleId": {"id": "private capture"}}),
+     "could not read " + _result_at(0, 0)),
+    # A `message` that has a value is an object. A non-empty string failed the capture
+    # and the empty one did not (#3844 gate run 1); nor did an empty list.
+    ("a result whose message is the empty string", _one_run({"ruleId": "R1", "message": ""}),
+     "could not read " + _result_at(0, 0)),
+    ("a result whose message is an empty list",
+     _one_run(_READABLE, {"ruleId": "R1", "message": []}), "could not read " + _result_at(0, 1)),
 )
 _SAID_FAILED, _SAID_FINE = {"executionSuccessful": False}, {"executionSuccessful": True}
 # A capture that reads well, whose scanner says the run failed. The converter never
@@ -470,7 +483,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                           {"runs": "private capture"}])
         labels = [label for label, _document, _message in REFUSED]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 20, 5))
+        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 24, 5))
 
     def test_the_converter_refuses_the_capture_and_names_the_place(self):
         for tool in SARIF_TOOLS:
@@ -541,10 +554,12 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         # valid empty capture #2105 made it for roslyn-secguard. A run may leave
         # `results` out, as that adapter reads it too.
         # A run that says it succeeded, or says nothing, is read as it always was. So is
-        # a flag that is not the boolean `false`: only the scanner's own word counts.
+        # a flag that is not the boolean `false`: only the scanner's own word counts. So
+        # is an `invocations` that is no list, a number included: nothing is iterated.
         said_nothing = [{"invocations": value, "results": []} for value in (
             [_SAID_FINE], [], [{}], [{"executionSuccessful": None}],
-            [{"executionSuccessful": "false"}], [{"executionSuccessful": 0}], [None], "none")]
+            [{"executionSuccessful": "false"}], [{"executionSuccessful": 0}], [None], "none",
+            7)]
         for label, document in (("a run with no results", TRIVY_CLEAN),
                                 ("no runs", {"version": "2.1.0", "runs": []}),
                                 ("a run that leaves results out", {"runs": [{}]}),
@@ -574,6 +589,15 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         noise = _one_run(dict(_READABLE, ruleId="B101"), _READABLE)
         self.assertEqual([f["tool_evidence"]["rule_id"]
                           for f in su.sarif_to_findings(noise, "bandit", "g1", "BN")], ["R1"])
+        # A result with no message is titled by its rule: the key left out, an object
+        # with no text, or null (which #3825 pins for Trivy). Only a `message` that has
+        # a value and is not an object fails the capture.
+        untitled = _one_run({"ruleId": "R3"}, {"ruleId": "R4", "message": {}},
+                            {"ruleId": "R5", "message": None})
+        for tool in SARIF_TOOLS:
+            with self.subTest(tool=tool, document="no message"):
+                self.assertEqual([f["title"] for f in su.sarif_to_findings(
+                    untitled, tool, "g1", su.PREFIX[tool])], ["R3", "R4", "R5"])
 
     def test_a_vulnerable_capture_still_fails_the_gate(self):
         findings, dispositions, _ = self._ingest("trivy", json.dumps(TRIVY_VULNERABLE).encode())
@@ -591,6 +615,167 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         self.assertEqual(published["summary"]["gate"], "FAIL")
         self.assertEqual(published["meta"]["coverage"]["divergence"]["tools"], {})
         self.assertEqual(only(published["findings"])["severity"], "CRITICAL")
+
+
+class TestACaptureFromAScannerThatWasNotSelected(unittest.TestCase):
+    """#3844 gate run 1. Failing the whole capture opened a way to a clean scan that
+    main did not have. The report counted lost coverage for the scanners its manifest
+    selected and for no others. So a Trivy capture the manifest bound and did not
+    select, holding a confirmed CRITICAL beside one result that cannot be read, went
+    from FAIL to a certified PASS: the capture failed, its finding went with it, and
+    nobody was asked for Trivy's answer. The CI gate already refused that manifest
+    ("unexpected scanner output"). The report now refuses it too, and a capture that
+    could not be used is lost coverage for both, whoever selected its scanner."""
+
+    UNSELECTED = {"selected": ["bandit"], "produced": ["bandit", "trivy"], "missing": []}
+    OUT_OF_SCOPE = dict(UNSELECTED, excluded_scope=["trivy"])
+    SELECTED = dict(UNSELECTED, selected=["bandit", "trivy"])
+    NOT_SELECTED = "tools-manifest.json binds output from a scanner it did not select: trivy"
+
+    CRITICAL = only(only(TRIVY_VULNERABLE["runs"])["results"])
+    # The Gate 1 and Gate 4 captures, in both orders of the two results.
+    UNREADABLE = (("the critical, then a result that cannot be read", (CRITICAL, None), 1),
+                  ("a result that cannot be read, then the critical", (None, CRITICAL), 0))
+
+    @staticmethod
+    def _trivy(*results):
+        document = json.loads(json.dumps(TRIVY_VULNERABLE))
+        only(document["runs"])["results"] = list(results)
+        return document
+
+    def _run(self, manifest, captures):
+        """(the report, the CI gate's exit code, what it said) for one manifest over
+        these captures, with every finding they hold confirmed."""
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "captures"
+            tools.mkdir()
+            for name, document in captures.items():
+                (tools / name).write_text(json.dumps(document))
+            with contextlib.redirect_stderr(io.StringIO()):
+                findings, dispositions = ingest.ingest_dir_detailed(str(tools), "g1")
+            asked = [dict(finding) for finding in findings]
+            advisory_groups.assign(asked)
+            entries, cut = evidence.verify_queue_and_cut(asked)
+            self.assertEqual(cut, [])
+            verdicts = {slot["queue_id"]: {
+                "finding_id": slot["asks"], "covers": slot["covers"], "verdict": "CONFIRMED",
+                "reasoning": "the lock pins this release"} for slot in entries} or None
+            with contextlib.redirect_stderr(io.StringIO()):
+                published = report.build_report(report.ReportInputs(
+                    run=report.RunConfig(target="t", fail_on="high",
+                                         timestamp="2026-12-08T00:00:00Z"),
+                    findings=findings_mod.FindingSet(
+                        findings=findings, verdicts=verdicts,
+                        verdicts_supplied=verdicts is not None),
+                    plan=plan.PlanInputs(scout_requested=[]),
+                    tools=tool_axis.ToolAxis(
+                        manifest=manifest,
+                        tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
+                        dispositions=dispositions)))
+            written = Path(directory) / "manifest.json"
+            written.write_text(json.dumps(manifest))
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                code = gate.main(["--tools-dir", str(tools), "--manifest", str(written)])
+        return published, code, said.getvalue()
+
+    def _beside_bandit(self, manifest, trivy):
+        return self._run(manifest, {"bandit.sarif": TRIVY_CLEAN, "trivy.sarif": trivy})
+
+    @staticmethod
+    def _said(published):
+        """(gate, certified, the tools that diverged, why the manifest is not believed)."""
+        return (published["summary"]["gate"], published["summary"]["coverage_certified"],
+                published["meta"]["coverage"]["divergence"]["tools"],
+                published["meta"]["integrity"]["tools_manifest_invalid"])
+
+    def test_a_capture_that_cannot_be_read_is_not_a_clean_scan_whoever_selected_it(self):
+        for label, results, bad in self.UNREADABLE:
+            reason = _reason("trivy", "expected an object at " + _result_at(0, bad))
+            for where, manifest, said, unexpected in (
+                    ("not selected", self.UNSELECTED,
+                     ("INCONCLUSIVE", False, {}, self.NOT_SELECTED), True),
+                    ("out of scope", self.OUT_OF_SCOPE,
+                     ("INCONCLUSIVE", False, {"trivy": "produced_unusable"}, None), False),
+                    ("selected", self.SELECTED,
+                     ("INCONCLUSIVE", False, {"trivy": "produced_unusable"}, None), False)):
+                with self.subTest(capture=label, trivy=where):
+                    published, code, gate_said = self._beside_bandit(
+                        manifest, self._trivy(*results))
+                    self.assertEqual(self._said(published), said)
+                    self.assertEqual(published["findings"], [])
+                    self.assertEqual(published["meta"]["coverage"]["adapters"]["trivy"],
+                                     {"status": "failed", "findings": 0, "reason": reason})
+                    self.assertEqual(code, 2, gate_said)
+                    self.assertIn("security-gate: scanner coverage incomplete:", gate_said)
+                    self.assertIn("  - trivy: %s" % reason, gate_said)
+                    self.assertEqual("  - unexpected scanner output: trivy" in gate_said,
+                                     unexpected, gate_said)
+
+    def test_a_readable_capture_from_an_unselected_scanner_is_not_certified_either(self):
+        # The CI gate's rule, whatever the capture holds. Its findings are still
+        # reported, and a confirmed CRITICAL still fails the gate.
+        for label, trivy, gate_word, found in (
+                ("vulnerable", TRIVY_VULNERABLE, "FAIL", 1), ("clean", TRIVY_CLEAN,
+                                                              "INCONCLUSIVE", 0)):
+            with self.subTest(capture=label):
+                published, code, gate_said = self._beside_bandit(self.UNSELECTED, trivy)
+                self.assertEqual(self._said(published),
+                                 (gate_word, False, {}, self.NOT_SELECTED))
+                self.assertEqual(len(published["findings"]), found)
+                self.assertEqual(code, 2, gate_said)
+                self.assertIn("  - unexpected scanner output: trivy", gate_said)
+
+    def test_a_readable_capture_from_a_selected_or_out_of_scope_scanner_reads_as_it_did(self):
+        for where, manifest in (("selected", self.SELECTED), ("out of scope", self.OUT_OF_SCOPE)):
+            for label, trivy, said, code_wanted in (
+                    ("vulnerable", TRIVY_VULNERABLE, ("FAIL", True, {}, None), 1),
+                    ("clean", TRIVY_CLEAN, ("PASS", True, {}, None), 0)):
+                with self.subTest(trivy=where, capture=label):
+                    published, code, gate_said = self._beside_bandit(manifest, trivy)
+                    self.assertEqual(self._said(published), said)
+                    self.assertEqual(code, code_wanted, gate_said)
+
+    def test_a_file_with_no_adapter_is_not_a_scanner_the_manifest_left_out(self):
+        # A report or a note in the tools directory is ingested, has no adapter, and is
+        # recorded `failed`. It is not scanner output, so it is no capture the manifest
+        # failed to select and no coverage that was lost.
+        manifest = {"selected": ["bandit"], "produced": ["bandit"], "missing": []}
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "bandit.sarif").write_text(json.dumps(TRIVY_CLEAN))
+            (Path(directory) / "notes.json").write_text("{}")
+            with contextlib.redirect_stderr(io.StringIO()):
+                findings, dispositions = ingest.ingest_dir_detailed(directory, "g1")
+        self.assertEqual(dispositions["notes"], {"status": "failed", "findings": 0,
+                                                 "reason": "no registered adapter"})
+        self.assertEqual(ingest.lost_required_coverage(manifest, dispositions), {})
+        with contextlib.redirect_stderr(io.StringIO()):
+            published = report.build_report(report.ReportInputs(
+                run=report.RunConfig(target="t", fail_on="high",
+                                     timestamp="2026-12-08T00:00:00Z"),
+                findings=findings_mod.FindingSet(findings=findings),
+                plan=plan.PlanInputs(scout_requested=[]),
+                tools=tool_axis.ToolAxis(
+                    manifest=manifest,
+                    tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
+                    dispositions=dispositions)))
+        self.assertEqual(self._said(published), ("PASS", True, {}, None))
+
+    def test_lost_coverage_names_a_failed_capture_once_and_keeps_the_selection_order(self):
+        failed = {"status": "failed", "findings": 0, "reason": "unparseable: torn"}
+        dispositions = {"trivy": failed, "semgrep": dict(failed), "bandit": dict(failed),
+                        "gosec": {"status": "empty", "findings": 0},
+                        "gitleaks": {"status": "ok", "findings": 2}}
+        manifest = {"selected": ["semgrep", "gosec"], "excluded_scope": ["bandit"],
+                    "produced": sorted(dispositions), "missing": []}
+        unusable = {"kind": "unusable", "reason": "unparseable: torn"}
+        lost = ingest.lost_required_coverage(manifest, dispositions)
+        # The selected scanner first, then the others by name. A capture that was
+        # used is not lost, selected or not.
+        self.assertEqual(list(lost.items()),
+                         [("semgrep", unusable), ("bandit", unusable), ("trivy", unusable)])
+        # With no ingest there is nothing to judge a capture by.
+        self.assertEqual(ingest.lost_required_coverage({"selected": [], "missing": []}, None), {})
 
 
 if __name__ == "__main__":
