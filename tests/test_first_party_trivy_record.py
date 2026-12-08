@@ -11,12 +11,13 @@ import os
 import tempfile
 
 import copy
+import json
 
 import scripts.evidence as evidence
 import scripts.first_party_advisory as first_party_advisory
 import scripts.synth.findings as findings_mod
 import scripts.synth.report as report_mod
-from scripts.tools.base import INERT_TEXT_MAX
+from scripts.tools.base import INERT_CUT, INERT_TEXT_MAX, inert_text
 from tests.test_first_party_advisories import (
     NPM_MEMBER, PY_MEMBER, PY_REGISTRY, PY_ROOT, _UV_REGISTRY, _py_tree, _pyproject, _uv_entry)
 from tests.test_first_party_shared_readers import (
@@ -391,6 +392,60 @@ class TestAnIdentityThatIsNotSeenWholeIsNeverConfirmed(_Case):
                            _osv(package, "crates.io", "/src/Cargo.lock"))
         self.assert_first_party(findings)
 
+    def test_a_cut_rule_id_that_reads_as_one_of_its_aliases(self):
+        """Final review. The record keeps an alias written as 2,000 characters and
+        the cut's mark, which is what a longer rule id reads as once cut: the cut id
+        was then among the record's ids."""
+        self.assertEqual((INERT_TEXT_MAX, INERT_CUT),
+                         (evidence.RULE_ID_MAX, evidence.RULE_ID_CUT))
+        rules = {"a mask past the cut": "A" * 2100 + MASK,
+                 "an escape at the cut": "A" * 1998 + "\x1b" + "B" * 200 + MASK}
+
+        def osv(rule, alias, severity):
+            document = _osv(CARGO, "crates.io", "/src/Cargo.lock", severity=severity)
+            vuln = document["results"][0]["packages"][0]["vulnerabilities"][0]
+            vuln["id"], vuln["aliases"] = rule, [alias]
+            return "osv-scanner.json", document
+
+        def cargo_audit(rule, alias, severity):
+            cvss = {"LOW": None, "HIGH": {"score": 8.1}}[severity]
+            return "cargo-audit.json", {"vulnerabilities": {"list": [{
+                "advisory": {"id": rule, "aliases": [alias], "title": "affected", "cvss": cvss},
+                "package": {"name": NAME, "version": VERSION}, "versions": {}}]}}
+        for adapter in (osv, cargo_audit):
+            for name, rule in rules.items():
+                for severity in ("LOW", "HIGH"):
+                    with self.subTest(adapter=adapter.__name__, rule=name, severity=severity):
+                        shown = inert_text(rule)
+                        self.assertTrue(shown.endswith(INERT_CUT) and MASK not in shown)
+                        findings = _ingest(_tree(self, "Cargo.lock"), *adapter(rule, shown, severity))
+                        self.assertEqual(shown, evidence.tool_rule_id(findings[0]))
+                        self.assertEqual([shown], evidence.advisory_record(findings[0])["ids"])
+                        self.assertNotIn(MASK, json.dumps(findings[0]))
+                        self.assert_queued(findings, severity)
+            # The same report under an id of ordinary length is the project's own.
+            for severity in ("LOW", "HIGH"):
+                findings = _ingest(_tree(self, "Cargo.lock"),
+                                   *adapter("RUSTSEC-2099-0001", "CVE-2099-1", severity))
+                self.assertEqual(severity, findings[0]["severity"])
+                self.assertTrue(evidence.is_first_party_advisory(findings[0]))
+
+    def test_a_rule_id_that_reads_as_cut_is_refused_whatever_the_record_holds(self):
+        package = (NAME, VERSION)
+
+        def whole(rule, ids=None):
+            return evidence.advisory_names_whole(
+                {"source": "tool:osv-scanner", "tool_evidence": {
+                    "rule_id": rule, "advisory_record": {
+                        "kind": "vulnerability", "ids": sorted(ids or [rule]),
+                        "package": NAME, "version": VERSION}}}, package)
+        self.assertTrue(whole("X"))
+        self.assertTrue(whole("A" * INERT_TEXT_MAX))
+        self.assertTrue(whole("X" + INERT_CUT + "Y"))               # the mark inside an id
+        self.assertFalse(whole("A" * INERT_TEXT_MAX + INERT_CUT))    # as a cut id reads
+        self.assertFalse(whole("X" + INERT_CUT))                     # any id ending in the mark
+        self.assertFalse(whole("A" * (INERT_TEXT_MAX + 1)))          # over the limit, unmarked
+
     def test_the_record_must_hold_the_rule_id_and_the_pair(self):
         root = _tree(self, "Cargo.lock")
 
@@ -460,5 +515,8 @@ class TestTheConfirmationNamesWhatWasMatched(_Case):
             for path in (lock, "sub/" + lock):
                 self.assertEqual(member, evidence.first_party_member(
                     {"location": {"file": path}}))
+        # A path spelled with backslashes names the same lock.
+        self.assertEqual("npm package", evidence.first_party_member(
+            {"location": {"file": "sub\\package-lock.json"}}))
         for location in (None, {}, {"file": None}, {"file": "go.sum"}, {"file": "Cargo.lock.bak"}):
             self.assertEqual("package", evidence.first_party_member({"location": location}))
