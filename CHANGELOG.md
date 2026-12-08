@@ -23,7 +23,7 @@
   - A finding whose record is absent, or in a shape the report schema refuses, names no
     package, whatever its title says.
 
-  Two older faults on the same path are closed with it, for every scanner the marker reads:
+  Three older faults on the same path are closed with it, for every scanner the marker reads:
   - **A masked advisory is never confirmed as the project's own.** A scanner's capture is
     redacted as it is written, so a rule id of `[REDACTED_TOKEN]`, or a version that ends in
     one, may once have been anything. Such a finding was still confirmed with no advisor
@@ -34,6 +34,15 @@
     name was lowercased before it was checked, and U+212A (the Kelvin sign) lowercases to
     `k`, so `acme-lib` followed by it was confirmed as the project's own `acme-libk`. Only a
     PEP 508 project name is normalised and compared now.
+  - **An advisory is confirmed only when its record holds its rule id, package and version
+    whole.** A rule id longer than 2,000 characters is shown cut, and an id, package or
+    version that long is left out of the record, so a mask past the cut was not there to be
+    seen and the finding was confirmed. A finding whose rule id is not among its record's
+    ids, or whose package and version are not its record's, now stays with the advisor. So
+    does one with no readable record, or whose scanner named more than 32 ids.
+
+  And the confirmation's reasoning names what was matched: `Cargo member`, `npm package` or
+  `Python package`. It said `Cargo member` for all three.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every
   lock the marker reads (Cargo, npm, Python).

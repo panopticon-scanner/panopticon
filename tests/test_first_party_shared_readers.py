@@ -336,7 +336,10 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         finding = {"id": "OS-001", "title": "%s %s: X" % CARGO, "source": "tool:osv-scanner",
                    "location": {"file": "Cargo.lock", "line_start": 1},
                    "tool_evidence": {"rule_id": "X", "package_name": CARGO[0],
-                                     "vulnerable_versions": CARGO[1], "ecosystem": "crates.io"}}
+                                     "vulnerable_versions": CARGO[1], "ecosystem": "crates.io",
+                                     "advisory_record": {
+                                         "kind": "vulnerability", "ids": ["X"],
+                                         "package": CARGO[0], "version": CARGO[1]}}}
 
         cache = first_party_advisory.IngestCache()
         with self._during(lambda: os.utime(lock, ns=(1, 1))) as drain:
@@ -2229,7 +2232,7 @@ class TestATrivyRecordThatIsNotAVulnerability(_Case):
         title = "Package: %s\nInstalled Version: %s\nVulnerability X" % CARGO
 
         def origin(tool_evidence, source="tool:trivy"):
-            if source == "tool:trivy" and "package_name" not in tool_evidence:
+            if source != "tool:trivy" or "package_name" not in tool_evidence:
                 # #3824: the identity is the adapter's record, not the title.
                 tool_evidence["advisory_record"] = {
                     "kind": "vulnerability", "ids": ["X"],

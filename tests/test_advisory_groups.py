@@ -480,6 +480,7 @@ def test_only_the_grouping_module_reads_an_advisory_record():
             if name.endswith(".py"):
                 path = os.path.join(folder, name)
                 found = _calls(path, {"advisory_record", "advisory_release",
+                                      "advisory_names_whole",
                                       "has_release_identity", "release_key",
                                       "carried_advisory_text"})
                 if found:
@@ -496,7 +497,8 @@ def test_only_the_grouping_module_reads_an_advisory_record():
     # the record's field names in `evidence.py`), and asks whether redaction touched
     # the record. It builds no key from either, and the grouping module imports it,
     # so it cannot read them through that module.
-    assert readers["first_party_advisory.py"] == {"advisory_release", "carried_advisory_text"}
+    assert readers["first_party_advisory.py"] == {
+        "advisory_release", "advisory_names_whole", "carried_advisory_text"}
     for path in writers & set(readers):
         assert readers[path] == {"advisory_record"}, path
 

@@ -417,6 +417,27 @@ def advisory_record(finding):
     return copy
 
 
+#: What the first-party marker matched, by the lock it read (#3824 gate 2): the
+#: marker reads these locks and no others (`first_party_advisory.FIRST_PARTY_LOCKS`,
+#: held equal by tests/test_first_party_trivy_record.py).
+FIRST_PARTY_MEMBERS = {
+    "Cargo.lock": "Cargo member",
+    "package-lock.json": "npm package", "npm-shrinkwrap.json": "npm package",
+    "uv.lock": "Python package", "poetry.lock": "Python package",
+    "pdm.lock": "Python package",
+}
+
+
+def first_party_member(finding):
+    """`Cargo member`, `npm package` or `Python package`: what a first-party
+    advisory was matched against, read off the lock it is located at. The text
+    named Cargo for every ecosystem. A location that is none of the marker's locks
+    (a hand-built finding) is a plain `package`."""
+    name = location_of(finding).get("file")
+    base = name.replace("\\", "/").rsplit("/", 1)[-1] if isinstance(name, str) else ""
+    return FIRST_PARTY_MEMBERS.get(base, "package")
+
+
 def advisory_release(finding):
     """The (package, version) a readable advisory record names, else None (#3824).
 
@@ -427,6 +448,24 @@ def advisory_release(finding):
     record = advisory_record(finding) or {}
     package, version = record.get("package"), record.get("version")
     return (package, version) if package and version else None
+
+
+def advisory_names_whole(finding, package):
+    """Whether a readable advisory record names, whole, this finding's rule id and
+    exactly this (package, version) (#3824 gate 2).
+
+    The record's writer keeps a value only as its scanner wrote it: an id, package
+    or version the display limit would cut, or the neutralizer would change, is
+    dropped from the record, never carried changed. So a rule id that is not among
+    the record's ids, or a pair that is not the record's pair, is one this finding
+    shows cut or changed somewhere, or has no record to show at all. What was cut
+    away is not there to be read: a mask past the cut, say."""
+    record = advisory_record(finding)
+    if record is None:
+        return False
+    rule = tool_rule_id(finding)
+    return (isinstance(rule, str) and rule in record.get("ids", ())
+            and (record.get("package"), record.get("version")) == tuple(package))
 
 
 def carried_advisory_text(finding):
@@ -642,7 +681,8 @@ def derive_evidence(finding, verdict=None):
             "status": "tool_confirmed",
             "verified_by": origin,
             "reasoning": ("Advisory database matched the exact name and version "
-                          "of this project's in-tree publishable Cargo member."),
+                          "of this project's in-tree publishable %s."
+                          % first_party_member(finding)),
             "citation_quality": quality,
         }
 

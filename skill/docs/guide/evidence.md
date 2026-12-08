@@ -55,7 +55,9 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   redaction masked the rule id, the package, the version or the record is never confirmed here,
   from any scanner, even where a lock spells the mask out; and a package at a Python lock is
   matched only when it is an ASCII PEP 508 project name, so `acme-lib` followed by U+212A is not
-  the project's `acme-libk` (#3824). Gate-eligible.
+  the project's `acme-libk` (#3824). Nor is one whose record does not hold its rule id, package
+  and version whole: a value past the 2,000-character display limit is shown cut and left out of
+  the record, so what followed the cut cannot be checked. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;

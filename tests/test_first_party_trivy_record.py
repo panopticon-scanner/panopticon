@@ -10,11 +10,17 @@ Each change is pinned in both directions, through `ingest_dir`. Fixtures only.
 import os
 import tempfile
 
+import copy
+
 import scripts.evidence as evidence
 import scripts.first_party_advisory as first_party_advisory
+import scripts.synth.findings as findings_mod
+import scripts.synth.report as report_mod
+from scripts.tools.base import INERT_TEXT_MAX
 from tests.test_first_party_advisories import (
-    PY_REGISTRY, PY_ROOT, _UV_REGISTRY, _py_tree, _pyproject, _uv_entry)
-from tests.test_first_party_shared_readers import CARGO, _Case, _ingest, _osv, _tree, _trivy
+    NPM_MEMBER, PY_MEMBER, PY_REGISTRY, PY_ROOT, _UV_REGISTRY, _py_tree, _pyproject, _uv_entry)
+from tests.test_first_party_shared_readers import (
+    CARGO, _Case, _ingest, _osv, _tree, _trivy, _verdict)
 
 NAME, VERSION = CARGO
 NORMAL = "Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\nSeverity: LOW" % CARGO
@@ -314,3 +320,145 @@ class TestANameThatIsNotAProjectNameFoldsOntoNothing(_Case):
                     findings = _ingest(_py_k_tree(self), "trivy.sarif",
                                        _trivy(package, "uv.lock", text=_text(package, lead)))
                     self.assert_first_party(findings)
+
+
+class TestAnIdentityThatIsNotSeenWholeIsNeverConfirmed(_Case):
+    """Final gate run, items 1 and 2. The mask check read the rule id after the
+    display cut, and a record whose writer had dropped an oversized id: a mask past
+    the cut was not there to be seen, and the finding was confirmed with no advisor.
+    A finding whose rule id, package or version its record does not hold whole now
+    stays with the advisor."""
+
+    def assert_queued(self, findings, severity):
+        self.assertEqual(1, len(findings))
+        self.assertEqual(severity, findings[0]["severity"])
+        self.assertFalse(evidence.is_first_party_advisory(findings[0]))
+        self.assertNotIn("package_origin", findings[0]["tool_evidence"])
+        self.assertEqual(1, len(evidence.build_verify_queue(findings)[0]))
+        self.assertEqual(("INCONCLUSIVE", ["tool_reported"]), _verdict(findings))
+
+    def test_a_mask_past_the_cut_of_an_oversized_rule_id(self):
+        """The gate 1 and gate 4 probe: Trivy, a Cargo lock, LOW and HIGH."""
+        rule = "CVE-" + "a" * 2100 + MASK
+        for lead in ("", PAST_THE_CUT):
+            for severity, tags in (("LOW", {}), ("HIGH", HIGH)):
+                with self.subTest(long=bool(lead), severity=severity):
+                    document = _with_rule(
+                        _trivy(CARGO, "Cargo.lock", text=_text(CARGO, lead), **tags), rule)
+                    findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif", document)
+                    shown = evidence.tool_rule_id(findings[0])
+                    self.assertNotIn(MASK, shown)              # cut away, not there to read
+                    self.assertLess(len(shown), len(rule))
+                    self.assertNotIn(MASK, "".join(evidence.carried_advisory_text(findings[0])))
+                    self.assertEqual(CARGO, first_party_advisory.advisory_package(findings[0]))
+                    self.assert_queued(findings, severity)
+
+    def test_an_oversized_rule_id_with_no_mask_is_not_confirmed_either(self):
+        """What followed the cut is unknown, so the cut decides, not the mask."""
+        for size, whole in ((INERT_TEXT_MAX - 4, True), (INERT_TEXT_MAX - 3, False)):
+            with self.subTest(size=size):
+                rule = "CVE-" + "a" * size
+                findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif",
+                                   _with_rule(_trivy(CARGO, "Cargo.lock"), rule))
+                self.assertEqual(whole, evidence.tool_rule_id(findings[0]) == rule)
+                if whole:
+                    self.assert_first_party(findings)
+                else:
+                    self.assert_advisor_path(findings)
+
+    def test_a_rule_id_the_neutralizer_changes_is_not_confirmed(self):
+        findings = _ingest(_tree(self, "Cargo.lock"), "trivy.sarif",
+                           _with_rule(_trivy(CARGO, "Cargo.lock"), "CVE-2099\x1b[2K-1"))
+        self.assertNotIn("ids", evidence.advisory_record(findings[0]))
+        self.assert_advisor_path(findings)
+
+    def test_an_oversized_masked_version_the_lock_spells_out(self):
+        """Item 2: osv-scanner, whose record writer drops the oversized version. The
+        finding's own `vulnerable_versions` is the lock's literal value."""
+        for package in ((NAME, "1.2.3+" + "x" * 2100 + MASK), (NAME, "1.2.3+" + "x" * 2100),
+                        (NAME + "-" + "x" * 2100 + MASK, VERSION)):
+            for severity in ("LOW", "HIGH"):
+                with self.subTest(package=[part[-20:] for part in package], severity=severity):
+                    findings = _ingest(_cargo_tree(self, *package), "osv-scanner.json",
+                                       _osv(package, "crates.io", "/src/Cargo.lock",
+                                            severity=severity))
+                    self.assertEqual(package, first_party_advisory.advisory_package(findings[0]))
+                    self.assertIsNone(evidence.advisory_release(findings[0]))
+                    self.assert_queued(findings, severity)
+        # The same lock entry at a length the record holds is the project's own.
+        package = (NAME, "1.2.3+" + "x" * 100)
+        findings = _ingest(_cargo_tree(self, *package), "osv-scanner.json",
+                           _osv(package, "crates.io", "/src/Cargo.lock"))
+        self.assert_first_party(findings)
+
+    def test_the_record_must_hold_the_rule_id_and_the_pair(self):
+        root = _tree(self, "Cargo.lock")
+
+        def marked(source="tool:osv-scanner", rule="X", **record):
+            held = {"kind": "vulnerability", "ids": ["X"], "package": NAME, "version": VERSION}
+            held.update(record)
+            held = {key: value for key, value in held.items() if value is not None}
+            tool_evidence = {"rule_id": rule, "package_name": NAME,
+                             "vulnerable_versions": VERSION, "advisory_record": held}
+            if source == "tool:osv-scanner":
+                tool_evidence["ecosystem"] = "crates.io"
+            if record.get("drop"):
+                del tool_evidence["advisory_record"]
+            finding = {"id": "OS-001", "title": "t", "source": source,
+                       "location": {"file": "Cargo.lock", "line_start": 1},
+                       "tool_evidence": tool_evidence}
+            first_party_advisory.mark([finding], root, first_party_advisory.IngestCache())
+            return "package_origin" in finding["tool_evidence"]
+        self.assertTrue(marked())
+        self.assertTrue(marked(source="tool:cargo-audit"))
+        self.assertTrue(marked(ids=["A", "X"]))
+        for name, record in (
+                ("another id", {"ids": ["Y"]}), ("no ids", {"ids": None}),
+                ("ids over the bound", {"ids": None, "ids_over_bound": 40}),
+                ("another package", {"package": NAME + "x"}), ("no package", {"package": None}),
+                ("another version", {"version": VERSION + "0"}), ("no version", {"version": None}),
+                ("an unreadable record", {"note": "x"})):
+            with self.subTest(record=name):
+                self.assertFalse(marked(**record))
+        self.assertFalse(marked(rule="X" + "\u2026"))
+        self.assertFalse(marked(rule=None, ids=["X"]))
+
+
+def _reasoning(findings):
+    report = report_mod.build_report(report_mod.ReportInputs(
+        run=report_mod.RunConfig(target="project", fail_on="high",
+                                 timestamp="2026-11-22T00:00:00Z"),
+        findings=findings_mod.FindingSet(findings=copy.deepcopy(findings), verdicts={},
+                                         verdicts_supplied=True)))
+    return [row["evidence"]["reasoning"] for row in report["findings"]]
+
+
+class TestTheConfirmationNamesWhatWasMatched(_Case):
+    """Final gate run, item 3: the reasoning said `Cargo member` for an npm or a
+    Python match."""
+
+    def test_each_ecosystems_reasoning(self):
+        said = "Advisory database matched the exact name and version of this project's " \
+               "in-tree publishable %s."
+        for lock, package, member in (("Cargo.lock", CARGO, "Cargo member"),
+                                      ("package-lock.json", NPM_MEMBER, "npm package"),
+                                      ("uv.lock", PY_MEMBER, "Python package")):
+            for lead in (PAST_THE_CUT, ""):
+                with self.subTest(lock=lock, long=bool(lead)):
+                    findings = _ingest(_tree(self, lock), "trivy.sarif",
+                                       _trivy(package, lock, text=_text(package, lead)))
+                    self.assert_first_party(findings)
+                    self.assertEqual([said % member], _reasoning(findings))
+
+    def test_every_lock_the_marker_reads_has_its_name(self):
+        self.assertEqual(set(first_party_advisory.FIRST_PARTY_LOCKS),
+                         set(evidence.FIRST_PARTY_MEMBERS))
+        for lock, member in evidence.FIRST_PARTY_MEMBERS.items():
+            ecosystem = first_party_advisory.LOCK_ECOSYSTEMS[lock]
+            self.assertEqual({"crates.io": "Cargo member", "npm": "npm package",
+                              "PyPI": "Python package"}[ecosystem], member)
+            for path in (lock, "sub/" + lock):
+                self.assertEqual(member, evidence.first_party_member(
+                    {"location": {"file": path}}))
+        for location in (None, {}, {"file": None}, {"file": "go.sum"}, {"file": "Cargo.lock.bak"}):
+            self.assertEqual("package", evidence.first_party_member({"location": location}))

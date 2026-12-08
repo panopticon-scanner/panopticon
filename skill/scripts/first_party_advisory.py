@@ -1017,19 +1017,21 @@ def _advisory_package(finding):
 advisory_package = _advisory_package
 
 
-def _masked(finding, package):
-    """Whether redaction changed, or would change, what names this advisory: its rule
-    id, its package, its version, or anything it carries as its record (#3824 gate 1).
+def _masked(finding):
+    """Whether redaction changed, or would change, anything this finding carries as
+    its advisory record (#3824 gate 1).
 
     A scanner's capture is redacted as it is written, so a mask here may once have
     been any text: `[REDACTED_TOKEN]` is not an advisory id, and a version that ends
     in one is not the lock's version, even where a hostile lock spells the mask out.
     Such a finding is never confirmed here, at any message length and from any
     adapter. It stays with the advisor, as the grouping keeps it apart from every
-    other record (`advisory_groups._masked`, the same rule)."""
-    texts = [str(evidence.tool_rule_id(finding) or ""), *package]
-    texts.extend(evidence.carried_advisory_text(finding) or [])
-    return redact.masked("\n".join(texts))
+    other record (`advisory_groups._masked`, the same rule).
+
+    The record is all that needs reading, and only because the caller has first
+    held the finding's rule id, package and version to it
+    (`evidence.advisory_names_whole`): each is in the record, whole (gate 2)."""
+    return redact.masked("\n".join(evidence.carried_advisory_text(finding) or []))
 
 
 def _unstable_decided(cache: IngestCache, lock_path, origins):
@@ -1084,7 +1086,12 @@ def _mark_finding(finding, target_root, cache):
     if tool == "trivy" and tool_evidence.get("kind") != VULNERABILITY_KIND:
         return
     package = _advisory_package(finding)
-    if package is None or _masked(finding, package):
+    # #3824 gate 2: the mask check reads what the finding carries, and a rule id past
+    # the display limit is carried cut, with whatever followed the cut gone. A
+    # finding whose rule id, package or version the record does not hold whole is
+    # never confirmed here.
+    if (package is None or not evidence.advisory_names_whole(finding, package)
+            or _masked(finding)):
         return
     lock_path = _lock_path(target_root, finding, FIRST_PARTY_LOCKS)
     if lock_path is None:
