@@ -1309,6 +1309,9 @@ def _render_compare_counts_note(summary):
     so the same findings read lower in the newer panel with nothing to say why."""
     block = _advisory_counts(summary)
     if block is None:
+        counts = summary.get("counts") if isinstance(summary, dict) else None
+        if isinstance(counts, dict) and "advisories" in counts:
+            return ""          # a block that is not an object says nothing either way
         return ("<div class='gate-legend'>These counts are rows: this report was written "
                 "before an advisory was counted once (#3748).</div>")
     counted, rows = block.get("counted"), block.get("rows")

@@ -715,6 +715,10 @@ def test_an_assignment_is_refused_when_what_it_read_has_changed():
         "the rule id": lambda row: row["tool_evidence"].__setitem__("rule_id", "OTHER"),
         "the file": lambda row: row["location"].__setitem__("file", "other/Cargo.lock"),
         "the pool": lambda row: row["tool_evidence"].__setitem__("package_origin", "first_party"),
+        # G4-011: the artifact alone (a dependency-check record's jar, say). The record
+        # is as it was.
+        "the artifact": lambda row: row["tool_evidence"].__setitem__("package_name", "b.jar"),
+        "no artifact": lambda row: row["tool_evidence"].pop("package_name"),
     }
     for name, change in changes.items():
         rows, plan = changed(change)
@@ -726,3 +730,62 @@ def test_an_assignment_is_refused_when_what_it_read_has_changed():
     assert plan.is_of(rows)
     rows, plan = changed(lambda row: row.__setitem__("severity", "LOW"))
     assert plan.is_of(rows)
+
+
+# ---- #3840 gate run 2 (final) ----
+
+def test_the_html_note_gives_an_advisory_its_highest_severity():
+    """G4-059: with the lowest taken for the highest, the note read `LOW, 3 rows`."""
+    for severities in (("CRITICAL", "HIGH", "LOW"), ("LOW", "HIGH", "CRITICAL"),
+                       ("HIGH", "CRITICAL", "LOW")):
+        report = _report(_three_rows(severities), {})
+        assert sorted(row["severity"] for row in report["findings"]) == ["CRITICAL", "HIGH", "LOW"]
+        label = report["findings"][0]["advisory"]
+        note = html_report._render_advisory_note(report["findings"], report["summary"])
+        assert "<code>%s</code> CRITICAL, 3 rows" % label in note
+        assert "LOW, 3 rows" not in note and "HIGH, 3 rows" not in note
+        assert "<code>%s</code> CRITICAL, 3 rows" % label in html_report.render(report)
+        # The markdown summary says the same.
+        text = "\n".join(render_mod._render_advisories(report["findings"], report["summary"]))
+        assert "`%s` CRITICAL, 3 rows" % label in text
+    # Two advisories: each at its own highest, the worse one first.
+    report = _report(_three_rows(("MEDIUM", "LOW", "LOW")) + [
+        _other("HIGH"), _f("cargo-audit", ["GHSA-9999-9999-9999"], "crates.io", "other", "3.0.1",
+                           "sub/Cargo.lock", severity="INFO")], {})
+    note = html_report._render_advisory_note(report["findings"], report["summary"])
+    assert note.index(" HIGH, 2 rows") < note.index(" MEDIUM, 3 rows")
+    assert note.count("<li>") == 2
+
+
+@pytest.mark.parametrize("block", [1, [1], True, "", "text", 0, None, 1.5], ids=repr)
+def test_compare_with_an_advisories_block_that_is_not_an_object(tmp_path, block):
+    """G4-083: without the type check `--compare` raised on a block of 1, [1], true
+    or "". Such a panel gets no note: the block is there, so the report is not one
+    from before advisories were counted once, and it says nothing that can be read."""
+    import scripts.synthesize as synthesize
+    head = _report(_three_rows(), {})
+    base = json.loads(json.dumps(head))
+    base["summary"]["counts"]["advisories"] = block
+    assert html_report._advisory_counts(base["summary"]) is None
+    paths = []
+    for name, report in (("base.json", base), ("head.json", head)):
+        paths.append(str(tmp_path / name))
+        with open(paths[-1], "w", encoding="utf-8") as fh:
+            json.dump(report, fh)
+    out = str(tmp_path / "compare.html")
+    for first, second in (paths, reversed(paths)):
+        assert synthesize.main(["--compare", first, second, "--html-out", out]) == 0
+        with open(out, encoding="utf-8") as fh:
+            page = fh.read()
+        # The good panel's note once, and nothing from the other.
+        assert page.count("1 advisory(ies) are reported in 3 rows; each is counted once, at") == 1
+        assert "These counts are rows" not in page
+    assert html_report._render_compare_counts_note(base["summary"]) == ""
+    # A report with no block at all is still one from before the change.
+    del base["summary"]["counts"]["advisories"]
+    assert "These counts are rows" in html_report._render_compare_counts_note(base["summary"])
+    base["summary"]["counts"]["advisories"] = block
+    # And the dashboard of such a report, by itself, lists the rows and no count.
+    assert html_report.render(base)
+    for summary in (None, [], "x", {"counts": None}, {"counts": [1]}, {"counts": {}}):
+        assert html_report._advisory_counts(summary) is None
