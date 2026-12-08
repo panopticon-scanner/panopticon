@@ -2,14 +2,25 @@
 
 ## Unreleased
 
-- **A SARIF capture with no list of runs no longer certifies a clean scan (#3842).** A
-  capture whose `runs` was missing, `null`, `false`, an object or a string was read as a log
-  with no runs: the scanner was recorded `empty`, the gate was PASS and coverage was
-  certified. It is now a malformed capture, as torn JSON is: the scanner is recorded `failed`
-  (`unparseable: <tool>: expected an object with a runs array`), the gate is INCONCLUSIVE and
-  coverage is not certified. This holds for every scanner read through the shared SARIF
-  converter (semgrep, bandit, trivy, gitleaks, gosec) and for the CI gate. A log whose run has
-  an empty `results` list is still a clean scan.
+- **A SARIF capture whose shape cannot be read no longer certifies a clean scan (#3842).** A
+  capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or
+  a string, when a run or a result was not an object, or when a `results` was present and not
+  a list. The scanner was recorded `empty`, the gate was PASS, coverage was certified and the
+  CI gate exited 0. Each is now a malformed capture, as torn JSON is: the scanner is recorded
+  `failed` with a fixed reason that names the place (for example
+  `unparseable: trivy: expected an object at runs[0].results[2]`), no finding is taken from
+  the capture, the gate is INCONCLUSIVE, coverage is not certified and the CI gate exits 2.
+  This holds for every scanner read through the shared SARIF converter (semgrep, bandit,
+  trivy, gitleaks, gosec).
+  - **Two pins moved.** A run or a result that is not an object used to be passed over, and
+    the results beside it were kept. It now costs the whole capture, the readable results
+    with it. `test_ingest_dir_tolerant_of_structural_garbage` and
+    `test_sarif_bad_result_does_not_drop_siblings` asserted the old behaviour; they assert
+    the new one, under new names.
+  - Unchanged: a run with an empty `results` list, a run that leaves `results` out, and a log
+    with an empty list of runs are clean scans. A result that is an object and still cannot
+    be converted is skipped as before, and the results beside it are kept.
+  - The semgrep smoke check asked only for a `runs` key. It now asks for a list.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every
   lock the marker reads (Cargo, npm, Python).

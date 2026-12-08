@@ -286,6 +286,16 @@ class TestCheckSemgrepScan(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("no 'runs'", msg)
 
+    def test_runs_that_is_not_a_list_fails(self):
+        # #3842: the key alone used to pass, so `{"runs": null}` smoke-tested as SARIF.
+        for runs in (b"null", b"false", b"{}", b'"none"', b"0"):
+            with self.subTest(runs=runs):
+                ok, msg = sa.check_semgrep_scan(runner=_runner(0, b'{"runs": %s}' % runs))
+                self.assertFalse(ok)
+                self.assertEqual(msg, "semgrep scan: output JSON is not SARIF (no 'runs' list)")
+        ok, msg = sa.check_semgrep_scan(runner=_runner(0, b'{"runs": []}'))
+        self.assertTrue(ok, msg)
+
     def test_unexpected_exit_code_fails(self):
         ok, msg = sa.check_semgrep_scan(
             runner=_runner(2, b"", b"fatal: bad rule syntax"))

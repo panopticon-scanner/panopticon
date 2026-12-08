@@ -21,6 +21,10 @@ SARIF = {
         "artifactLocation": {"uri": "app/db.py"},
         "region": {"startLine": 42}}}]}]}]
 }
+# The place a refused capture names for its first result (#3842). Built, because the
+# rule against unguarded indexing (test_no_unguarded_parse_index) reads this file as
+# text and takes the place's own brackets for an index into a parse result.
+FIRST_RESULT = "runs[0].results[%d]" % 0
 
 
 class TestIngest(unittest.TestCase):
@@ -368,19 +372,38 @@ class TestIngest(unittest.TestCase):
         out = it.sarif_to_findings(sarif, "semgrep", "g1", "SG")
         self.assertEqual(first(out)["location"]["file"], "db/engine.py")
 
-    def test_ingest_dir_tolerant_of_structural_garbage(self):
+    def test_ingest_dir_fails_structural_garbage_and_does_not_raise(self):
+        # #3842: this was `test_ingest_dir_tolerant_of_structural_garbage`, which asserted
+        # that nothing raised and nothing was found. Both still hold. But a run or a
+        # result that is not an object was passed over, so each scanner was recorded
+        # `empty` and a capture nobody could read certified a clean scan. Each is a
+        # failed capture now.
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "semgrep.sarif"), "w") as fh:
                 json.dump({"runs": [None]}, fh)
             with open(os.path.join(d, "trivy.sarif"), "w") as fh:
                 json.dump({"runs": [{"results": [None]}]}, fh)
-            self.assertEqual(it.ingest_dir(d, "g1"), [])  # skipped, no raise
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(it.ingest_dir(d, "g1"), [])  # no raise
+                findings, dispositions = it.ingest_dir_detailed(d, "g1")
+        self.assertEqual(findings, [])
+        self.assertEqual(dispositions, {
+            "semgrep": {"status": "failed", "findings": 0,
+                        "reason": "unparseable: semgrep: expected an object at runs[0]"},
+            "trivy": {"status": "failed", "findings": 0,
+                      "reason": "unparseable: trivy: expected an object at " + FIRST_RESULT}})
 
-    def test_sarif_bad_result_does_not_drop_siblings(self):
+    def test_sarif_bad_result_fails_the_capture_with_its_siblings(self):
+        # #3842: this was `test_sarif_bad_result_does_not_drop_siblings`. A result that is
+        # not an object was passed over and the good one beside it kept; alone, it left a
+        # capture that read as a clean scan. The capture is refused now, and the good
+        # result with it, as the readable part of torn JSON is.
         sarif = _sarif_fixture("a.py")
         sarif["runs"][0]["results"].insert(0, 123)  # 123 is a malformed (non-dict) result
-        out = it.sarif_to_findings(sarif, "semgrep", "g1", "SG")
-        self.assertEqual(len(out), 1)      # the good result survives the bad sibling
+        with self.assertRaises(ValueError) as refused:
+            it.sarif_to_findings(sarif, "semgrep", "g1", "SG")
+        self.assertEqual(str(refused.exception),
+                         "semgrep: expected an object at " + FIRST_RESULT)
 
     def test_sarif_mid_parse_exception_does_not_drop_siblings(self):
         # The result is dict-shaped (passes the isinstance guard) but its nested

@@ -573,6 +573,17 @@ def _trivy_record(run, res, rule_id, rule_tags):
                            scanner_location=_trivy_location(run, res))
 
 
+def _malformed(tool_name, what):
+    """The error for a SARIF capture, or a part of one, that cannot be read (#3842).
+
+    `ingest_dir_detailed` turns it into the adapter's `failed` disposition, and its
+    text is the reason the report gives. So the text is fixed words, the adapter's
+    own name and a structural place such as `runs[0].results[2]`: nothing from the
+    capture.
+    """
+    return ValueError("%s: %s" % (tool_name, what))
+
+
 def _runs(sarif, tool_name):
     """The runs of a SARIF log; ValueError when the document has no list of them.
 
@@ -583,13 +594,10 @@ def _runs(sarif, tool_name):
     ingest record the adapter `failed`. This is the envelope rule #2105 gave
     the osv-scanner and roslyn-secguard adapters. An empty list of runs is
     still a list, and a run with an empty `results` list is a clean scan.
-
-    The message is fixed text and the adapter's own name: it reaches the
-    report as the failure's reason, so it carries nothing from the capture.
     """
     runs = sarif.get("runs") if isinstance(sarif, dict) else None
     if not isinstance(runs, list):
-        raise ValueError("%s: expected an object with a runs array" % tool_name)
+        raise _malformed(tool_name, "expected an object with a runs array")
     return runs
 
 
@@ -612,18 +620,44 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     untrusted and the result is an ordinary finding. A caller naming NO mode
     drops nothing, which is the behaviour every caller had before this.
 
-    A document without a list of runs is not a SARIF log: ValueError (#3842,
-    see `_runs`). Nothing is converted from it.
+    A LOG WHOSE SHAPE CANNOT BE READ IS NOT USED AT ALL (#3842). ValueError,
+    naming the place and nothing from the capture (`_malformed`), for:
+
+    - a document without a list of runs (`_runs`);
+    - a run that is not an object, or whose rules cannot be indexed;
+    - a `results` that is present and not a list (a run may omit it: it then has
+      no results, as the roslyn-secguard adapter reads it);
+    - a result that is not an object.
+
+    Each of these used to be passed over, and the results beside it were kept.
+    But a capture holding nothing else converted to no findings, the ingest
+    recorded the scanner `empty`, and a scan nobody could read was certified
+    clean. A place that could not be read is a place findings may be missing
+    from, so the capture is not this scanner's answer: the ingest records the
+    scanner `failed` and takes no finding from it, as it does for torn JSON,
+    whose readable part is not used either.
+
+    A result that IS an object and still cannot be converted is another matter,
+    and is not changed here: it is skipped with a line on stderr and the results
+    beside it are kept, which #3713 relies on.
     """
     out = []
     n = start
-    for run in _runs(sarif, tool_name):
+    for run_index, run in enumerate(_runs(sarif, tool_name)):
+        at = "runs[%d]" % run_index
         if not isinstance(run, dict):
-            continue
-        rules = _rules_index(run)
-        for res in (run.get("results") or []):
+            raise _malformed(tool_name, "expected an object at %s" % at)
+        results = run.get("results", [])
+        if not isinstance(results, list):
+            raise _malformed(tool_name, "expected an array at %s.results" % at)
+        try:
+            rules = _rules_index(run)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the run was not read
+            raise _malformed(tool_name, "could not read %s" % at) from exc
+        for result_index, res in enumerate(results):
+            here = "%s.results[%d]" % (at, result_index)
             if not isinstance(res, dict):
-                continue
+                raise _malformed(tool_name, "expected an object at %s" % here)
             try:
                 rule_id = res.get("ruleId")
                 if tool_name == "bandit" and rule_id in NOISE_RULES:
