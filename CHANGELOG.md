@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A SARIF capture with no list of runs no longer certifies a clean scan (#3842).** A
+  capture whose `runs` was missing, `null`, `false`, an object or a string was read as a log
+  with no runs: the scanner was recorded `empty`, the gate was PASS and coverage was
+  certified. It is now a malformed capture, as torn JSON is: the scanner is recorded `failed`
+  (`unparseable: <tool>: expected an object with a runs array`), the gate is INCONCLUSIVE and
+  coverage is not certified. This holds for every scanner read through the shared SARIF
+  converter (semgrep, bandit, trivy, gitleaks, gosec) and for the CI gate. A log whose run has
+  an empty `results` list is still a clean scan.
 - **Three shared-reader faults behind first-party advisory marking are closed (#3765).** Each
   could put a scanner finding on the advisor-free path without having earned it, for every
   lock the marker reads (Cargo, npm, Python).

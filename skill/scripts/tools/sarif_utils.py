@@ -573,6 +573,26 @@ def _trivy_record(run, res, rule_id, rule_tags):
                            scanner_location=_trivy_location(run, res))
 
 
+def _runs(sarif, tool_name):
+    """The runs of a SARIF log; ValueError when the document has no list of them.
+
+    #3842: `runs` missing, null, false, an object or a string used to read as a
+    log with no runs. The adapter was then recorded `empty`, and a selected
+    scanner whose output nobody could read certified a clean scan. Such a
+    capture is malformed, as torn JSON is, and raising here is what makes the
+    ingest record the adapter `failed`. This is the envelope rule #2105 gave
+    the osv-scanner and roslyn-secguard adapters. An empty list of runs is
+    still a list, and a run with an empty `results` list is a clean scan.
+
+    The message is fixed text and the adapter's own name: it reaches the
+    report as the failure's reason, so it carries nothing from the capture.
+    """
+    runs = sarif.get("runs") if isinstance(sarif, dict) else None
+    if not isinstance(runs, list):
+        raise ValueError("%s: expected an object with a runs array" % tool_name)
+    return runs
+
+
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):
     # SARIF in, NARF out. This is the second of the two envelope builders (see
@@ -591,10 +611,13 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     drop is counted rather than silent. Under `"redteam"` the tree is
     untrusted and the result is an ordinary finding. A caller naming NO mode
     drops nothing, which is the behaviour every caller had before this.
+
+    A document without a list of runs is not a SARIF log: ValueError (#3842,
+    see `_runs`). Nothing is converted from it.
     """
     out = []
     n = start
-    for run in (sarif.get("runs") or []):
+    for run in _runs(sarif, tool_name):
         if not isinstance(run, dict):
             continue
         rules = _rules_index(run)

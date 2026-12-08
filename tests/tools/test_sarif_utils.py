@@ -28,9 +28,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import scripts.advisory_groups as advisory_groups
 import scripts.discovery_scope as discovery_scope
+import scripts.evidence as evidence
 import scripts.ingest_tools as ingest
 import scripts.security_gate as gate
+import scripts.tools.legacy_sarif as legacy
 import scripts.tools.sarif_utils as su
 from scripts.synth import findings as findings_mod, plan, report, tool_axis
 from tests._test_helpers import only
@@ -277,6 +280,192 @@ class TestMalformedNativeCaptures(unittest.TestCase):
                 facts = disposition["file_coverage"]
                 self.assertEqual((facts["parsed_files"], facts["unparsed_files"]), (0, 1))
                 self.assertEqual(facts["unlocated_records"], 0)
+
+
+# Every document that is not a SARIF log with a list of runs. The first five are the
+# ones #3842 names; the rest are the same fault by another spelling.
+NO_RUNS = (
+    ("runs missing", {}),
+    ("runs null", {"runs": None}),
+    ("runs false", {"runs": False}),
+    ("runs an object", {"runs": {}}),
+    ("runs a string", {"runs": "private capture"}),
+    ("runs missing beside other keys", {"version": "2.1.0", "$schema": "private capture"}),
+    ("runs an object that looks like a run", {"runs": {"results": []}}),
+    ("runs true", {"runs": True}),
+    ("runs zero", {"runs": 0}),
+    ("a list and no log", []),
+    ("a list of runs and no log", [{"results": []}]),
+    ("a string and no log", "private capture"),
+    ("false and no log", False),
+    ("null and no log", None),
+    ("zero and no log", 0),
+)
+NAMED_IN_3842 = NO_RUNS[:5]
+SARIF_TOOLS = sorted(legacy.LEGACY_SARIF_TOOLS)
+
+TRIVY_CLEAN = {"version": "2.1.0", "runs": [{
+    "tool": {"driver": {"name": "Trivy", "rules": []}}, "results": []}]}
+TRIVY_VULNERABLE = {"version": "2.1.0", "runs": [{
+    "tool": {"driver": {"name": "Trivy", "rules": [{
+        "id": "CVE-2099-1",
+        "properties": {"security-severity": "9.8",
+                       "tags": ["vulnerability", "security", "CRITICAL"]}}]}},
+    "results": [{
+        "ruleId": "CVE-2099-1", "level": "error",
+        "message": {"text": "Package: left-pad\nInstalled Version: 1.0.0\n"
+                            "Vulnerability CVE-2099-1"},
+        "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": "package-lock.json"},
+            "region": {"startLine": 1}}}]}]}]}
+
+
+def _no_runs_reason(tool):
+    return "unparseable: %s: expected an object with a runs array" % tool
+
+
+class TestSarifLogWithoutRuns(unittest.TestCase):
+    """#3842: a capture with no list of runs read as a log with no runs. The adapter was
+    recorded `empty`, and a selected scanner whose output nobody could read certified a
+    clean scan. It is a malformed capture, as torn JSON is."""
+
+    def _ingest(self, tool, raw):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / (tool + ".sarif")).write_bytes(raw)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                findings, dispositions = ingest.ingest_dir_detailed(directory, "g1")
+        return findings, dispositions, stderr.getvalue()
+
+    def _report(self, tool, findings, dispositions, verdicts=None):
+        """The report of a run that selected `tool`, whose runner wrote its output."""
+        manifest = {"selected": [tool], "produced": [tool], "missing": [],
+                    "excluded_scope": []}
+        with contextlib.redirect_stderr(io.StringIO()):
+            return report.build_report(report.ReportInputs(
+                run=report.RunConfig(target="t", fail_on="high",
+                                     timestamp="2026-12-07T00:00:00Z"),
+                findings=findings_mod.FindingSet(
+                    findings=findings, verdicts=verdicts,
+                    verdicts_supplied=verdicts is not None),
+                plan=plan.PlanInputs(scout_requested=[]),
+                tools=tool_axis.ToolAxis(
+                    manifest=manifest,
+                    tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
+                    dispositions=dispositions)))
+
+    def _gate_and_coverage(self, tool, raw):
+        """(gate, certified, how the tool's coverage diverged) for one capture."""
+        findings, dispositions, _ = self._ingest(tool, raw)
+        published = self._report(tool, findings, dispositions)
+        return (published["summary"]["gate"], published["summary"]["coverage_certified"],
+                published["meta"]["coverage"]["divergence"]["tools"])
+
+    def test_the_converter_refuses_a_document_without_a_list_of_runs(self):
+        for tool in SARIF_TOOLS:
+            for label, document in NO_RUNS:
+                with self.subTest(tool=tool, document=label):
+                    with self.assertRaises(ValueError) as refused:
+                        su.sarif_to_findings(document, tool, "g1", su.PREFIX[tool])
+                    # Fixed text and our own adapter name: nothing of the capture's.
+                    self.assertEqual(str(refused.exception),
+                                     "%s: expected an object with a runs array" % tool)
+
+    def test_every_sarif_adapter_records_such_a_capture_as_failed(self):
+        for tool in SARIF_TOOLS:
+            for label, document in NO_RUNS:
+                with self.subTest(tool=tool, document=label):
+                    findings, dispositions, diagnostic = self._ingest(
+                        tool, json.dumps(document).encode())
+                    self.assertEqual(findings, [])
+                    self.assertEqual(dispositions, {tool: {
+                        "status": "failed", "findings": 0, "reason": _no_runs_reason(tool)}})
+                    self.assertIn("ingest error", diagnostic)
+                    self.assertIn(tool + ".sarif", diagnostic)
+                    self.assertNotIn("private capture", diagnostic)
+                    # The one definition of lost coverage the CI gate and the report share.
+                    manifest = {"selected": [tool], "produced": [tool], "missing": []}
+                    self.assertEqual(ingest.lost_required_coverage(manifest, dispositions), {
+                        tool: {"kind": "unusable", "reason": _no_runs_reason(tool)}})
+
+    def test_a_selected_scanner_with_such_a_capture_is_inconclusive_and_uncertified(self):
+        torn = self._gate_and_coverage("trivy", b'{"runs": [{"results": [')
+        self.assertEqual(torn, ("INCONCLUSIVE", False, {"trivy": "produced_unusable"}))
+        for label, document in NO_RUNS:
+            with self.subTest(document=label):
+                findings, dispositions, _ = self._ingest("trivy", json.dumps(document).encode())
+                published = self._report("trivy", findings, dispositions)
+                summary, coverage = published["summary"], published["meta"]["coverage"]
+                # The disposition of torn JSON, in every part a reader of the report sees.
+                self.assertEqual((summary["gate"], summary["coverage_certified"],
+                                  coverage["divergence"]["tools"]), torn)
+                self.assertEqual(coverage["adapters"]["trivy"]["reason"],
+                                 _no_runs_reason("trivy"))
+                self.assertNotIn("private capture", json.dumps(published))
+
+    def test_the_five_shapes_the_issue_names_are_among_them(self):
+        self.assertEqual([document for _label, document in NAMED_IN_3842],
+                         [{}, {"runs": None}, {"runs": False}, {"runs": {}},
+                          {"runs": "private capture"}])
+
+    def _ci_gate(self, raw):
+        """(exit code, everything said) of the CI gate on one Trivy capture."""
+        with tempfile.TemporaryDirectory() as directory:
+            captures = Path(directory) / "captures"
+            captures.mkdir()
+            (captures / "trivy.sarif").write_bytes(raw)
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text(json.dumps(
+                {"selected": ["trivy"], "produced": ["trivy"], "missing": []}))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = gate.main(["--tools-dir", str(captures), "--manifest", str(manifest)])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_the_ci_gate_does_not_pass_on_such_a_capture(self):
+        torn, _ = self._ci_gate(b'{"runs": [{"results": [')
+        clean, _ = self._ci_gate(json.dumps(TRIVY_CLEAN).encode())
+        self.assertEqual((torn, clean), (2, 0))
+        for label, document in NAMED_IN_3842:
+            with self.subTest(document=label):
+                code, said = self._ci_gate(json.dumps(document).encode())
+                self.assertEqual(code, torn, said)
+                self.assertIn("security-gate: scanner coverage incomplete:", said)
+                self.assertIn("  - trivy: " + _no_runs_reason("trivy"), said)
+                self.assertNotIn("private capture", said)
+
+    def test_a_log_with_no_results_is_still_a_clean_scan(self):
+        # A list of runs is all the rule asks for. An empty one stays the valid empty
+        # capture #2105 made it for roslyn-secguard.
+        for label, document in (("a run with no results", TRIVY_CLEAN),
+                                ("no runs", {"version": "2.1.0", "runs": []})):
+            with self.subTest(document=label):
+                findings, dispositions, diagnostic = self._ingest(
+                    "trivy", json.dumps(document).encode())
+                self.assertEqual((findings, diagnostic), ([], ""))
+                self.assertEqual(dispositions, {"trivy": {"status": "empty", "findings": 0}})
+                published = self._report("trivy", findings, dispositions)
+                self.assertEqual((published["summary"]["gate"],
+                                  published["summary"]["coverage_certified"],
+                                  published["meta"]["coverage"]["divergence"]["tools"]),
+                                 ("PASS", True, {}))
+
+    def test_a_vulnerable_capture_still_fails_the_gate(self):
+        findings, dispositions, _ = self._ingest("trivy", json.dumps(TRIVY_VULNERABLE).encode())
+        self.assertEqual(dispositions, {"trivy": {"status": "ok", "findings": 1}})
+        self.assertEqual(only(findings)["severity"], "CRITICAL")
+        # The advisor's answer for the one slot the finding is queued under.
+        asked = [dict(finding) for finding in findings]
+        advisory_groups.assign(asked)
+        entries, cut = evidence.verify_queue_and_cut(asked)
+        self.assertEqual(cut, [])
+        slot = only(entries)
+        answer = {"finding_id": slot["asks"], "covers": slot["covers"],
+                  "verdict": "CONFIRMED", "reasoning": "the lock pins this release"}
+        published = self._report("trivy", findings, dispositions, {slot["queue_id"]: answer})
+        self.assertEqual(published["summary"]["gate"], "FAIL")
+        self.assertEqual(published["meta"]["coverage"]["divergence"]["tools"], {})
+        self.assertEqual(only(published["findings"])["severity"], "CRITICAL")
 
 
 if __name__ == "__main__":
