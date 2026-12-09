@@ -15,7 +15,8 @@ from typing import Any, NamedTuple
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
-from scripts.tools.base import inert_text, ingest_policy_cv, strip_ansi, target_root_cv
+from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, strip_ansi,
+                                target_root_cv)
 from scripts.tools.sarif_utils import (
     CWE_TAG,
     CVE_TAG,
@@ -978,6 +979,8 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
     file_coverage.status=partial discloses gaps without discarding findings.
     The legacy parse_with_coverage hook still makes its nonempty reason a
     whole-tool failure; parse_with_file_coverage returns (findings, facts).
+    Facts that carry `COVERAGE_LOST` (#3842) make the same failure of their
+    reason: the scanner is `failed` and the findings the capture holds are kept.
     This is the single
     authoritative walk — a file's disposition reflects exactly what parsing
     saw, so nothing downstream can classify it differently. `findings` is the
@@ -1183,6 +1186,14 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             status, reason = "empty", None
         if coverage_reason:
             status, reason = "failed", coverage_reason
+        if isinstance(file_coverage, dict) and file_coverage.get(COVERAGE_LOST):
+            # #3842 (gate run 2): the adapter says output was dropped before this
+            # capture was written (Semgrep's Dockerfile-only pass, not folded in).
+            # That is not a file gap, which leaves the scan usable and is disclosed
+            # as partial. What was dropped may have held findings, so the scanner
+            # did not deliver its coverage: `failed`, the capture's findings kept,
+            # as the hook's reason above has it.
+            status, reason = "failed", file_coverage[COVERAGE_LOST]
         dispositions[tool] = {"status": status, "findings": raw_count}
         if budget_exhaustions:
             dispositions[tool]["advisory_manifest_budget_exhausted"] = (

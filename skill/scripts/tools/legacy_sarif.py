@@ -11,8 +11,8 @@ from scripts import semgrep_targets
 from scripts.inert import surrogate_free
 from scripts.tolerant_json import depth_checked
 from . import sarif_utils as su
-from .base import (REDTEAM, STANDARD, inert_text, ingest_policy_cv, scratch_cwd,
-                   target_root_cv)
+from .base import (COVERAGE_LOST, REDTEAM, STANDARD, inert_text, ingest_policy_cv,
+                   scratch_cwd, target_root_cv)
 from .exec import run_tool
 
 
@@ -441,8 +441,10 @@ def semgrep_file_coverage(sarif, target_root=None):
         _dockerfile_listing(sarif))
     unlocated = (timeouts_unlocated + syntax_unlocated + notifications_unlocated
                  + (state != "listed") + (docker_state != "listed"))
+    # #3842 (gate run 2): the runner's word for a Dockerfile-only pass it dropped.
+    declined = semgrep_targets.declined(sarif)
     if (not per_file and not syntax and not notifications and not unlocated and not size_count
-            and not docker_unanalyzed):
+            and not docker_unanalyzed and declined is None):
         return None
     timeouts = sum(per_file.values()) + timeouts_unlocated
     syntax_count = sum(syntax.values()) + syntax_unlocated
@@ -549,6 +551,11 @@ def semgrep_file_coverage(sarif, target_root=None):
                       "dockerfile_analyzed": docker_analyzed,
                       "dockerfile_unanalyzed": docker_unanalyzed,
                       "dockerfile_listing": docker_state})
+    if declined is not None:
+        # Not a file gap: what the dropped pass found is not in this capture. The
+        # ingest records the scanner `failed` on this fact (`base.COVERAGE_LOST`).
+        facts[COVERAGE_LOST] = semgrep_targets.DECLINED_LOST % declined
+        print("semgrep: %s" % facts[COVERAGE_LOST], file=sys.stderr)
     return facts
 
 

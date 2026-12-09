@@ -18,6 +18,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+from scripts import advisory_groups, evidence, security_gate as gate
 from scripts import semgrep_targets as st
 import scripts.ingest_tools as ingest
 import scripts.run_tools as run_tools
@@ -456,6 +457,9 @@ class TestDockerfileVariantCoverage(unittest.TestCase):
              "files": ["Dockerfile.prod"], "complete": True})
         self.assertEqual(disposition["file_coverage"]["files"], [{
             "file": "Dockerfile.prod", "reason": "dockerfile_rules_skipped"}])
+        # #3842: and the pass that was dropped is lost coverage, not a file gap alone.
+        self.assertEqual(("failed", st.DECLINED_LOST % st.DECLINED_PASS_FAILED),
+                         (disposition["status"], disposition["reason"]))
 
     def test_mutant_without_explicit_target_is_counted_and_named_in_coverage_note(self):
         seen, capture, findings, disposition = self._run(mutate=True)
@@ -628,6 +632,32 @@ MALFORMED = {
     "region a list": _located(locations=_region([{"startLine": 3}])),
     "region an empty list": _located(locations=_region([])),      # read as {} before #3713
     "region a string": _located(locations=_region("3")),
+    # #3842 (gate run 2): each compared as a well-formed result before. See TWINS.
+    "message a string": _located(message="m"),
+    "message an empty string": _located(message=""),
+    "region null": _located(locations=_region(None)),
+    "ruleId null": _located(ruleId=None),
+}
+
+
+def _without(result, *path):
+    """`result` with the key at `path` left out."""
+    result = json.loads(json.dumps(result))
+    node = result
+    for key in path[:-1]:
+        node = node[key]
+    del node[path[-1]]
+    return result
+
+
+#: #3842 (gate run 2): (a result the shared converter reads, one it cannot). The merge
+#: gave both of a pair one identity, and it drops a duplicate. So the second was
+#: dropped before the converter saw it, and the capture it would have failed converted.
+TWINS = {
+    "a message that is a bare string": (_located(), _located(message="m")),
+    "a region that is null": (_without(_located(), "locations", 0, "physicalLocation", "region"),
+                              _located(locations=_region(None))),
+    "a ruleId that is null": (_without(_located(), "ruleId"), _located(ruleId=None)),
 }
 
 
@@ -674,14 +704,46 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
                               ("not an object", "result")):
             with self.subTest(label):
                 self.assertIsNone(st._result_identity(result))
-        # What can be compared still is: a missing region, a bare-string message, a
-        # number where SARIF has an integer.
+        # What can be compared still is: a region, a message or a rule id that is left
+        # out, and a number where SARIF has an integer.
         self.assertEqual(("python.rule", "app.py", None, None, None, None, "m"),
-                         st._result_identity(_located(locations=_region(None))))
-        self.assertEqual("bare", st._result_identity(_located(message="bare"))[-1])
+                         st._result_identity(_without(
+                             _located(), "locations", 0, "physicalLocation", "region")))
+        self.assertEqual(("python.rule", "app.py", 3, None, 3, None, None),
+                         st._result_identity(_without(_located(), "message")))
+        self.assertEqual(st._result_identity(_without(_located(), "message")),
+                         st._result_identity(_located(message=None)))
         self.assertEqual(3.0, st._result_identity(_located(
             locations=_region({"startLine": 3.0})))[2])
-        self.assertIsNone(st._result_identity(_located(ruleId=None))[0])
+        self.assertIsNone(st._result_identity(_without(_located(), "ruleId"))[0])
+
+    def test_a_result_the_converter_cannot_read_is_not_the_duplicate_of_one_it_can(self):
+        """#3844 gate run 2. A duplicate is dropped from the merged capture. Each of
+        these pairs had one identity, so the unreadable one of the pair went before the
+        converter saw it, wherever it stood after the readable one."""
+        docker = json.dumps(_dockerfile_capture(True)).encode()
+        declined = (None, st.DECLINED_RESULT_MALFORMED)
+        for label, (readable, unreadable) in TWINS.items():
+            with self.subTest(label):
+                identity = st._result_identity(readable)
+                self.assertIsInstance(identity, tuple)
+                self.assertIs(st.UNMERGEABLE, st._result_identity(unreadable))
+            good = self._doc(readable)
+            later = json.loads(good)
+            later["runs"].append(json.loads(self._doc(unreadable))["runs"][0])
+            earlier = json.loads(self._doc(unreadable))
+            earlier["runs"].append(json.loads(good)["runs"][0])
+            for where, pair in (
+                    ("in the second pass", (good, self._doc(unreadable))),
+                    ("in the primary, after it", (self._doc(readable, unreadable), docker)),
+                    ("in a later run of the primary", (json.dumps(later).encode(), docker)),
+                    ("in the first run of the primary", (json.dumps(earlier).encode(), docker))):
+                with self.subTest(label, where=where):
+                    self.assertEqual(declined, st.merge_sarif_detailed(*pair))
+            # Two readable results that are the same finding are still one.
+            with self.subTest(label, where="two that can be read"):
+                merged = json.loads(st.merge_sarif(good, self._doc(readable)))
+                self.assertEqual(1, len(merged["runs"][0]["results"]))
 
     def test_the_merge_declines_it_in_either_pass_and_raises_nothing(self):
         good = self._doc(_located())
@@ -741,10 +803,15 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
     FIXTURE = TestDockerfileVariantCoverage.FIXTURE
 
     def _run(self, primary_extra=None, docker_extra=None, patch=None, fail_docker=False,
-             docker_doc=None, preset=None, primary_doc=None):
+             docker_doc=None, preset=None, primary_doc=None, tree=None):
         """`preset`: what Semgrep's own output carries, in both passes, at the key
         that says a merge was declined. `primary_doc` and `docker_doc`: the whole of
-        what a pass writes."""
+        what a pass writes. `tree`: the tree to scan, in place of the one with a
+        Dockerfile variant.
+
+        The run is also judged, as a driver run judges it: `said` is what the report
+        and the CI gate make of these captures under the manifest the runner wrote,
+        with every finding confirmed (`_said`)."""
         seen = []
 
         def runner(cmd, **_kwargs):
@@ -767,18 +834,57 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                                stdout=json.dumps(doc).encode(), stderr=b"")
 
         err = io.StringIO()
-        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(err), \
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(err), \
                 (patch or contextlib.nullcontext()):
-            written = run_tools.run_tools(self.FIXTURE, ["semgrep", "bandit"], out,
+            # The manifest is beside the captures, not among them: the CI gate reads
+            # every file in the captures directory as scanner output.
+            out, receipt = (os.path.join(directory, name)
+                            for name in ("captures", "tools-manifest.json"))
+            os.mkdir(out)
+            written = run_tools.run_tools(tree or self.FIXTURE, ["semgrep", "bandit"], out,
                                           image="panopticon-tools", runner=runner)
-            manifest = tools_manifest.write_manifest(
-                os.path.join(out, "tools-manifest.json"), ["semgrep", "bandit"], written)
-            with open(os.path.join(out, "semgrep.sarif"), "rb") as fh:
-                capture = json.load(fh)
+            manifest = tools_manifest.write_manifest(receipt, ["semgrep", "bandit"], written)
+            capture = None                                  # None: Semgrep left no capture
+            if os.path.exists(os.path.join(out, "semgrep.sarif")):
+                with open(os.path.join(out, "semgrep.sarif"), "rb") as fh:
+                    capture = json.load(fh)
             findings, dispositions = ingest.ingest_dir_detailed(out, "g1")
+            said = self._said(findings, dispositions, manifest, out, receipt)
         return {"seen": seen, "manifest": manifest, "capture": capture, "findings": findings,
                 "written": sorted(os.path.basename(path) for path in written),
-                "disposition": dispositions["semgrep"], "stderr": err.getvalue()}
+                "disposition": dispositions.get("semgrep"), "stderr": err.getvalue(),
+                "said": said[:4], "gate_said": said[4]}
+
+    @staticmethod
+    def _said(findings, dispositions, manifest, out, receipt):
+        """(the report's gate, whether it certified, the tools that diverged, the CI
+        gate's exit code, what the CI gate printed)."""
+        asked = [dict(finding) for finding in findings]
+        advisory_groups.assign(asked)
+        entries, _cut = evidence.verify_queue_and_cut(asked)
+        verdicts = {slot["queue_id"]: {
+            "finding_id": slot["finding"]["id"], "verdict": "CONFIRMED",
+            "reasoning": "it is there"} for slot in entries} or None
+        published = report.build_report(report.ReportInputs(
+            run=report.RunConfig(target="t", fail_on="high",
+                                 timestamp="2026-12-09T00:00:00Z"),
+            findings=findings_mod.FindingSet(findings=findings, verdicts=verdicts,
+                                             verdicts_supplied=verdicts is not None),
+            plan=plan.PlanInputs(scout_requested=[]),
+            tools=tool_axis.ToolAxis(
+                manifest=manifest,
+                tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
+                dispositions=dispositions)))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            code = gate.main(["--tools-dir", out, "--manifest", receipt])
+        return (published["summary"]["gate"], published["summary"]["coverage_certified"],
+                published["meta"]["coverage"]["divergence"]["tools"], code,
+                printed.getvalue())
+
+    #: What a run says when Semgrep's coverage is lost and nothing it found fails the
+    #: gate: the report does not pass, and neither does the CI gate.
+    LOST = ("INCONCLUSIVE", False, {"semgrep": "produced_unusable"}, 2)
 
     def _launched_after(self, run):
         return [cmd for cmd in run["seen"] if "--config" not in cmd]
@@ -804,21 +910,38 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         self.assertEqual(reason, properties[st.MERGE_DECLINED_KEY])
         self.assertIn(reason, st.DECLINED_REASONS)
         self.assertIn("semgrep Dockerfile-pass %s" % said, run["stderr"])
-        self.assertIn("; retaining primary capture with partial coverage", run["stderr"])
+        self.assertIn(self.KEPT, run["stderr"])
 
-    def _assert_the_primary_was_kept_as_partial(self, run, reason,
-                                                said="output could not be merged"):
-        """The capture kept the primary, the ingest reads it as partial file coverage,
-        and the report does not certify on it."""
+    #: What the runner prints when it keeps the primary capture of a dropped pass.
+    KEPT = "; keeping the primary capture, and Semgrep's coverage is lost"
+
+    def _assert_the_dropped_pass_is_lost_coverage(self, run, reason,
+                                                  said="output could not be merged"):
+        """The capture kept the primary and says its second pass was dropped. The
+        ingest keeps the primary's findings and records Semgrep `failed` in fixed
+        words, the report does not certify, and the CI gate does not pass (#3842).
+        This was partial file coverage, which left a PASS and an exit code of 0."""
         self._assert_the_capture_kept_the_primary(run, reason, said)
-        self.assertEqual("partial", run["disposition"]["file_coverage"]["status"])
+        lost = st.DECLINED_LOST % reason
+        disposition = run["disposition"]
+        self.assertEqual(("failed", lost, len(run["findings"])),
+                         (disposition["status"], disposition["reason"],
+                          disposition["findings"]))
+        self.assertIn("semgrep: %s\n" % lost, run["stderr"])
+        # The file gap is still disclosed beside it.
+        self.assertEqual(("partial", lost), (disposition["file_coverage"]["status"],
+                                             disposition["file_coverage"]["coverage_lost"]))
         self.assertIn({"file": "Dockerfile.prod", "reason": "dockerfile_rules_skipped"},
-                      run["disposition"]["file_coverage"]["files"])
-        # Normalized as synthesis normalizes a tool finding before it reports it.
+                      disposition["file_coverage"]["files"])
+        certified, diverged, code = run["said"][1:]
+        self.assertEqual((False, {"semgrep": "produced_unusable"}, 2),
+                         (certified, diverged, code), run["gate_said"])
+        self.assertIn("security-gate: scanner coverage incomplete:", run["gate_said"])
+        self.assertIn("  - semgrep: %s\n" % lost, run["gate_said"])
+        # A caller with no manifest, as synthesis normalizes a tool finding.
         with contextlib.redirect_stderr(io.StringIO()):
             findings = [findings_mod.normalize_finding(f) for f in run["findings"]]
-        summary = TestDockerfileVariantCoverage._report(
-            findings, run["disposition"])["summary"]
+        summary = TestDockerfileVariantCoverage._report(findings, disposition)["summary"]
         self.assertIs(False, summary["coverage_certified"])
         self.assertIn("semgrep", summary["coverage_note"])
         self.assertIn("1 Dockerfile-like file(s) received no Dockerfile rule analysis",
@@ -842,13 +965,15 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
             with self.subTest(label):
                 run = self._run(docker_extra=result)
                 self._assert_the_run_went_on(run)
-                self._assert_the_primary_was_kept_as_partial(
+                self._assert_the_dropped_pass_is_lost_coverage(
                     run, st.DECLINED_RESULT_MALFORMED)
 
     #: The entries of MALFORMED the shared SARIF converter cannot convert. The others
     #: convert, wrong-typed field and all.
     UNCONVERTIBLE = frozenset({"message a list", "ruleId a list", "ruleId an object",
-                               "region a list", "region an empty list", "region a string"})
+                               "region a list", "region an empty list", "region a string",
+                               "message a string", "message an empty string",
+                               "region null", "ruleId null"})
 
     @staticmethod
     def _where_semgrep_ran_once(extra):
@@ -878,16 +1003,23 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         What the ingest then does with the capture moved in #3842. A result the shared
         converter cannot convert used to be skipped, and the capture read `ok`. It now
         fails the capture, because alone such a result left a scan that read as clean.
-        It fails it in both kinds of tree, which is what the ruling asks of them."""
+        It fails it in both kinds of tree, which is what the ruling asks of them.
+
+        It moved again in #3844's gate run 2, for a result the converter does read. The
+        primary's findings are still taken the same way in both trees. But in the tree
+        with a variant the second pass was dropped with whatever it found, and that is
+        lost coverage there: `failed`, where the tree with no variant, which has no
+        second pass to lose, is `ok`."""
         for label, result in MALFORMED.items():
             with self.subTest(label):
                 run = self._run(primary_extra=result)
                 self._assert_the_run_went_on(run)
                 once = self._where_semgrep_ran_once(result)
                 if label not in self.UNCONVERTIBLE:
-                    self._assert_the_primary_was_kept_as_partial(
+                    self._assert_the_dropped_pass_is_lost_coverage(
                         run, st.DECLINED_RESULT_MALFORMED)
-                    self.assertEqual(("ok", "ok"), (run["disposition"]["status"], once["status"]))
+                    self.assertEqual(("ok", run["disposition"]["findings"]),
+                                     (once["status"], once["findings"]))
                     continue
                 self._assert_the_capture_kept_the_primary(run, st.DECLINED_RESULT_MALFORMED)
                 last = len(run["capture"]["runs"][0]["results"]) - 1
@@ -896,6 +1028,7 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                                     % last}
                 self.assertEqual((failed, failed), (run["disposition"], once))
                 self.assertEqual([], run["findings"])
+                self.assertEqual(self.LOST, run["said"], run["gate_said"])
                 summary = TestDockerfileVariantCoverage._report([], run["disposition"])["summary"]
                 self.assertEqual(("INCONCLUSIVE", False),
                                  (summary["gate"], summary["coverage_certified"]))
@@ -922,6 +1055,7 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 self.assertEqual((failed, failed),
                                  (run["disposition"], self._ingested_once(primary)))
                 self.assertEqual([], run["findings"])
+                self.assertEqual(self.LOST, run["said"], run["gate_said"])
                 summary = TestDockerfileVariantCoverage._report([], run["disposition"])["summary"]
                 self.assertEqual(("INCONCLUSIVE", False),
                                  (summary["gate"], summary["coverage_certified"]))
@@ -933,8 +1067,7 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
             with self.subTest(label):
                 run = self._run(docker_doc=_with_results(True, results))
                 self._assert_the_run_went_on(run)
-                self._assert_the_primary_was_kept_as_partial(run, st.DECLINED_NOT_MERGEABLE)
-                self.assertEqual("ok", run["disposition"]["status"])
+                self._assert_the_dropped_pass_is_lost_coverage(run, st.DECLINED_NOT_MERGEABLE)
 
     def test_each_way_a_second_pass_is_not_folded_in_has_its_own_word(self):
         patch = unittest.mock.patch
@@ -966,8 +1099,12 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 self.assertEqual(1, properties[st.DOCKERFILE_STAMP_KEY]["unanalyzed"])
                 self.assertIn(line or "semgrep Dockerfile-pass output could not be merged",
                               run["stderr"])
-                self.assertIn("; retaining primary capture with partial coverage",
-                              run["stderr"])
+                self.assertIn(self.KEPT, run["stderr"])
+                # #3842: whichever way it was dropped, it is lost coverage.
+                self.assertEqual(("failed", st.DECLINED_LOST % reason),
+                                 (run["disposition"]["status"], run["disposition"]["reason"]))
+                self.assertEqual((False, {"semgrep": "produced_unusable"}, 2),
+                                 run["said"][1:], run["gate_said"])
                 seen.add(reason)
         self.assertEqual(set(st.DECLINED_REASONS) - {st.DECLINED_RESULT_MALFORMED}, seen)
 
@@ -1007,26 +1144,224 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
             self.assertNotIn(st.MERGE_DECLINED_KEY, stamped["runs"][0]["properties"])
             self.assertEqual(1, stamped["runs"][0]["properties"]["other"])
 
-    def test_a_note_that_would_take_the_capture_over_the_limit_is_left_off(self):
-        """#3718 N2. The kept primary is published bare, still partial, when the reason
-        word would put it over the output limit."""
+    def test_the_word_is_written_whatever_it_does_to_the_size_of_the_capture(self):
+        """#3718 N2 left the word off a capture it would take over the output limit, and
+        published the primary bare. That was sound while a dropped pass was partial
+        coverage, which the Dockerfile stamp says without the word. Since #3844's gate
+        run 2 the word is how the ingest knows a pass was dropped, and a bare capture
+        read as partial: no findings, and a CI gate that exited 0. The word is always
+        written. The ingest fails a capture over the limit, which is lost coverage too."""
         noted = self._run(fail_docker=True)["capture"]
         bare = json.loads(json.dumps(noted))
         del bare["runs"][0]["properties"][st.MERGE_DECLINED_KEY]
         limit = len(json.dumps(bare).encode("utf-8"))
         self.assertLess(limit, len(json.dumps(noted).encode("utf-8")))
-        run = self._run(fail_docker=True, patch=unittest.mock.patch.object(
+        patch = unittest.mock.patch.object
+        run = self._run(fail_docker=True, patch=patch(
             run_tools.tool_capture, "MAX_TOOL_OUTPUT_BYTES", limit))
         self._assert_the_run_went_on(run)
-        self.assertEqual(bare, run["capture"])
-        self.assertEqual(1, run["capture"]["runs"][0]["properties"][
-            st.DOCKERFILE_STAMP_KEY]["unanalyzed"])
-        self.assertIn("; retaining primary capture with partial coverage", run["stderr"])
-        # One byte more room, and the word is there.
-        run = self._run(fail_docker=True, patch=unittest.mock.patch.object(
-            run_tools.tool_capture, "MAX_TOOL_OUTPUT_BYTES",
-            len(json.dumps(noted).encode("utf-8"))))
         self.assertEqual(noted, run["capture"])
+        self.assertEqual(("failed", st.DECLINED_LOST % st.DECLINED_PASS_FAILED),
+                         (run["disposition"]["status"], run["disposition"]["reason"]))
+        self.assertEqual((False, {"semgrep": "produced_unusable"}, 2), run["said"][1:],
+                         run["gate_said"])
+        # And with the ingest's own limit as low: it reads no capture that large.
+        with patch(ingest, "MAX_TOOL_OUTPUT_BYTES", limit):
+            run = self._run(fail_docker=True, patch=patch(
+                run_tools.tool_capture, "MAX_TOOL_OUTPUT_BYTES", limit))
+        self.assertEqual(noted, run["capture"])
+        self.assertEqual(("failed", 0), (run["disposition"]["status"],
+                                         run["disposition"]["findings"]))
+        self.assertIn("%d" % limit, run["disposition"]["reason"])
+        self.assertEqual((False, {"semgrep": "produced_unusable"}), run["said"][1:3])
+
+    # -- #3844 gate run 2: a second pass that is dropped, and what the merge hides ----
+
+    @staticmethod
+    def _pass(*results_by_run):
+        """What a pass wrote: one run for each list of results. None stands for a
+        `results` that is null, and `...` for a run that leaves `results` out."""
+        runs = []
+        for results in results_by_run:
+            run = json.loads(json.dumps(_dockerfile_capture(False)["runs"][0]))
+            if results is ...:
+                del run["results"]
+            else:
+                run["results"] = json.loads(json.dumps(results))
+            runs.append(run)
+        return {"version": "2.1.0", "runs": runs}
+
+    def test_a_dropped_second_pass_is_lost_coverage_and_the_ci_gate_does_not_pass(self):
+        """The Gate 2 probe (`test_regression_declined_secondary_must_not_pass`). The
+        second pass wrote two runs: one holds a finding that fails the gate, and the
+        other a `results` that is null. The merge declines the null one, so the whole
+        pass was dropped, its finding with it. The kept capture read as partial file
+        coverage: no findings, a PASS, and a CI gate that exited 0, where main reports
+        FAIL. The same capture as the primary is INCONCLUSIVE with an exit code of 2."""
+        finding = _dockerfile_capture(True)["runs"][0]["results"]
+        lost = st.DECLINED_LOST % st.DECLINED_NOT_MERGEABLE
+        for label, second in (("the finding, then the null", (finding, None)),
+                              ("the null, then the finding", (None, finding))):
+            with self.subTest(label):
+                run = self._run(primary_doc=self._pass([]), docker_doc=self._pass(*second))
+                self._assert_the_run_went_on(run)
+                self.assertEqual(self.LOST, run["said"], run["gate_said"])
+                self.assertEqual([], run["findings"])
+                self.assertEqual(("failed", lost, 0), tuple(
+                    run["disposition"][key] for key in ("status", "reason", "findings")))
+                self.assertIn("  - semgrep: %s\n" % lost, run["gate_said"])
+        # What still folds, in both orders: a run with no results, and one that leaves
+        # `results` out. The finding beside them is reported and fails the gate.
+        for label, second, said, found in (
+                ("no results, then `results` left out", ([], ...), ("PASS", True, {}, 0), 0),
+                ("`results` left out, then no results", (..., []), ("PASS", True, {}, 0), 0),
+                ("the finding, then `results` left out", (finding, ...), ("FAIL", True, {}, 1), 1),
+                ("`results` left out, then the finding", (..., finding), ("FAIL", True, {}, 1), 1)):
+            with self.subTest(label):
+                run = self._run(primary_doc=self._pass([]), docker_doc=self._pass(*second))
+                self.assertEqual(said, run["said"], run["gate_said"])
+                self.assertEqual(found, len(run["findings"]))
+                self.assertNotIn("reason", run["disposition"])
+                self.assertNotIn(st.MERGE_DECLINED_KEY, run["capture"]["runs"][0]["properties"])
+
+    def test_the_primarys_findings_are_kept_when_its_second_pass_is_dropped(self):
+        # `failed`, as an adapter that could not audit every dependency is: what the
+        # capture does hold is still reported, and still fails the gate.
+        run = self._run(fail_docker=True)
+        self.assertEqual(["python.rule"], [f["category"] for f in run["findings"]])
+        self.assertEqual(("FAIL", False, {"semgrep": "produced_unusable"}, 2), run["said"],
+                         run["gate_said"])
+        self.assertIn("Ingested 1 non-excluded tool findings; 1 HIGH/CRITICAL",
+                      run["gate_said"])
+
+    @staticmethod
+    def _below_the_gate(pair):
+        """A pair of TWINS as warnings, so the readable one alone leaves a PASS."""
+        return tuple(dict(result, level="warning") for result in pair)
+
+    def test_an_unreadable_primary_fails_with_and_without_a_dockerfile_variant(self):
+        """The Gate 5 probe. The primary capture holds a result the converter reads and
+        one it cannot read, which the merge gave the same identity. In a tree with no
+        Dockerfile variant nothing is merged, and the capture fails. In a tree with
+        one, the merge dropped the unreadable result as a duplicate of the other, and
+        the capture converted: a certified PASS and an exit code of 0. The merge
+        declines it now, the primary is kept as Semgrep wrote it, and both trees give
+        the same record, in each order of the two."""
+        with tempfile.TemporaryDirectory() as plain:        # a tree with no variant
+            with open(os.path.join(plain, "app.py"), "w", encoding="utf-8") as fh:
+                fh.write("x = 1\n")
+            for label, pair in TWINS.items():
+                readable, unreadable = self._below_the_gate(pair)
+                for order, primary, place in (
+                        ("the readable run, then the unreadable one",
+                         self._pass([readable], [unreadable]), "runs[1].results[0]"),
+                        ("the unreadable run, then the readable one",
+                         self._pass([unreadable], [readable]), "runs[0].results[0]"),
+                        ("one run, the readable result first",
+                         self._pass([readable, unreadable]), "runs[0].results[1]")):
+                    with self.subTest(label, order=order):
+                        failed = {"status": "failed", "findings": 0,
+                                  "reason": "unparseable: semgrep: could not read %s" % place}
+                        twice = self._run(primary_doc=json.loads(json.dumps(primary)))
+                        once = self._run(primary_doc=primary, tree=plain)
+                        self.assertEqual((2, 1), tuple(
+                            len([cmd for cmd in run["seen"] if "--config" in cmd])
+                            for run in (twice, once)))
+                        self.assertEqual((failed, failed),
+                                         (twice["disposition"], once["disposition"]))
+                        self.assertEqual((self.LOST, self.LOST), (twice["said"], once["said"]),
+                                         twice["gate_said"])
+            # The readable result alone is a clean enough scan in both.
+            for label, pair in TWINS.items():
+                readable = self._below_the_gate(pair)[0]
+                with self.subTest(label, primary="the readable result alone"):
+                    for tree in (None, plain):
+                        run = self._run(primary_doc=self._pass([readable]),
+                                        docker_doc=self._pass([]), tree=tree)
+                        self.assertEqual(("PASS", True, {}, 0), run["said"], run["gate_said"])
+                        self.assertEqual(1, len(run["findings"]))
+
+    def test_an_unreadable_result_only_the_second_pass_has_is_not_dropped_either(self):
+        """The same pair across the passes: the primary found the readable one and the
+        Dockerfile-only pass wrote the unreadable one. It was dropped as a duplicate,
+        and the merged capture was a certified PASS. No tree without a variant has
+        this second pass, so there is nothing to agree with: the pass is declined and
+        is lost coverage."""
+        lost = st.DECLINED_LOST % st.DECLINED_RESULT_MALFORMED
+        for label, pair in TWINS.items():
+            readable, unreadable = self._below_the_gate(pair)
+            with self.subTest(label):
+                run = self._run(primary_doc=self._pass([readable]),
+                                docker_doc=self._pass([unreadable]))
+                self._assert_the_run_went_on(run)
+                self.assertEqual(self.LOST, run["said"], run["gate_said"])
+                self.assertEqual(("failed", lost, 1), tuple(
+                    run["disposition"][key] for key in ("status", "reason", "findings")))
+                self.assertEqual(st.DECLINED_RESULT_MALFORMED,
+                                 run["capture"]["runs"][0]["properties"][st.MERGE_DECLINED_KEY])
+                self.assertEqual(1, len(run["capture"]["runs"][0]["results"]))
+
+    def test_a_primary_with_no_runs_is_not_published_once_its_second_pass_is_dropped(self):
+        """A log whose `runs` is an empty list folds with nothing, so its second pass is
+        always dropped. It has no run to carry the word, and the converter reads it as
+        a scan that found nothing: published bare it was partial coverage, with the
+        second pass's finding gone. No capture is published, and Semgrep is missing."""
+        no_runs = {"version": "2.1.0", "runs": []}
+        run = self._run(primary_doc=dict(no_runs))
+        self.assertEqual(1, len(self._launched_after(run)), "the next scanner never launched")
+        self.assertIsNone(run["capture"])
+        self.assertEqual(["bandit.sarif"], run["written"])
+        self.assertEqual((["bandit"], ["semgrep"]),
+                         (run["manifest"]["produced"], run["manifest"]["missing"]))
+        self.assertIsNone(run["disposition"])
+        self.assertEqual(("INCONCLUSIVE", False, {"semgrep": "requested_absent"}, 2),
+                         run["said"], run["gate_said"])
+        self.assertIn("semgrep Dockerfile-pass output could not be merged" + self.KEPT,
+                      run["stderr"])
+        self.assertIn("semgrep primary capture has no run to say so on; recording as missing",
+                      run["stderr"])
+        # Where Semgrep runs once there is no pass to drop, and the log is published
+        # as it was: a scan with no runs, whose missing stamps leave it uncertified.
+        with tempfile.TemporaryDirectory() as plain:
+            run = self._run(primary_doc=dict(no_runs), tree=plain)
+        self.assertEqual(no_runs, run["capture"])
+        self.assertEqual("empty", run["disposition"]["status"])
+        self.assertEqual(("PASS", False, {}, 0), run["said"], run["gate_said"])
+
+    def test_the_word_alone_is_lost_coverage_and_no_other_value_is_repeated(self):
+        """`declined`, and the ingest on it. The capture here is a merged one: its
+        stamps say every file was read, so the word is the only thing wrong with it."""
+        merged = self._run(primary_doc=self._pass([]), docker_doc=self._pass([]))["capture"]
+        self.assertIsNone(st.declined(merged))
+        self.assertEqual({"status": "empty", "findings": 0}, self._ingested_once(merged))
+        said = "Syntax error at /src/app.py"
+        unrecognized = (said, None, "", 7, True, ["second_pass_failed"], {"a": 1},
+                        "SECOND_PASS_FAILED")
+        for value, word in ([(reason, reason) for reason in st.DECLINED_REASONS]
+                            + [(value, st.DECLINED_UNRECOGNIZED) for value in unrecognized]):
+            with self.subTest(value=value):
+                capture = json.loads(json.dumps(merged))
+                capture["runs"][0]["properties"][st.MERGE_DECLINED_KEY] = value
+                self.assertEqual(word, st.declined(capture))
+                disposition = self._ingested_once(capture)
+                lost = st.DECLINED_LOST % word
+                self.assertEqual(("failed", lost, lost), (
+                    disposition["status"], disposition["reason"],
+                    disposition["file_coverage"]["coverage_lost"]))
+                self.assertNotIn(said, json.dumps(disposition))
+        self.assertNotIn(st.DECLINED_UNRECOGNIZED, st.DECLINED_REASONS)
+        # Nowhere the word could be: no run, no properties, properties that are no
+        # object, and the key in a later run, where the runner never writes it.
+        key = st.MERGE_DECLINED_KEY
+        for capture in (None, [], "runs", {}, {"runs": None}, {"runs": []}, {"runs": "x"},
+                        {"runs": [None]}, {"runs": [[]]}, {"runs": ["properties"]},
+                        {"runs": [{}]}, {"runs": [{"properties": None}]},
+                        {"runs": [{"properties": 7}]}, {"runs": [{"properties": key}]},
+                        {"runs": [{"properties": [key]}]}, {"runs": [{"properties": {}}]},
+                        {"runs": [{"properties": {"other": key}}]},
+                        {"runs": [{"properties": {}}, {"properties": {key: "merge_error"}}]}):
+            with self.subTest(capture=capture):
+                self.assertIsNone(st.declined(capture))
 
     def test_only_a_fixed_word_is_ever_stamped(self):
         primary = json.dumps(_dockerfile_capture(False)).encode()
@@ -1035,8 +1370,14 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
             self.assertEqual(reason, noted["runs"][0]["properties"][st.MERGE_DECLINED_KEY])
         for reason in ("Syntax error at /src/x", None, "", 7, ["result_malformed"]):
             self.assertEqual(primary, st.note_declined(primary, reason))
-        for payload in (b"not json", b"[]", b'{"runs": []}', b'{"runs": ["x"]}'):
+        # A capture the shared converter fails is left as it is, to be failed.
+        for payload in (b"not json", b"[]", b'{"runs": ["x"]}', b'{"runs": null}',
+                        b'{"runs": {}}', b'{"runs": ""}', b'{}'):
             self.assertEqual(payload, st.note_declined(payload, st.DECLINED_NOT_MERGEABLE))
+        # #3842: a log with no runs has no run to carry the word, and the converter
+        # reads it as a scan that found nothing. It is not a capture to publish.
+        self.assertIsNone(st.note_declined(b'{"runs": []}', st.DECLINED_NOT_MERGEABLE))
+        self.assertEqual(b'{"runs": []}', st.note_declined(b'{"runs": []}', "not a word"))
         kept = json.loads(st.note_declined(
             b'{"runs": [{"properties": {"other": 1}, "results": []}]}', st.DECLINED_MERGE_ERROR))
         self.assertEqual({"other": 1, st.MERGE_DECLINED_KEY: "merge_error"},

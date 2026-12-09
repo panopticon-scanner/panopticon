@@ -41,6 +41,13 @@ target_root_cv: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 ingest_policy_cv: contextvars.ContextVar[dict[str, Any] | None] = (
     contextvars.ContextVar("panopticon_ingest_policy", default=None))
 
+# #3842: a `file_coverage` fact an adapter's `parse_with_file_coverage` may return. Its
+# value is the adapter's own fixed words for why the capture is not the whole of what
+# the scanner wrote. Other facts name files the scanner did not read. This one says
+# output was dropped before the capture was written, so the ingest records the scanner
+# `failed` with these words as the reason, and keeps the findings the capture holds.
+COVERAGE_LOST = "coverage_lost"
+
 
 # Adapters may drop results with no actionable location, or synthesize one.
 # Each adapter declares its policy explicitly.

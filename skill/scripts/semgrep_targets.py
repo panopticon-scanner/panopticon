@@ -292,6 +292,12 @@ DECLINED_MERGE_ERROR = "merge_error"                   # anything the merge did 
 DECLINED_OVER_LIMIT = "merged_over_limit"              # the merged capture is too large
 DECLINED_REASONS = (DECLINED_PASS_FAILED, DECLINED_PASS_UNREADABLE, DECLINED_RESULT_MALFORMED,
                     DECLINED_NOT_MERGEABLE, DECLINED_MERGE_ERROR, DECLINED_OVER_LIMIT)
+# What `declined` reads for a value at the key that is none of those words. The runner
+# writes only them, and `stamp` drops what a scanner wrote there, so this is a capture
+# changed after it was written. Read as declined: the value is never repeated.
+DECLINED_UNRECOGNIZED = "unrecognized"
+#: #3842: the reason the ingest records for such a capture, with the word in it.
+DECLINED_LOST = "Dockerfile-only pass not merged: %s"
 
 # #3713: what `_result_identity` returns for a result it cannot compare: a field its
 # identity is made of has a type no SARIF result gives it. Not None, which is a
@@ -310,20 +316,31 @@ def _result_identity(result):
     `region` that was not an object raised `AttributeError` here. Either left
     `merge_sarif`, then the capture, then `run_tools`: later scanners never ran and
     no manifest was written. A result this cannot compare is now said to be so, and
-    the merge declines; nothing is coerced into an identity it does not have."""
+    the merge declines; nothing is coerced into an identity it does not have.
+
+    #3842 (gate run 2): nor is a result the shared converter cannot read given the
+    identity of one it can. A duplicate is dropped from the merged capture, so such
+    a result was dropped before the converter saw it: the capture was `failed` in a
+    tree with no Dockerfile variant and a clean scan in a tree with one. Three
+    shapes did that, and each is `UNMERGEABLE` now: a `message` that has a value
+    and is not an object (a bare string compared as that object's text), and a
+    `region` or a `ruleId` that is there and null (each compared as one left out)."""
     if not isinstance(result, dict):
         return None
     try:
         physical = result["locations"][0]["physicalLocation"]
         uri = physical["artifactLocation"]["uri"]
-        region = physical.get("region")
+        region = physical.get("region", {})
     except (KeyError, IndexError, TypeError, AttributeError):
         return None
-    region = {} if region is None else region
     if not isinstance(region, dict):
         return UNMERGEABLE
     message = result.get("message")
-    text = message.get("text") if isinstance(message, dict) else message
+    if message is not None and not isinstance(message, dict):
+        return UNMERGEABLE
+    if "ruleId" in result and result["ruleId"] is None:
+        return UNMERGEABLE
+    text = None if message is None else message.get("text")
     path = str(uri).removeprefix("file://").removeprefix("/src/").lstrip("/")
     identity = ((result.get("ruleId"), path)
                 + tuple(region.get(field) for field in _REGION_FIELDS) + (text,))
@@ -464,8 +481,8 @@ def merge_sarif_detailed(primary, dockerfile):
     Never raises. It declines a document that is not SARIF with runs, (#3713) a
     result in either pass whose identity cannot be compared, and (#3842) a run in
     either pass whose `results` is there and is not a list, `null` included
-    (`_run_results`). The caller then keeps the primary capture as it is, which
-    reads as partial.
+    (`_run_results`). The caller then keeps the primary capture as it is and says
+    so on it (`note_declined`): the second pass is lost coverage (`declined`).
     """
     try:
         doc = json.loads(depth_checked(primary))
@@ -523,12 +540,20 @@ def note_declined(payload, reason):
     """`payload` (the primary capture that is kept) with `reason` at
     runs[0].properties[MERGE_DECLINED_KEY] (#3713). Returned untouched when it is not
     a SARIF document with a run object, or `reason` is not one of `DECLINED_REASONS`:
-    only a fixed word is ever written."""
+    only a fixed word is ever written.
+
+    None for a log whose `runs` is an empty list (#3842). The word is how the ingest
+    knows a second pass was dropped (`declined`). Every other capture this returns
+    untouched is one the shared converter fails. This one it reads as a scan with no
+    runs, and it has no run to carry the word, so the caller publishes no capture."""
     if reason not in DECLINED_REASONS:
         return payload
     try:
         doc = json.loads(depth_checked(payload))
-        run = doc["runs"][0]
+        runs = doc["runs"]
+        if runs == []:
+            return None
+        run = runs[0]
         if not isinstance(run, dict):
             return payload
     except (ValueError, KeyError, IndexError, TypeError):
@@ -538,6 +563,24 @@ def note_declined(payload, reason):
         properties = run["properties"] = {}
     properties[MERGE_DECLINED_KEY] = reason
     return json.dumps(doc).encode("utf-8")
+
+
+def declined(sarif):
+    """The `DECLINED_*` word a parsed capture carries for a Dockerfile-only pass that
+    was not folded into it, or None when it carries none.
+
+    #3842 (gate run 2): a pass that is not folded in is dropped, with whatever it
+    found. The capture that is kept then holds the primary pass alone, and it read as
+    partial file coverage: a second pass holding a CRITICAL beside one run it could
+    not fold left a scan with no findings and a CI gate that exited 0. The ingest
+    reads the word here and records the scanner `failed` (`DECLINED_LOST`), with the
+    primary's findings kept. Any value at the key counts, one of ours or not
+    (`DECLINED_UNRECOGNIZED`)."""
+    try:
+        word = sarif["runs"][0]["properties"][MERGE_DECLINED_KEY]
+    except (KeyError, IndexError, TypeError):
+        return None         # no run, no properties, or properties without the key
+    return word if word in DECLINED_REASONS else DECLINED_UNRECOGNIZED
 
 
 # Semgrep's own default, for an argv that does not state the limit.

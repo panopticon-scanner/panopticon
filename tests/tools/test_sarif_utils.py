@@ -35,7 +35,7 @@ import scripts.ingest_tools as ingest
 import scripts.security_gate as gate
 import scripts.tools.legacy_sarif as legacy
 import scripts.tools.sarif_utils as su
-from scripts.synth import findings as findings_mod, plan, report, tool_axis
+from scripts.synth import findings as findings_mod, grading, plan, report, tool_axis
 from tests._test_helpers import only
 
 
@@ -776,6 +776,54 @@ class TestACaptureFromAScannerThatWasNotSelected(unittest.TestCase):
                          [("semgrep", unusable), ("bandit", unusable), ("trivy", unusable)])
         # With no ingest there is nothing to judge a capture by.
         self.assertEqual(ingest.lost_required_coverage({"selected": [], "missing": []}, None), {})
+
+    def test_a_scanner_the_manifest_calls_missing_is_absent_whatever_capture_is_there(self):
+        # #3844 gate run 2. The manifest says Trivy produced nothing, and a capture of
+        # Trivy's is there all the same and cannot be read. The manifest's word for a
+        # selected scanner comes first: it is absent, named once, and is not renamed
+        # by the rule for a capture nobody selected.
+        manifest = {"selected": ["trivy"], "produced": [], "missing": ["trivy"]}
+        published, code, gate_said = self._run(
+            manifest, {"trivy.sarif": {"version": "2.1.0", "runs": False}})
+        failed = published["meta"]["coverage"]["adapters"]["trivy"]
+        self.assertEqual(failed, {"status": "failed", "findings": 0, "reason": _reason(
+            "trivy", "expected an object with a runs array")})
+        self.assertEqual(self._said(published),
+                         ("INCONCLUSIVE", False, {"trivy": "requested_absent"}, None))
+        self.assertEqual(ingest.lost_required_coverage(manifest, {"trivy": failed}),
+                         {"trivy": {"kind": "absent", "reason": "no output"}})
+        self.assertEqual(code, 2, gate_said)
+
+    def test_a_manifest_that_is_not_believed_earns_no_audit_credit_and_says_why(self):
+        """#3844 gate run 2, the Gate 4 fixture: pip-audit selected, pip-audit and Trivy
+        produced, both captures clean, and a receipt that names both. The manifest is
+        not believed about what it selected, so nothing is claimed from it: pip-audit
+        earns no dependency-audit credit, the tree reads as one no SCA tool answered
+        for, and the coverage note says why the manifest was set aside."""
+        manifest = {"selected": ["pip-audit"], "produced": ["pip-audit", "trivy"],
+                    "missing": [], "outputs": ["pip-audit.json", "trivy.sarif"],
+                    "dependency_audit": {"applicable": ["python"], "selected": ["pip-audit"],
+                                         "produced": ["pip-audit"]}}
+        captures = {"pip-audit.json": {"dependencies": []}, "trivy.sarif": TRIVY_CLEAN}
+        published, code, gate_said = self._run(manifest, captures)
+        self.assertEqual(self._said(published), ("INCONCLUSIVE", False, {}, self.NOT_SELECTED))
+        self.assertEqual(published["meta"]["coverage"]["dependency_audit"],
+                         {"applicable": ["python"], "selected": ["pip-audit"], "produced": []})
+        self.assertEqual(
+            published["summary"]["coverage_note"],
+            "tools manifest unreadable or invalid — tool coverage could not be computed: "
+            "%s; %s" % (self.NOT_SELECTED, grading.NO_SCA_COVERAGE_NOTE))
+        self.assertEqual(code, 2, gate_said)
+        self.assertIn("  - unexpected scanner output: trivy", gate_said)
+        # The same captures under a manifest that selected both: the credit is given,
+        # and there is nothing to say.
+        published, code, gate_said = self._run(
+            dict(manifest, selected=["pip-audit", "trivy"]), captures)
+        self.assertEqual(self._said(published), ("PASS", True, {}, None))
+        self.assertEqual(published["meta"]["coverage"]["dependency_audit"]["produced"],
+                         ["pip-audit"])
+        self.assertIsNone(published["summary"]["coverage_note"])
+        self.assertEqual(code, 0, gate_said)
 
 
 if __name__ == "__main__":
