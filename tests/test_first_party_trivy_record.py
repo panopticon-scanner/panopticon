@@ -13,8 +13,10 @@ import tempfile
 import copy
 import json
 
+import scripts.advisory_groups as groups_mod
 import scripts.evidence as evidence
 import scripts.first_party_advisory as first_party_advisory
+import scripts.synth.corroborate as corroborate
 import scripts.synth.findings as findings_mod
 import scripts.synth.report as report_mod
 from scripts.tools.base import INERT_CUT, INERT_TEXT_MAX, inert_text
@@ -544,6 +546,18 @@ class TestADroppedAliasIsNeverConfirmed(_Case):
                         self.assertEqual(severity, findings[0]["severity"])
                         self.assertTrue(evidence.is_first_party_advisory(findings[0]))
 
+    def test_cargo_audit_aliases_that_cannot_be_read_through_fail_the_capture(self):
+        """Gate run 1, as on main: a number or a boolean raises in cargo-audit's
+        parse before any record is written, and the capture yields no finding to
+        confirm. (osv-scanner reads the same value as a dropped alias, above.)"""
+        for aliases in (7, 1.5, True):
+            with self.subTest(aliases=aliases):
+                self.assertEqual([], _ingest(_tree(self, "Cargo.lock"),
+                                             *_cargo_audit_aliased(aliases, "LOW")))
+                findings = _ingest(_tree(self, "Cargo.lock"), *_osv_aliased(aliases, "LOW"))
+                self.assertEqual(["ids"], evidence.advisory_record(findings[0])["dropped"])
+                self.assert_queued(findings, "LOW")
+
     def test_any_dropped_field_refuses_whatever_else_the_record_holds(self):
         """The marker's own check, apart from the adapters: a record that names the
         rule id and the pair whole is refused for a drop of any field."""
@@ -556,6 +570,82 @@ class TestADroppedAliasIsNeverConfirmed(_Case):
         for field in ("ecosystem", "ids", "package", "scanner_location", "version"):
             with self.subTest(field=field):
                 self.assertFalse(evidence.advisory_names_whole(finding(dropped=[field]), CARGO))
+
+
+OTHER = ("serde", "1.0.0")                 # a registry crate: no package of the project's
+
+
+def _osv_twice(package, severity, ecosystem=None):
+    """One osv result naming one advisory against one package twice: once with a
+    clean alias list, once with an alias the record's writer drops."""
+    document = _osv(package, ecosystem, "/src/Cargo.lock", severity=severity)
+    packages = document["results"][0]["packages"]
+    packages.append(copy.deepcopy(packages[0]))
+    for entry, aliases in zip(packages, (["CVE-2099-1"], ["CVE-2099-1", "C" * 2100 + MASK])):
+        entry["vulnerabilities"][0].update(id="GHSA-1", aliases=aliases)
+    return "osv-scanner.json", document
+
+
+def _cargo_audit_twice(package, severity, ecosystem=None):
+    cvss = {"LOW": None, "HIGH": {"score": 8.1}}[severity]
+    source = {"crates.io": "registry+https://github.com/rust-lang/crates.io-index"}.get(ecosystem)
+    return "cargo-audit.json", {"vulnerabilities": {"list": [{
+        "advisory": {"id": "RUSTSEC-2099-0001", "aliases": aliases, "title": "affected",
+                     "cvss": cvss},
+        "package": dict({"name": package[0], "version": package[1]},
+                        **({"source": source} if source else {})),
+        "versions": {}} for aliases in (["CVE-2099-1"], ["CVE-2099-1", "C" * 2100 + MASK])]}}
+
+
+class TestADroppedAliasDoesNotSplitAnAdvisory(_Case):
+    """#3846 gate run 1. A record with no ecosystem is grouped by a digest of the
+    whole record, and `dropped` was in it: two reports of one advisory, one with an
+    oversized alias, became two questions and two advisor slots. `dropped` is no
+    part of any group, so the grouping is what it was before the key existed."""
+
+    ADAPTERS = (_osv_twice, _cargo_audit_twice)
+
+    def test_two_reports_of_one_advisory_are_one_question_and_one_row(self):
+        for adapter in self.ADAPTERS:
+            for ecosystem in (None, "crates.io"):       # by the record, and by the release
+                for severity in ("LOW", "HIGH"):
+                    with self.subTest(adapter=adapter.__name__, ecosystem=ecosystem,
+                                      severity=severity):
+                        findings = _ingest(_tree(self, "Cargo.lock"),
+                                           *adapter(OTHER, severity, ecosystem))
+                        said = [evidence.advisory_record(f).get("dropped") for f in findings]
+                        if len(findings) == 2:
+                            self.assertEqual([None, ["ids"]], sorted(said, key=bool))
+                        groups_mod.assign(findings)
+                        self.assertEqual(1, len({groups_mod.group_of(f) for f in findings}))
+                        rows, _ = corroborate.prepare_for_queue(copy.deepcopy(findings), None)
+                        self.assertEqual(1, len(rows))
+                        self.assertEqual(1, len(evidence.build_verify_queue(rows)[0]))
+                        report = _report(findings)
+                        self.assertEqual(1, len(report["findings"]))
+
+    def test_the_marker_still_refuses_the_report_whose_alias_was_dropped(self):
+        """Against the project's own package the two are told apart, by the marker:
+        the clean report is confirmed and the other stays with the advisor."""
+        for adapter in self.ADAPTERS:
+            for severity in ("LOW", "HIGH"):
+                with self.subTest(adapter=adapter.__name__, severity=severity):
+                    findings = _ingest(_tree(self, "Cargo.lock"),
+                                       *adapter(CARGO, severity, "crates.io"))
+                    own = {bool(evidence.advisory_record(f).get("dropped")):
+                           evidence.is_first_party_advisory(f) for f in findings}
+                    self.assertEqual({False: True, True: False}, own)
+                    queue = evidence.build_verify_queue(findings)[0]
+                    self.assertEqual(1, len(queue))
+                    self.assertIn("dropped", evidence.advisory_record(queue[0]["finding"]))
+
+
+def _report(findings):
+    return report_mod.build_report(report_mod.ReportInputs(
+        run=report_mod.RunConfig(target="project", fail_on="high",
+                                 timestamp="2026-11-22T00:00:00Z"),
+        findings=findings_mod.FindingSet(findings=copy.deepcopy(findings), verdicts={},
+                                         verdicts_supplied=True)))
 
 
 def _reasoning(findings):
