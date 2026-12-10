@@ -502,6 +502,12 @@ class Runner(base.HostRunner):
 
     def run_entry(self, entry, env):
         entry_id = entry.get("id")
+        # #3861: the argument as it will be launched, every `@` escaped.
+        too_large = base.refuse_oversized_prompt(
+            self.host, entry, escape_prompt_at_tokens(entry.get("prompt"))
+            if isinstance(entry.get("prompt"), str) else None)
+        if too_large is not None:
+            return too_large
         if self.gemini_home is None:
             return base.RunResult.refused(
                 entry_id, "the gemini runner was not prepared before run_entry")

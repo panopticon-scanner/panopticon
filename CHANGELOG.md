@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **A prompt larger than one command-line argument launches, or fails by name (#3861).** The
+  claude, gemini, kimi and agy runners passed the whole prompt as one argument, and one argument
+  holds 131,071 bytes. A larger one never started: the launch failed with `Argument list too
+  long`, was recorded as `could not launch <host>`, and was retried with the same prompt until
+  the cell's three attempts were gone. Nothing said it was a matter of size. With the OCRDb
+  0.7.0 menu an advisor with 25 claims is about 159 KB, so this is a prerequisite for that bump
+  (#3856).
+  - **claude is handed its prompt on stdin.** `claude -p` with no prompt argument reads it
+    there. The argv is otherwise unchanged. codex already did this.
+  - **gemini, kimi and agy still take an argument**, until a `--help` capture of each CLI at its
+    pinned version shows a stdin mode (`tests/fixtures/host-help/`).
+  - **Every prompt has a byte budget:** 1 MiB on stdin, a stated bound and not a measured limit
+    of either CLI; 96 KiB as an argument. Sizes are counted in encoded bytes.
+  - **An advisor's claims are split by bytes as well as by count.** A cell's parts were 25
+    claims each. They are now the largest equal size, at most 25, at which every part's prompt
+    fits the host's budget. The size is chosen when the cell is first dispatched, recorded as
+    its `part_size`, and kept on every re-dispatch, so synthesis reads the parts as before.
+    On gemini, kimi and agy this means more, smaller advisor dispatches for a large cell.
+  - **Output change: `prompt-too-large`.** A prompt over its budget is refused before launch.
+    Its ledger row has `launched: false` and an `error` that starts `prompt-too-large:` and
+    gives the prompt's size, the excess and the budget. It is never retried: a `review` or
+    `verify` cell's remaining dispatches are spent at once and the cell is disclosed as any
+    exhausted cell is; an entry of any other checkpoint ends the loop `error`, naming it.
+  - **Not split:** a reviewer's prompt (not an advisor's) has no claims to split, so one over
+    its budget is `prompt-too-large`. With the 0.7.0 development bundle the largest menu and
+    criteria are about 54 KB, under the argument budget.
 - **A scanner capture's strings are never changed before they are parsed (#3852).** Some
   scanners decorate their output with terminal codes (a spinner, colours, a banner line), and
   the ingest removes those so the JSON still parses. It removed them anywhere in the capture,

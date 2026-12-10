@@ -351,7 +351,8 @@ def _verify_accepts(entry, data):
     # #3695: a backup reply too. `_verify_claims` gives the backup round's own
     # scope, so this asks for exactly the claims that advisor was handed.
     chunks = verify._cell_chunks(
-        _verify_claims(review_root, manifest, group, domain, stage))
+        _verify_claims(review_root, manifest, group, domain, stage),
+        verify._part_size(review_root, group, domain, stage))    # #3861
     if part >= len(chunks):
         return False, ("bundle is part %d of a cell with %d chunk(s)"
                        % (part, len(chunks)))
@@ -408,7 +409,8 @@ def is_done(entry):
             return False
         review_root, manifest, group, domain, stage, part = placed
         chunks = verify._cell_chunks(
-            _verify_claims(review_root, manifest, group, domain, stage))
+            _verify_claims(review_root, manifest, group, domain, stage),
+            verify._part_size(review_root, group, domain, stage))    # #3861
         if part >= len(chunks):
             return False
         return verify._part_done(review_root, manifest, group, domain, stage,
@@ -451,6 +453,61 @@ def rollback_markers(review_root, checkpoint, entries):
             and e.get("group") and e.get("domain")]
     budget.handouts_ended(review_root, entries)   # #3740: the next emission charges again
     return _give_back_attempts(runio._pano(review_root, review._ATTEMPTS_FILE), keys)
+
+
+#: #3861: what the loop reports when an entry that has no retry budget of its own
+#: (a scout, a tool advisor's sibling checkpoints, setup) is too large to launch.
+PROMPT_TOO_LARGE_STOP = ("driver loop: entry %s was not launched: %s. No part of this "
+                         "checkpoint can make its prompt smaller, so the run stops here")
+
+
+def end_retries(review_root, checkpoint, entries, errors):
+    """Make `prompt-too-large` FINAL for these entries (#3861); returns the error
+    that stops the run, or None when the run goes on.
+
+    A prompt over its host's budget is refused before launch
+    (`runners.base.refuse_oversized_prompt`). The next dispatch would build the
+    same prompt, so retrying it only spends the cell's attempts on a failure
+    that cannot change: that is how an oversized advisor used all three and
+    reported a launch error.
+
+    For a `review` or `verify` entry, the cell/stage's remaining dispatches are
+    spent here, in one write, so the phase reads it as exhausted
+    (`review._cell_exhausted`, `verify._verify_exhausted`) and never emits it
+    again. The gap is then disclosed exactly as any exhausted cell's is. The parts
+    of a chunked verify cell share one budget, so one part that cannot fit ends
+    the cell's retries for all of them: a part is only that large when ONE claim
+    with the menu is over the budget, which no retry repairs either.
+
+    Any other checkpoint has no such budget, and nothing downstream that would
+    disclose the gap; the run stops with the failure's own name. `errors` maps an
+    entry id to the runner's message."""
+    entries = [e for e in entries or [] if isinstance(e, dict)]
+    if not entries:
+        return None
+    if checkpoint == "verify":
+        path, cap, what = (runio._pano(review_root, verify._VERIFY_ATTEMPTS_FILE),
+                           verify._MAX_VERIFY_ATTEMPTS, verify._VERIFY_ATTEMPTS_WHAT)
+        key_of = verify._dispatch_key
+    elif checkpoint == "review":
+        path, cap, what = (runio._pano(review_root, review._ATTEMPTS_FILE),
+                           review.MAX_CELL_ATTEMPTS, review._ATTEMPTS_WHAT)
+
+        def key_of(entry):
+            return (review._cell_key(entry["group"], entry["domain"])
+                    if entry.get("group") and entry.get("domain") else None)
+    else:
+        def key_of(entry):
+            return None
+    unbudgeted = [e for e in entries if key_of(e) is None]
+    if unbudgeted:
+        first = unbudgeted[0].get("id")
+        return PROMPT_TOO_LARGE_STOP % (first, redact.redact(str((errors or {}).get(first))))
+    keys = list(dict.fromkeys(key_of(e) for e in entries))
+    owed = [key for key in keys
+            for _ in range(max(cap - budget.count(path, key, what), 0))]
+    budget.bump_many(path, owed, what)
+    return None
 
 
 def dispatch_budget(review_root, checkpoint, entries):

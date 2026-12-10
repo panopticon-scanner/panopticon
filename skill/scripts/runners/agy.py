@@ -629,6 +629,9 @@ class Runner(base.HostRunner):
 
     def run_entry(self, entry, env):
         entry_id = entry.get("id")
+        too_large = base.refuse_oversized_prompt(self.host, entry)
+        if too_large is not None:       # #3861: named, never launched, never retried
+            return too_large
         if self.agy_home is None:
             return base.RunResult.refused(
                 entry_id, "the agy runner was not prepared before run_entry")

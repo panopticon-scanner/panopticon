@@ -14,6 +14,7 @@ import traceback
 
 import scripts.dispatch as dispatch
 import scripts.guard_rules as guard_rules
+import scripts.prompt_budget as prompt_budget
 import scripts.read_guard_hook as read_guard_hook
 import scripts.write_guard_hook as write_guard_hook
 import scripts.runners.children as children
@@ -227,6 +228,22 @@ class RunResult:
         return dataclasses.replace(
             cls.failed(entry_id, error, host_error=host_error, failure_class=failure_class),
             launched=False)
+
+
+def refuse_oversized_prompt(host, entry, prompt=None):
+    """The refusal for an entry whose prompt is over this host's budget, or None
+    (#3861). Every family calls it first in `run_entry`, with the text it will
+    actually hand the CLI when that differs from the entry's (`prompt`).
+
+    A refusal and not a failure: nothing is launched, so nothing was spent
+    (`RunResult.refused`). Its message starts with `prompt_budget.TOO_LARGE`,
+    which is how the loop knows to end the entry's retries: the next attempt
+    would build the same prompt."""
+    text = entry.get("prompt") if prompt is None and isinstance(entry, dict) else prompt
+    why = prompt_budget.problem(host, text if isinstance(text, str) else "")
+    if why is None:
+        return None
+    return RunResult.refused(entry.get("id") if isinstance(entry, dict) else None, why)
 
 
 class HostRunner(children.ChildProcesses):

@@ -27,6 +27,7 @@ import scripts.phases.requests as requests
 import scripts.phases.runio as runio
 import scripts.phases.setup_readiness as setup_readiness
 import scripts.plan_contract as plan_contract
+import scripts.prompt_budget as prompt_budget
 import scripts.read_guard_hook as read_guard_hook
 import scripts.rejected_retention as rejected_retention
 import scripts.repo_config as repo_config
@@ -432,6 +433,18 @@ def _loop(args, pause, held):
             give_back = unlaunched + [e for e in pending if e.get("id") in tally.uncharged]
             if give_back:
                 persist.rollback_markers(review_root, req.get("checkpoint"), give_back)
+            # #3861: an entry refused as `prompt-too-large` is FINAL. The next dispatch
+            # would build the same prompt, so its remaining retries are spent here and
+            # the phase never emits it again; an entry with no retry budget stops the run.
+            oversized = {e.get("id"): getattr(r, "error", None) for e, r in landed
+                         if prompt_budget.is_too_large(getattr(r, "error", None))}
+            if oversized:
+                stop = persist.end_retries(
+                    review_root, None if namespace is not None else req.get("checkpoint"),
+                    [e for e, _r in landed if e.get("id") in oversized], oversized)
+                if stop:
+                    return _finish(_status("error", stop), review_root, guards, ledger,
+                                   namespace, mode, runner)
             if paused:
                 return _finish(_status("paused", paused), review_root, guards, ledger,
                                namespace, mode, runner)

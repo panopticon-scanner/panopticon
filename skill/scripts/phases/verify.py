@@ -17,6 +17,7 @@ import scripts.score_gate as score_gate
 # to CHECK the dispatch request this module writes, so both sides must
 # read the same function or a run can refuse itself.
 import scripts.loop_batch as loop_batch
+import scripts.prompt_budget as prompt_budget
 from scripts import read_guard_hook
 from . import budget
 from . import engine
@@ -46,16 +47,21 @@ _CELL_CLAIMS_CAP = 25
 _CLAIM_DESC_CAP = 2000
 
 
-def _cell_chunks(cell):
-    """A cell's claims split into advisor-sized slices, in order (#1521).
+def _cell_chunks(cell, size=None):
+    """A cell's claims split into advisor-sized slices of `size`, in order (#1521).
 
     An empty cell yields one empty chunk, so callers still emit exactly one
-    dispatch for it rather than none."""
+    dispatch for it rather than none.
+
+    #3861: `size` is the cell/stage's own part size (`_part_size`), which is the
+    cap unless the cap's prompts did not fit the host's byte budget. Parts stay
+    UNIFORM: part N is `cell[N * size:(N + 1) * size]`, which is the one thing
+    the recorded `part_size` tells every reader (`synth/verdict_scope.py`)."""
     cell = list(cell or [])
-    if len(cell) <= _CELL_CLAIMS_CAP:
+    size = size or _CELL_CLAIMS_CAP
+    if len(cell) <= size:
         return [cell]
-    return [cell[i:i + _CELL_CLAIMS_CAP]
-            for i in range(0, len(cell), _CELL_CLAIMS_CAP)]
+    return [cell[i:i + size] for i in range(0, len(cell), size)]
 
 
 def _verify_out_file(review_root, group, domain, stage, part=0):
@@ -152,8 +158,9 @@ def _cell_parts_complete(review_root, manifest, group, domain, stage, cell):
 
     The union across parts is what makes chunking safe: a cell counts as
     answered only once all of its slices are."""
+    size = _part_size(review_root, group, domain, stage)
     return all(_part_done(review_root, manifest, group, domain, stage, part, chunk)
-               for part, chunk in enumerate(_cell_chunks(cell or [])))
+               for part, chunk in enumerate(_cell_chunks(cell or [], size)))
 
 _MAX_VERIFY_ATTEMPTS = 3
 # One spelling of the counter's name for the reader and the writer below, the
@@ -188,7 +195,59 @@ def _part_size_key(group, domain, stage):
     claim without knowing `_CELL_CLAIMS_CAP`."""
     return _verify_key(group, domain, stage) + "/part_size"
 
-def _scope_record(group, domain, stage, scope):
+def _recorded_part_size(review_root, group, domain, stage):
+    """The part size this cell/stage was first dispatched with, or 0 when it has
+    never been dispatched (#3861). Read through the budget's own reader, so a
+    record that is present but unreadable refuses, as a charge does."""
+    return budget.count(runio._pano(review_root, _VERIFY_ATTEMPTS_FILE),
+                        _part_size_key(group, domain, stage), _VERIFY_ATTEMPTS_WHAT)
+
+def _part_size(review_root, group, domain, stage):
+    """How many claims one part of this cell/stage holds: what was recorded when
+    it was first charged, else the cap (#3861). FIXED from that first dispatch on.
+    A re-dispatch that sized its parts again could cut them elsewhere, and then
+    part N's bundle on disk would answer for claims a different part N was
+    handed."""
+    return (_recorded_part_size(review_root, group, domain, stage)
+            or _CELL_CLAIMS_CAP)
+
+def _part_sizes_to_try(count):
+    """The cap first, then every smaller size that cuts `count` claims
+    differently, largest first."""
+    if count <= _CELL_CLAIMS_CAP:
+        return [_CELL_CLAIMS_CAP] + list(range(count - 1, 0, -1))
+    return list(range(_CELL_CLAIMS_CAP, 0, -1))
+
+def _sized_parts(review_root, group, domain, stage, scope, host, build):
+    """(part size, {part: entry already built}) for a cell/stage about to be
+    dispatched (#3861).
+
+    A cell that was dispatched before keeps its recorded size, and nothing is
+    built here. A new one gets the LARGEST uniform size, at most the cap, at
+    which every part's prompt fits the host's byte budget
+    (`prompt_budget.budget`); `build(chunk, part)` is the entry for one part,
+    and the entries of the size chosen are handed back so they are built once.
+
+    The split is by bytes as well as by count because the prompt is: the menu
+    and criteria are in every part, and with OCRDb 0.7.0 they are most of a
+    host's argument budget before the first claim. 25 claims at the description
+    cap no longer fit one argument.
+
+    When not even one claim per part fits, the size is 1 and the parts that are
+    too large are refused by name at launch (`runners.base.
+    refuse_oversized_prompt`): no smaller part exists to try."""
+    recorded = _recorded_part_size(review_root, group, domain, stage)
+    if recorded:
+        return recorded, {}
+    built: dict[int, Any] = {}
+    for size in _part_sizes_to_try(len(scope)):
+        built = {part: build(chunk, part)
+                 for part, chunk in enumerate(_cell_chunks(scope, size))}
+        if all(prompt_budget.fits(host, entry["prompt"]) for entry in built.values()):
+            return size, built
+    return 1, built
+
+def _scope_record(group, domain, stage, scope, size=None):
     """#3702: what one cell/stage hands its advisors, for `_charge_verify_dispatch`
     to record in the same write as the charge: the claim ids of its WHOLE scope in
     order, the number of parts, and the part size. Part N was handed
@@ -198,9 +257,10 @@ def _scope_record(group, domain, stage, scope):
     bundle verdict only when this record shows that part was handed that claim
     (`synth/verdict_scope.py`): verdicts are matched to findings by id across the
     run, so without it any advisor could speak for any claim."""
-    return {_parts_key(group, domain, stage): len(_cell_chunks(scope)),
+    size = size or _CELL_CLAIMS_CAP
+    return {_parts_key(group, domain, stage): len(_cell_chunks(scope, size)),
             _claims_key(group, domain, stage): [str(f["id"]) for f in scope],
-            _part_size_key(group, domain, stage): _CELL_CLAIMS_CAP}
+            _part_size_key(group, domain, stage): size}
 
 def _verify_budget(review_root, group, domain, stage):
     """This budget's (path, key) for the one owner of the arithmetic."""
@@ -441,30 +501,32 @@ def verify_execute(review_root, manifest):
     record: dict[str, Any] = {}
     ngroups = 0
     for group, files in coverage._discovered_groups(review_root):
-        pending: list[tuple[str, list[dict[str, Any]], int]] = []
+        pending: list[dict[str, Any]] = []
         for domain in coverage._effective_domains(review_root, group):
             cell = review._load_cell_findings(review_root, manifest, group, domain)
             if cell is None or not score_gate.should_engage_primary(cell):
                 continue   # unreviewed, or below-gate: unverified + disclosed at synth
             if _verify_cell_done(review_root, manifest, group, domain, "primary"):
                 continue
+
+            def build(chunk, part, domain=domain):
+                return _verify_entry(review_root, manifest, group, domain, files, chunk,
+                                     host, bundle, "primary", part, guide_path=guide_path)
             # #1521: an oversized cell is chunked; re-dispatch only the parts
-            # that are still unanswered.
-            cell_pending = [(domain, chunk, part)
-                            for part, chunk in enumerate(_cell_chunks(cell))
+            # that are still unanswered. #3861: by bytes as well as by count.
+            size, built = _sized_parts(review_root, group, domain, "primary", cell,
+                                       host, build)
+            cell_pending = [built.get(part) or build(chunk, part)
+                            for part, chunk in enumerate(_cell_chunks(cell, size))
                             if not _part_done(review_root, manifest, group, domain,
                                               "primary", part, chunk)]
             if cell_pending:
                 # #3702: the WHOLE cell's scope, not just the parts re-sent now.
-                record.update(_scope_record(group, domain, "primary", cell))
+                record.update(_scope_record(group, domain, "primary", cell, size))
             pending.extend(cell_pending)
         if pending:
             ngroups += 1
-            all_entries.extend(
-                _verify_entry(review_root, manifest, group, d, files, c,
-                              host, bundle, "primary", part,
-                              guide_path=guide_path)
-                for d, c, part in pending)
+            all_entries.extend(pending)
     if all_entries:
         _charge_verify_dispatch(review_root, all_entries, record=record)
         req, sha = requests.write_dispatch_request_bound(
@@ -508,8 +570,9 @@ def _cell_backup_findings(review_root, manifest, group, domain):
     # silently narrow the backup's scope to the first slice.
     # #3702: and each part's verdicts only for the claims that part was handed,
     # which is what synthesis counts too.
-    verdicts = _scoped_verdicts(review_root, group, domain, "primary",
-                                _cell_chunks(cell))
+    verdicts = _scoped_verdicts(
+        review_root, group, domain, "primary",
+        _cell_chunks(cell, _part_size(review_root, group, domain, "primary")))
     if not verdicts:
         return []
     # #1638 P16 fix round 3, D1: the SHARED duplicate rule, not a dict
@@ -614,8 +677,9 @@ def _verify_backup_execute(review_root, manifest, host, bundle, guide_path=None)
     all_entries, ngroups = [], 0
     record: dict[str, Any] = {}
     for group, files in coverage._discovered_groups(review_root):
-        pending: list[tuple[str, list[dict[str, Any]], int]] = []
+        pending: list[dict[str, Any]] = []
         group_record: dict[str, Any] = {}
+        skipped = False
         for domain in coverage._effective_domains(review_root, group):
             scope = _cell_backup_findings(review_root, manifest, group, domain)
             if not scope:
@@ -623,16 +687,34 @@ def _verify_backup_execute(review_root, manifest, host, bundle, guide_path=None)
             if _verify_cell_done(review_root, manifest, group, domain, "backup",
                                   cell=scope):
                 continue
-            chunks = _cell_chunks(scope)
-            cell_pending = [(domain, chunk, part) for part, chunk in enumerate(chunks)
+            if not files:
+                skipped = True
+                continue
+
+            def build(chunk, part, domain=domain):
+                # #1029/#1638 P16: the backup reads its scoped claims' BOUNDED
+                # EVIDENCE CLOSURE -- their files, the producers those claims name,
+                # and a one-hop import neighbourhood -- not the whole group, and the
+                # grant it was given is recorded in its prompt.
+                ambiguous: list[str] = []      # #1688: names that meant several files
+                grant = _backup_grant(review_root, files, chunk, ambiguous)
+                return _verify_entry(review_root, manifest, group, domain,
+                                     grant["granted"], chunk, host, bundle, "backup",
+                                     part, grant=grant, ambiguous=ambiguous,
+                                     guide_path=guide_path)
+            # #3861: by bytes as well as by count, as the primary round's parts are.
+            size, built = _sized_parts(review_root, group, domain, "backup", scope,
+                                       host, build)
+            cell_pending = [built.get(part) or build(chunk, part)
+                            for part, chunk in enumerate(_cell_chunks(scope, size))
                             if not _part_done(review_root, manifest, group, domain,
                                               "backup", part, chunk)]
             if cell_pending:
                 # #3679: the WHOLE cell's part count, not just the parts re-sent now.
                 # #3695: and its whole scope, for the same reason.
-                group_record.update(_scope_record(group, domain, "backup", scope))
+                group_record.update(_scope_record(group, domain, "backup", scope, size))
             pending.extend(cell_pending)
-        if pending and not files:
+        if skipped:
             # Fix round 4, N2: `grant()` keeps the grant non-empty by falling
             # back to THIS list, which guarantees nothing when it is empty --
             # the entry would ship `files: []`, a deny-all fence whose only
@@ -646,18 +728,7 @@ def _verify_backup_execute(review_root, manifest, host, bundle, guide_path=None)
         if pending:
             ngroups += 1
             record.update(group_record)
-            # #1029/#1638 P16: the backup reads its scoped claims' BOUNDED
-            # EVIDENCE CLOSURE -- their files, the producers those claims name,
-            # and a one-hop import neighbourhood -- not the whole group, and the
-            # grant it was given is recorded in its prompt.
-            for d, c, part in pending:
-                ambiguous: list[str] = []      # #1688: names that meant several files
-                grant = _backup_grant(review_root, files, c, ambiguous)
-                all_entries.append(
-                    _verify_entry(review_root, manifest, group, d,
-                                  grant["granted"], c, host, bundle, "backup",
-                                  part, grant=grant, ambiguous=ambiguous,
-                                  guide_path=guide_path))
+            all_entries.extend(pending)
     if all_entries:
         _charge_verify_dispatch(review_root, all_entries, record=record)
         req, sha = requests.write_dispatch_request_bound(

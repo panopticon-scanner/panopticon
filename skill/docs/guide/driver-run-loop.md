@@ -793,7 +793,16 @@ on Claude hooks, and always uses the return-persist path.
   **automatic** loop waits `min(2 ** streak, 8)` seconds plus up to 25% jitter first — 2 s
   then 4 s, six seconds plus jitter in all before the cap parks it — and prints the wait on
   `stderr`; a streak of 0 waits nothing, and session mode never waits, since a human advances
-  that loop (#2506). It is not a flag — re-run to resume from disk, which starts every
+  that loop (#2506). **A prompt over its host's byte budget is not one of these (#3861):** it is
+  refused before launch as `prompt-too-large`, with the prompt's size and the budget in the row's
+  `error` and `launched: false`, and it is never retried, since the next dispatch would build the
+  same prompt. A `review` or `verify` entry's remaining dispatches are spent at once, so the cell is
+  disclosed as any exhausted cell is and the run goes on; an entry of any other checkpoint ends the
+  loop `error`, naming it. The budget is 1 MiB where the host CLI reads its prompt on stdin (claude,
+  codex) and 96 KiB where it is one command-line argument (gemini, kimi, agy; one argument holds
+  131,071 bytes). An advisor's claims are split into smaller, equal parts until each part's prompt
+  fits, so this is only reached when the menu and one claim are over the budget.
+  The per-entry cap is not a flag — re-run to resume from disk, which starts every
   streak at zero. In session mode the streak is per-invocation, since nothing there advances except
   a human persisting a reply that passes the phase's done predicate. A failure the **host** caused —
   an auth refusal, a quota, a plan or session limit, a rate limit, or the provider itself being down
