@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
-from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, strip_ansi,
+from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, json_payload,
                                 target_root_cv)
 from scripts.tools.sarif_utils import (
     CWE_TAG,
@@ -1096,20 +1096,20 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             dispositions[tool] = {"status": "failed", "findings": 0,
                                   "reason": "empty output file"}
             continue
-        # Some tools decorate stdout before the JSON payload (calibration
-        # 2026-08-03: bandit's progress bar corrupted its SARIF). Strip ANSI
-        # escape sequences first — a CSI introducer '\x1b[' otherwise makes the
-        # scan below trim to the '[' of the escape code rather than the real
-        # JSON (pip-audit's progress spinner) — then trim to the first JSON
-        # start token (object OR array; eslint emits a top-level array) so a
-        # cosmetic prefix never discards real findings.
-        raw = strip_ansi(raw)
-        starts = [i for i in (raw.find(b"{"), raw.find(b"[")) if i != -1]
-        first = min(starts) if starts else -1
-        if first > 0:
-            print("ingest note %s: stripped %d bytes of non-JSON prefix"
-                  % (path, first), file=sys.stderr)
-            raw = raw[first:]
+        # Some tools decorate stdout around the JSON payload (calibration
+        # 2026-08-03: bandit's progress bar corrupted its SARIF; pip-audit's
+        # spinner). `json_payload` leaves off what stands before the first JSON
+        # start token (object OR array; eslint emits a top-level array) and the
+        # ANSI codes OUTSIDE JSON strings, so a cosmetic prefix never discards
+        # real findings. #3852: it never changes a string. The codes used to be
+        # stripped everywhere, here and again in `parse_json_bytes`, and a
+        # string that held ESC before a redaction mask read as no mask at all.
+        # A capture with a code inside a string now fails in its adapter.
+        payload = json_payload(raw)
+        if len(payload) != len(raw):
+            print("ingest note %s: left off %d bytes of non-JSON prefix or escape codes"
+                  % (path, len(raw) - len(payload)), file=sys.stderr)
+        raw = payload
         # #1649: name the tree this parse is about. `invoke` ran in another
         # process (the tools container), so an adapter whose finding location
         # depends on WHICH manifest it audited resolves that here instead --
