@@ -598,7 +598,7 @@ def test_a_fifo_where_a_file_is_expected_is_refused_and_never_waited_on(tmp_path
     path.unlink()
     os.mkfifo(path)
     done = subprocess.run(
-        ["/usr/bin/env", os.path.abspath(sys.executable), "-I",
+        ["/usr/bin/env", os.path.abspath(sys.executable), "-I", "-B",
          os.path.join(ROOT, "devtools", "matrix_effect.py"), root],
         cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert done.returncode == 2, done.stderr
@@ -1475,7 +1475,7 @@ def test_a_real_stdout_that_fails_gives_exit_2_and_one_line(tmp_path, kind, said
     stdout = sink(kind)
     try:
         done = subprocess.run(
-            ["/usr/bin/env", os.path.abspath(sys.executable), "-I",
+            ["/usr/bin/env", os.path.abspath(sys.executable), "-I", "-B",
              os.path.join(ROOT, "devtools", "matrix_effect.py"), root],
             cwd=tmp_path, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=120)
     finally:
@@ -1564,7 +1564,7 @@ def plant(folder, marker):
         (package / ("%s.py" % name)).write_text(body)
 
 
-@pytest.mark.parametrize("flags, with_pythonpath", [(["-I"], True), ([], False)])
+@pytest.mark.parametrize("flags, with_pythonpath", [(["-I", "-B"], True), ([], False)])
 def test_run_by_path_from_inside_the_input_it_imports_nothing_planted_there(
         tmp_path, flags, with_pythonpath):
     """`-I` is the documented safe way to run it: the current directory, PYTHONPATH and
@@ -1617,7 +1617,7 @@ def test_the_exit_codes_a_shell_sees(tmp_path, before, layout, code, said):
     elif layout == "one run":
         lay(root, {"repo1": {"d1": {"r1": run([], ONE)}}})
     done = subprocess.run(
-        ["/usr/bin/env", os.path.abspath(sys.executable), "-I", *before,
+        ["/usr/bin/env", os.path.abspath(sys.executable), "-I", "-B", *before,
          os.path.join(ROOT, "devtools", "matrix_effect.py"), str(root)],
         cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert done.returncode == code, done.stderr

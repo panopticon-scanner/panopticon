@@ -182,7 +182,7 @@ class TestKimiGuardRoundTrip(unittest.TestCase):
             # sys.executable (kimi_home._interpreter), not the raw one, and
             # isolated (#2163) -- evidence gathered under a different argv is
             # evidence about a command nothing registered.
-            self.assertEqual([os.path.realpath(sys.executable), "-I", guard_path,
+            self.assertEqual([os.path.realpath(sys.executable), "-I", "-B", guard_path,
                               "read", data_path], command)
             self.assertEqual(payload, json.loads(kwargs["input"]))
             self.assertEqual({"capture_output": True, "text": True, "timeout": 30},

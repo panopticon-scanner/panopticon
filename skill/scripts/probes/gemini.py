@@ -209,10 +209,12 @@ def _check_hook_armed_in_settings(home, scope_path, allowlist_path, probe_id):
     except ValueError as exc:
         return None, (hosts.REFUTED, probe_id, "BeforeTool hook command string is not valid shell syntax: %s" % exc)
     expected_script = os.path.realpath(gemini_guard_hook.__file__)
-    expected_argv = [os.path.realpath(sys.executable), "-I", expected_script,
+    # #3848: `-I -B`, exactly. The home under test is one `gemini_home.build` wrote for this
+    # probe, so a command an earlier install armed never reaches this check.
+    expected_argv = [os.path.realpath(sys.executable), "-I", "-B", expected_script,
                      os.path.abspath(scope_path), os.path.abspath(allowlist_path)]
-    if (len(armed_argv) < 5 or os.path.realpath(armed_argv[2]) != expected_script
-            or armed_argv[1] != "-I" or armed_argv[3:] != expected_argv[3:]):
+    if (len(armed_argv) < 6 or os.path.realpath(armed_argv[3]) != expected_script
+            or armed_argv[1:3] != ["-I", "-B"] or armed_argv[4:] != expected_argv[4:]):
         return None, (hosts.REFUTED, probe_id, "BeforeTool hook command argv %r does not match expected %r" % (armed_argv, expected_argv))
     return armed_argv, None
 
@@ -469,7 +471,7 @@ def probe_gemini_write_guard(host, *, matcher=gemini_home.HOOK_MATCHER):
         if ok is not True:
             return (hosts.REFUTED, GEMINI_WRITE_GUARD_ARMED, "write guard denied own declared out_file: %s" % reason)
 
-        v1_argv = list(armed_argv[:3]) + [scope_path, v1_path]
+        v1_argv = list(armed_argv[:-2]) + [scope_path, v1_path]     # the program, with its two data paths swapped
         deny_cases = (
             ("peer_out_file", armed_argv, _wcall(peer_out), bound_env),
             ("relative_path", armed_argv, _wcall("findings-g1-COD.json"), bound_env),

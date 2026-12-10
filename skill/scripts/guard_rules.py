@@ -739,7 +739,7 @@ def hook_command(*argv):
 
 
 def _trusted_hook_argv(script, label):
-    """THIS process's interpreter, `-I`, and `script`'s absolute path (#495).
+    """THIS process's interpreter, `-I -B`, and `script`'s absolute path (#495).
 
     #2161: a bare `python3` resolves in the CHILD's rewritten PATH
     (`executable.resolve` drops the review root) -- a fail-OPEN. `-I` keeps
@@ -747,7 +747,12 @@ def _trusted_hook_argv(script, label):
     (#1996); it does NOT stop the interpreter's own site-packages, its `.pth`
     files or a `sitecustomize` there, which is why the interpreter is the
     driver's own, resolved here, and never a name PATH picks. `label` names
-    the guard in the refusal."""
+    the guard in the refusal.
+
+    #3848: `-B` beside it. Under `-I` the hook reads no PYTHON* variable,
+    PYTHONDONTWRITEBYTECODE among them, so nothing but the flag stops a hook
+    start from writing `__pycache__/` beside the script: into the install,
+    whatever the operator's environment asked for."""
     executable = sys.executable
     if not executable or not os.path.isabs(executable):
         raise RuntimeError("%s interpreter is unavailable or not absolute: %r"
@@ -755,7 +760,18 @@ def _trusted_hook_argv(script, label):
     executable = os.path.realpath(executable)
     if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
         raise RuntimeError("%s interpreter is unavailable: %s" % (label, executable))
-    return executable, "-I", os.path.abspath(script)
+    return executable, "-I", "-B", os.path.abspath(script)
+
+
+def _earlier_hook_argv(argv):
+    """`argv`, a `_trusted_hook_argv`, as an install before #3848 armed it: `-I` alone.
+
+    The one earlier form `first_contact.assess_session_settings` still reads as an
+    install's own. A session whose guard that install left armed would otherwise
+    halt at its next contact (H6) until its owner edited the settings file by
+    hand. Arming replaces the entry with today's (`_write_hook_entry`)."""
+    executable, *_flags, script = argv
+    return executable, "-I", script
 
 
 def _runs_script(command, script):

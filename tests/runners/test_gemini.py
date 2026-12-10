@@ -4,13 +4,16 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import scripts.dispatch as dispatch
+import scripts.gemini_guard_hook as gemini_guard_hook
 import scripts.hosts as hosts
 import scripts.ledger as ledger
 import scripts.runners.base as base
@@ -128,6 +131,12 @@ class TestGeminiHomeCredentialSeedHygiene(unittest.TestCase):
             before = settings_doc["hooks"]["BeforeTool"]
             self.assertEqual(len(before), 1)
             self.assertEqual(before[0]["matcher"], "*")
+            # #3848: isolated, the hook reads no PYTHONDONTWRITEBYTECODE, so `-B` is what
+            # keeps its bytecode out of the install.
+            self.assertEqual(
+                [os.path.realpath(sys.executable), "-I", "-B",
+                 os.path.abspath(gemini_guard_hook.__file__), "/s.json", "/w.json"],
+                shlex.split(before[0]["hooks"][0]["command"]))
 
     def test_refuses_symlinked_and_fifo_credential_files(self):
         with tempfile.TemporaryDirectory() as d:

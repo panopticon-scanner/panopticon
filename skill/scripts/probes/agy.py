@@ -145,13 +145,13 @@ def _check_hooks_registered(home, probe_id, *, runner=None):
 
 
 def _invoke_hook(argv, payload, env):
-    """Run `agy_guard_hook.py` in an isolated `-I` child interpreter via `children.launch`."""
+    """Run `agy_guard_hook.py` as the armed command does, `<python> -I -B`, via `children.launch`."""
     python = os.path.realpath(sys.executable)
     child_env = {"PATH": "",
                  "PANOPTICON_STATE_DIR": os.environ.get("PANOPTICON_STATE_DIR", "")}
     child_env.update(env)
     proc = children.launch(
-        [python, "-I", os.path.abspath(agy_guard_hook.__file__), *argv],
+        [python, "-I", "-B", os.path.abspath(agy_guard_hook.__file__), *argv],
         input=json.dumps(payload), env=child_env,
         capture_output=True, text=True, timeout=15)
     if getattr(proc, "returncode", 1) != 0:

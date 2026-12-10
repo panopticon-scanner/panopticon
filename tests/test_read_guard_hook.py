@@ -872,7 +872,7 @@ class TestUnionAndConfinement(unittest.TestCase):
         self.assertFalse(self._read("probe-1", self.b, path)[0])
 
     def test_the_hook_process_adjudicates_a_planted_row_as_written(self):
-        # Run as the hosts run it: `<python> -I <hook> <scope>`.
+        # Run as the hosts run it: `<python> -I -B <hook> <scope>`.
         rg.install([_entry("e1", files=[self.a])], settings_path=self.settings,
                    scope_path=self.scope_path)
         self._plant({"planted": _scope(files=[self.b])})
@@ -881,7 +881,7 @@ class TestUnionAndConfinement(unittest.TestCase):
             with self.subTest(entry=eid):
                 env = {"PATH": os.environ.get("PATH", ""), rg.ENV_ENTRY_ID: eid,
                        "PANOPTICON_STATE_DIR": os.environ["PANOPTICON_STATE_DIR"]}
-                proc = subprocess.run(["/usr/bin/env", os.path.realpath(sys.executable), "-I",
+                proc = subprocess.run(["/usr/bin/env", os.path.realpath(sys.executable), "-I", "-B",
                                        hook, self.scope_path], input=json.dumps(
                     {"tool_name": "Read", "tool_input": {"file_path": path}}),
                     capture_output=True, text=True, env=env, timeout=60)
@@ -928,7 +928,8 @@ class TestInstallUninstall(unittest.TestCase):
         self.assertTrue(cmd.startswith(rg._HOOK_CMD))
         # #1633: the command is a shell string, so what it must carry is an
         # ARGUMENT naming the scope file -- whatever quoting that takes.
-        self.assertEqual([os.path.realpath(os.sys.executable), "-I", os.path.abspath(rg.__file__),
+        self.assertEqual([os.path.realpath(os.sys.executable), "-I", "-B",
+                          os.path.abspath(rg.__file__),
                           os.path.abspath(self.scope_path)], shlex.split(cmd))
         self.assertEqual((True, 1), rg.is_armed(settings_path=self.settings, scope_path=self.scope_path))
 
@@ -1095,7 +1096,7 @@ class TestInstallUninstall(unittest.TestCase):
         # command is SHELL SOURCE, so the pin is what a shell makes of it --
         # A substring check could pass a command that runs anything a
         # `$(...)` in the checkout path asks for.
-        self.assertEqual([os.path.realpath(os.sys.executable), "-I",
+        self.assertEqual([os.path.realpath(os.sys.executable), "-I", "-B",
                           os.path.abspath(rg.__file__)],
                          shlex.split(rg._HOOK_CMD))
 
@@ -1226,7 +1227,7 @@ class TestTheHookNeverCrashesAtImport(unittest.TestCase):
                    "import read_guard_hook; print('imported')"
                    % (os.path.dirname(self.SCRIPT), executable))
         return __import__("subprocess").run(
-            [os.path.realpath(os.sys.executable), "-I", "-c", program],
+            [os.path.realpath(os.sys.executable), "-I", "-B", "-c", program],
             capture_output=True, text=True, timeout=60)
 
     def test_importing_with_an_unusable_interpreter_does_not_raise(self):
@@ -1262,7 +1263,7 @@ class TestTheHookNeverCrashesAtImport(unittest.TestCase):
 
     def test_the_lazy_constants_still_answer_as_module_attributes(self):
         self.assertEqual(list(rg._HOOK_ARGV),
-                         [os.path.realpath(os.sys.executable), "-I", self.SCRIPT])
+                         [os.path.realpath(os.sys.executable), "-I", "-B", self.SCRIPT])
         self.assertEqual(shlex.split(rg._HOOK_CMD), list(rg._HOOK_ARGV))
         self.assertEqual(rg._HOOK_ENTRY["matcher"], rg._MATCHER)
         self.assertEqual(rg._HOOK_ENTRY["hooks"][0]["command"], rg._HOOK_CMD)
@@ -1393,7 +1394,7 @@ class TestGlobThroughASymlink(unittest.TestCase):
                 out = io.StringIO()
                 with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
                         contextlib.redirect_stdout(out):
-                    self.assertEqual(0, rg.main(shlex.split(command)[3:]))
+                    self.assertEqual(0, rg.main(shlex.split(command)[4:]))
                 self.assertEqual(allowed, '"deny"' not in out.getvalue(), out.getvalue())
 
     def test_the_codex_broker_still_loads_a_scope_that_carries_escapes(self):

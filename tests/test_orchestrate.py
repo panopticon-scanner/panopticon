@@ -555,6 +555,29 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         with open(guards.settings_path, encoding="utf-8") as fh:
             assert json.load(fh) == {}
 
+    def test_entries_an_earlier_install_wrote_are_replaced_by_todays(self, tmp_path):
+        # #3848: a run folder an install before `-B` armed, taken up by this one. Its entries
+        # are not the ones this install writes, so none is carried, and the arm registers
+        # today's two. Nothing halts on this file: it is the run's own, rebuilt at every arm.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        earlier = [write_guard_hook._hook_entry(guards.allowlist_path, earlier=True),
+                   read_guard_hook._hook_entry(guards.scope_path, earlier=True)]
+        assert [" -I -B " in command for command in self._commands(
+            {"hooks": {"PreToolUse": earlier}})] == [False, False]
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
+        base.own_settings(guards.settings_path)
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            assert json.load(fh) == {}
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
+        guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        assert doc == {"hooks": {"PreToolUse": [
+            write_guard_hook._hook_entry(guards.allowlist_path),
+            read_guard_hook._hook_entry(guards.scope_path)]}}
+        assert [" -I -B " in command for command in self._commands(doc)] == [True, True]
+
     def test_nothing_else_survives_an_arm_whose_second_install_fails(self, tmp_path):
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")
