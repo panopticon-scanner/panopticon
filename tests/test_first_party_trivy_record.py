@@ -516,6 +516,10 @@ class TestADroppedAliasIsNeverConfirmed(_Case):
         "beside a clean alias": ["CVE-2099-1", "C" * 2100 + MASK],
         "aliases that are an object": {"a": MASK},
         "aliases that are text": "C" * 2100 + MASK,
+        # Gate run 2: a value that is falsy and is not a list is still one the
+        # scanner wrote. `aliases or None` in an adapter would hide each of these.
+        "aliases that are 0": 0, "aliases that are 0.0": 0.0,
+        "aliases that are false": False, "aliases that are an empty object": {},
     }
     #: What the scanner did not write is not a drop: these stay the project's own.
     NOT_DROPPED = {
@@ -547,9 +551,11 @@ class TestADroppedAliasIsNeverConfirmed(_Case):
                         self.assertTrue(evidence.is_first_party_advisory(findings[0]))
 
     def test_cargo_audit_aliases_that_cannot_be_read_through_fail_the_capture(self):
-        """Gate run 1, as on main: a number or a boolean raises in cargo-audit's
-        parse before any record is written, and the capture yields no finding to
-        confirm. (osv-scanner reads the same value as a dropped alias, above.)"""
+        """Gate runs 1 and 2, as on main: a number or a boolean that is TRUTHY
+        raises in cargo-audit's parse before any record is written, and the capture
+        yields no finding to confirm. A falsy one (`0`, `0.0`, `false`) does not
+        raise: it reaches the writer and is a dropped alias, above. osv-scanner
+        reads every one of these as a dropped alias."""
         for aliases in (7, 1.5, True):
             with self.subTest(aliases=aliases):
                 self.assertEqual([], _ingest(_tree(self, "Cargo.lock"),

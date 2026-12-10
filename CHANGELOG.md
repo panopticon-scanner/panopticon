@@ -13,17 +13,21 @@
     over 2,000 characters, or one with a control character, masked or not; an alias that is a
     list, an object or a number; and an `aliases` value that is not a list at all (an object
     or a string). An alias that is `null` or empty was never written, and changes nothing.
-    One case is as it was: cargo-audit with an `aliases` that is a number or a boolean still
-    fails the whole capture before any record is written, on this path and before it.
+    A falsy value that is not a list (`0`, `0.0`, `false`, `{}`) is one the scanner wrote, and
+    is counted as a drop too. One case is as it was: cargo-audit with an `aliases` that is a
+    non-zero number or `true` still fails the whole capture before any record is written.
   - **Schema change:** `tool_evidence.advisory_record` gains an optional `dropped`: the
     sorted names of the fields the scanner wrote that the record does not carry whole, out of
     `ecosystem`, `ids` (an id or an alias), `package`, `scanner_location` and `version`. Field
     names only, never the scanner's text. It is absent when nothing was dropped, so every
     other record is unchanged. The marker refuses any record that has it.
-  - **What does not change:** which advisories are joined, asked about and counted as one.
-    A record with a dropped alias still joins on the ids it kept, and `dropped` is no part of
-    any group's digest, so two reports of one advisory are still one question when only one
-    of them had an alias dropped. Trivy's record holds one id, its rule id.
+  - **Grouping is unchanged within a pool.** A record with a dropped alias still joins on
+    the ids it kept, and `dropped` is no part of any group's digest, so two reports of one
+    advisory are still one question when only one of them had an alias dropped. The marker's
+    refusal can separate two such reports, and that is intended: against the project's own
+    package, the clean report is confirmed and the one with a dropped alias is queued for the
+    advisor, so they are in two pools and are two rows, where both were confirmed and were
+    one row before. Trivy's record holds one id, its rule id.
 - **A SARIF capture that cannot be read whole no longer certifies a clean scan (#3842).** A
   capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or a
   string; when a run or a result was not an object; when a `results` was present and not a
