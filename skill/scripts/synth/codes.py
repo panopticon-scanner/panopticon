@@ -157,6 +157,12 @@ def severity_after_discipline(finding, bundle):
 def _within_range(finding, bundle):
     """The default/override/range discipline alone (#3330), before the ceiling."""
     severity = finding.get("severity")
+    if findings_mod.governed_by_doc_policy(finding):
+        # #3863: the doc-tree policy has answered (#487), and its INFO is not a
+        # severity the reviewer claimed. Held to the code's default here, a finding
+        # under `docs/` was published HIGH again and failed the gate, while the report
+        # still said the policy had downgraded it.
+        return severity
     override = finding.get("severity_override")
     default = ocrdb.default_severity(bundle, finding.get("code"))
     bounds = ocrdb.severity_range(bundle, finding.get("code"))
@@ -256,8 +262,11 @@ def apply_verdict_quality(findings, matched, bundle):
             if applied != requested:
                 f["severity"] = applied
             f.pop("severity_override", None)
-            print("synthesize: severity_override without reason on %s dropped; "
-                  "reverted to code default %r" % (f.get("id"), default),
+            # #3863: a doc-tree finding is not reverted, so the line does not say it is.
+            print("synthesize: severity_override without reason on %s dropped; %s"
+                  % (f.get("id"), "the doc-tree policy's INFO stands"
+                     if findings_mod.governed_by_doc_policy(f)
+                     else "reverted to code default %r" % (default,)),
                   file=sys.stderr)
         else:
             ov_count += 1

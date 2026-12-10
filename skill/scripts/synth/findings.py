@@ -630,21 +630,47 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
         if not path or not any(fnmatch.fnmatch(path, g) for g in globs):
             continue
         sev = str(f.get("severity", "")).upper()
-        if sev in ("", "INFO"):
+        if not sev:
             continue
         blob = " ".join([str(f.get("category", "")), str(f.get("title", "")),
                          str(f.get("source", ""))])
         if _SECRET_FINDING_RE.search(blob) or "gitleaks" in blob:
+            continue
+        if sev == "INFO":
+            # #3863: nothing to downgrade and nothing to disclose, but the policy
+            # governs this finding all the same, and `governed_by_doc_policy` must say so.
+            if _regular_file_in_tree(root, path):
+                f[DOC_TREE_FIELD] = True
             continue
         if not _regular_file_in_tree(root, path):
             not_a_doc_file += 1
             continue
         f["severity"] = "INFO"
         f["doc_policy"] = {"downgraded_from": sev}
+        f[DOC_TREE_FIELD] = True
         downgraded += 1
         if len(examples) < 10:
             examples.append({"file": path, "from": sev})
     return {"downgraded": downgraded, "examples": examples, "not_a_doc_file": not_a_doc_file}
+
+
+# #3863: on every finding `apply_doc_severity_policy` governs, the ones it downgraded
+# and the ones their reviewer already wrote at INFO (those get no `doc_policy` record:
+# nothing was downgraded). Private: `agent_finding` drops every `_` key from an
+# arriving finding, so only the policy sets it, and `report.assemble` removes it.
+DOC_TREE_FIELD = "_doc_tree"
+
+
+def governed_by_doc_policy(finding):
+    """Is this finding's INFO the doc-tree policy's answer (#487)?
+
+    #3863: that INFO says where the file is, not what its reviewer claimed, so the
+    override and range discipline does not hold it to its code's default
+    (`codes._within_range`). It did, and a finding under `docs/` was published at
+    the default again, with `doc_policy.downgraded_from` still on it: with an
+    override object that has no reason on any catalog, and with none on a catalog
+    whose codes have ranges."""
+    return isinstance(finding, dict) and finding.get(DOC_TREE_FIELD) is True
 
 
 def evidence_stats(findings):

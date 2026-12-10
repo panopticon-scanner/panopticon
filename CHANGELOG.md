@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Under a doc tree a finding is INFO, and stays INFO (#3863).** The planning-doc policy
+  (#487) publishes a non-secret code finding under `docs/*`, `specs/*`, `plans/*` or
+  `--doc-paths` at INFO. The override and range rule ran after it, saw an INFO off the code's
+  default, and reset the finding to that default. It was published at the default again,
+  `SEC-A1A` at HIGH, and failed the gate at `--fail-on high`, while `doc_policy.downgraded_from`
+  and `meta.coverage.doc_policy.downgraded` still said the policy had applied.
+  - **On the shipped catalog (0.6.0)** this took a `severity_override` object with no reason
+    beside the finding: `{}` was enough.
+  - **On a catalog whose codes have a `severity_range`** it took nothing. Every coded reviewer
+    finding under a doc tree came back at its default, unless its override gave a controlled
+    modifier as its reason.
+  - A finding its reviewer wrote at INFO was raised the same way.
+
+  The policy's INFO now stands, whatever severity and override were written. The stderr line
+  for a no-reason override no longer says such a finding was "reverted to code default".
+  - **Unchanged.** A secret under a doc tree keeps its severity and is held to its code's
+    default and range like any finding. So is a finding whose doc path names no real file under
+    the root (#3207), and every finding in redteam mode, where the policy does not apply.
+  - **A reviewer cannot claim the policy for its own finding.** `doc_policy` and every key that
+    starts with `_` are dropped from an arriving finding, with a line on stderr, as before.
 - **A scanner capture's strings are never changed before they are parsed (#3852).** Some
   scanners decorate their output with terminal codes (a spinner, colours, a banner line), and
   the ingest removes those so the JSON still parses. It removed them anywhere in the capture,
