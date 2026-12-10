@@ -21,12 +21,17 @@
     Nothing else read an older command. `is_armed`, `install` and `uninstall` match a guard's
     entry by its script path. A headless run folder's settings are rebuilt at every arming.
     The Kimi, Gemini and Agy homes are built for each run, so their probes only ever read a
-    command this install has just written, and they hold it to today's form.
+    command this install has just written. Only the Gemini probe checks that command's flags,
+    and it holds them to `-I -B`. The Kimi probe finds its hook by script path, mode and data
+    file, and the Agy probe by script path: neither reads the flags, and each still reports
+    `proven` for a registration without `-B`.
   - **The test suite holds itself to the same rule.** With `PYTHONDONTWRITEBYTECODE` set, a
     test session now fails at its end if bytecode appeared under `skill/` or `devtools/`, and
-    names the files. Fifteen launches the tests build with `python -I` carry `-B`, and one
-    test that cleared the environment keeps the setting for the children it starts. Before
-    this, 17 of the 337 test files left bytecode in a clean clone; none does now.
+    names the files. It also fails, in a section of its own, when a directory under either
+    could not be listed, since it cannot then say that nothing was written there. Fifteen
+    launches the tests build with `python -I` carry `-B`, and one test that cleared the
+    environment keeps the setting for the children it starts. Before this, 17 of the 337 test
+    files left bytecode in a clean clone; none does now.
 
 - **An advisory whose record dropped an alias is no longer confirmed as the project's own
   (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its

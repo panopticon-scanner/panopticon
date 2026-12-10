@@ -49,6 +49,7 @@ _check_explicit_basetemp(shlex.split(os.environ.get("PYTEST_ADDOPTS", "")))
 
 def pytest_configure(config):
     _refuse_repository_temp_root(config.getoption("basetemp"), "--basetemp")
+    _own_the_bytecode_check(config)
 
 
 # --- #3848: no bytecode in the checkout when the session asked for none ------
@@ -64,56 +65,93 @@ def pytest_configure(config):
 # child pytest runs (tests/test_temp_root_guard.py loads this file as a plugin)
 # inherit the marker below and stand down. What their tests write, the owner sees:
 # it looks once every worker has finished.
+#
+# What the owner found at its start is kept on its own config, and its marker
+# leaves the environment with it. A process can run more than one session
+# (`pytest.main` twice), and may or may not load this file again for the second:
+# either way each session answers for what was written during it, and no other.
 _BYTECODE_ROOTS = tuple(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), name)
     for name in ("skill", "devtools"))
 _BYTECODE_GUARD = "PANOPTICON_TEST_BYTECODE_GUARD"
-_NEW_BYTECODE = pytest.StashKey[list]()
+_BYTECODE_AT_START = pytest.StashKey[tuple]()   # set on the owner's config, and on no other
+_BYTECODE_VERDICT = pytest.StashKey[tuple]()
 
 
 def _bytecode_files(roots):
-    """Every file under a `__pycache__` directory below `roots`."""
-    found = set()
+    """Every file under a `__pycache__` directory below `roots`, and `{directory:
+    reason}` for each directory that could not be listed. Such a directory is not an
+    empty one: what it holds is unknown."""
+    found, unlisted = set(), {}
+
+    def could_not_list(error):
+        unlisted[error.filename] = error.strerror
+
     for root in roots:
-        for folder, _dirs, files in os.walk(root):
+        for folder, _dirs, files in os.walk(root, onerror=could_not_list):
             if os.path.basename(folder) == "__pycache__":
                 found.update(os.path.join(folder, name) for name in files)
-    return found
+    return found, unlisted
 
 
-_BYTECODE_BEFORE = None                     # None: this process does not own the check
-if os.environ.get("PYTHONDONTWRITEBYTECODE") and not os.environ.get(_BYTECODE_GUARD):
-    os.environ[_BYTECODE_GUARD] = "1"
-    _BYTECODE_BEFORE = _bytecode_files(_BYTECODE_ROOTS)
+def _own_the_bytecode_check(config):
+    """At configure: before a test runs, and before xdist starts a worker."""
+    if os.environ.get("PYTHONDONTWRITEBYTECODE") and not os.environ.get(_BYTECODE_GUARD):
+        config.stash[_BYTECODE_AT_START] = _bytecode_files(_BYTECODE_ROOTS)
+        os.environ[_BYTECODE_GUARD] = "1"
+
+
+def pytest_unconfigure(config):
+    # After `pytest_sessionfinish`, and also when the session never started.
+    if _BYTECODE_AT_START in config.stash:
+        os.environ.pop(_BYTECODE_GUARD, None)
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if _BYTECODE_BEFORE is None:
+    at_start = session.config.stash.get(_BYTECODE_AT_START, None)
+    if at_start is None:
         return
-    new = sorted(_bytecode_files(_BYTECODE_ROOTS) - _BYTECODE_BEFORE)
-    if not new:
+    before, unlisted_before = at_start
+    after, unlisted_after = _bytecode_files(_BYTECODE_ROOTS)
+    # A file under a directory that could not be listed at the start may be old.
+    new = sorted(path for path in after - before
+                 if not any(path.startswith(folder + os.sep) for folder in unlisted_before))
+    unlisted = [(folder, folders[folder], when)
+                for when, folders in (("started", unlisted_before), ("finished", unlisted_after))
+                for folder in sorted(folders)]
+    if not new and not unlisted:
         return
-    session.config.stash[_NEW_BYTECODE] = new
-    # A session that would have passed fails. One that already failed, or was
-    # interrupted, keeps the code it has.
+    session.config.stash[_BYTECODE_VERDICT] = (new, unlisted)
+    # A session that would have passed fails: on new bytecode, and on a directory the
+    # check could not see into. One that already failed, or was interrupted, keeps the
+    # code it has.
     if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    new = config.stash.get(_NEW_BYTECODE, None)
-    if not new:
-        return
+    new, unlisted = config.stash.get(_BYTECODE_VERDICT, ((), ()))
     checkout = os.path.dirname(_BYTECODE_ROOTS[0])
-    terminalreporter.section("bytecode written into the checkout (#3848)", red=True, bold=True)
-    terminalreporter.line(
-        "PYTHONDONTWRITEBYTECODE is set, and %d bytecode file(s) appeared under skill/ "
-        "or devtools/:" % len(new))
-    for path in new:
-        terminalreporter.line("  " + os.path.relpath(path, checkout))
-    terminalreporter.line(
-        "A child started with `python -I` reads no PYTHON* variable. Put `-B` beside "
-        "`-I` in the launch the test builds.")
+    if new:
+        terminalreporter.section("bytecode written into the checkout (#3848)", red=True, bold=True)
+        terminalreporter.line(
+            "PYTHONDONTWRITEBYTECODE is set, and %d bytecode file(s) appeared under skill/ "
+            "or devtools/:" % len(new))
+        for path in new:
+            terminalreporter.line("  " + os.path.relpath(path, checkout))
+        terminalreporter.line(
+            "A child started with `python -I` reads no PYTHON* variable. Put `-B` beside "
+            "`-I` in the launch the test builds.")
+    if unlisted:
+        terminalreporter.section("bytecode check incomplete (#3848)", red=True, bold=True)
+        terminalreporter.line(
+            "PYTHONDONTWRITEBYTECODE is set, and %d directory(ies) under skill/ or devtools/ "
+            "could not be listed:" % len({folder for folder, _reason, _when in unlisted}))
+        for folder, reason, when in unlisted:
+            terminalreporter.line("  %s: %s (when the session %s)"
+                                  % (os.path.relpath(folder, checkout), reason, when))
+        terminalreporter.line(
+            "The session cannot say that no bytecode appeared under them.")
 
 
 # --- Family guardrails section 3, Suite: "tests use temp dirs only ... never
