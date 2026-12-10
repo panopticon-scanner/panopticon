@@ -63,8 +63,41 @@ def _cargo_audit_with(field, value, severity):
         "versions": {}}]}}
 
 
+def _bundler_audit_with(field, value, severity):
+    """bundler-audit's JSON report. Its adapter had a second reading, of the text
+    report, and used to hand it any JSON that did not parse."""
+    advisory = {"id": value if field == "rule id" else "CVE-2099-1",
+                "cve": value if field == "alias" else "2099-1", "ghsa": None,
+                "url": "https://example.com/advisory", "title": "affected",
+                "patched_versions": [">= 2.0"], "criticality": severity.lower()}
+    if field in advisory:
+        advisory[field] = value
+    return "bundler-audit", "bundler-audit.json", {"version": "0.9.3", "results": [{
+        "type": "unpatched_gem",
+        "gem": {"name": value if field == "package" else "rack",
+                "version": value if field == "version" else "1.0.0"},
+        "advisory": advisory}]}
+
+
 ADAPTERS = (_osv_with, _cargo_audit_with)
+#: Every adapter the failing cases run on. bundler-audit is here and not above
+#: because its findings are never the scanned project's own advisory.
+FAILING = ADAPTERS + (_bundler_audit_with,)
 FIELDS = ("alias", "rule id", "package", "version")
+#: bundler-audit's other strings.
+BUNDLER_FIELDS = FIELDS + ("title", "url", "criticality")
+
+BUNDLER_TEXT = b"""\
+Name: rack
+Version: 1.0.0
+CVE: CVE-2099-1
+Criticality: High
+URL: https://example.com/advisory
+Title: affected
+Solution: upgrade to >= 2.0
+
+Vulnerabilities found!
+"""
 
 
 class _Capture(unittest.TestCase):
@@ -120,9 +153,9 @@ class TestARawEscapeInsideAStringFailsTheCapture(_Capture):
         "an erase code": "1.2.3" + ESC + "[2K",
     }
 
-    def test_osv_scanner_and_cargo_audit_at_low_and_high(self):
-        for adapter in ADAPTERS:
-            for field in FIELDS:
+    def test_each_adapter_at_low_and_high(self):
+        for adapter in FAILING:
+            for field in (BUNDLER_FIELDS if adapter is _bundler_audit_with else FIELDS):
                 for name, value in self.VALUES.items():
                     for severity in ("LOW", "HIGH"):
                         with self.subTest(adapter=adapter.__name__, field=field, value=name,
@@ -166,7 +199,7 @@ class TestARawEscapeInsideAStringFailsTheCapture(_Capture):
         """Between two tokens, `ESC["x` taken out would take a string's opening
         quote with it, and `ESC[\\` an escape's backslash. Neither is removed, so
         the ESC is still there and the capture fails."""
-        for adapter in ADAPTERS:
+        for adapter in FAILING:
             tool, capture, document = adapter("alias", "CVE-2099-1", "LOW")
             clean = json.dumps(document).encode("utf-8")
             for code in (b'\x1b["', b"\x1b[\\", b'\x1b[0"m', b"\x1b[ m", b"\x1b[!p", b"\x1b[0~"):
@@ -174,6 +207,102 @@ class TestARawEscapeInsideAStringFailsTheCapture(_Capture):
                     raw = clean.replace(b'"CVE-2099-1"', code + b'"CVE-2099-1"')
                     self.assertNotEqual(clean, raw)
                     self.assert_capture_failed(tool, capture, raw)
+
+
+class TestBundlerAuditsTextReadingIsForTextOnly(_Capture):
+    """Gate run 1 on #3855. `BundlerAuditAdapter.parse` caught every error of the
+    JSON reading and tried the text reading instead. JSON with a raw ESC in a
+    string no longer parses, the text reading found no advisory in it, and the
+    capture was `empty`: a clean run, certified, with its HIGH finding gone."""
+
+    def test_json_that_does_not_parse_is_never_read_as_text(self):
+        tool, capture, document = _bundler_audit_with("title", "x", "HIGH")
+        clean = json.dumps(document).encode("utf-8")
+        broken = {
+            "a raw ESC in a string": _raw(_bundler_audit_with("title", ESC + MASK, "HIGH")[2]),
+            "cut short": clean[:-2],
+            "cut short, behind a banner": b"bundle-audit 0.9.3\n" + clean[:-2],
+            "cut short, behind a code": b"\x1b[0m" + clean[:-2],
+            "an array": b"[]",
+            "an object with no results": b'{"version": "0.9.3"}',
+            "results that are no array": b'{"results": {}}',
+            "an advisory block inside a string that never ends":
+                b'{"results": [], "x": "\n' + BUNDLER_TEXT,
+        }
+        for name, raw in broken.items():
+            with self.subTest(capture=name):
+                self.assert_capture_failed(tool, capture, raw)
+                with self.assertRaises(ValueError):
+                    ingest_tools.ADAPTERS[tool].parse(raw, "g1")
+
+    def test_the_text_report_is_still_read_as_text(self):
+        """Controls: a capture with no JSON in it. Colour codes are no part of it."""
+        tool = "bundler-audit"
+        coloured = BUNDLER_TEXT.replace(b"Name:", b"\x1b[31mName:\x1b[0m")
+        expected = None
+        for name, raw in (("plain", BUNDLER_TEXT), ("coloured", coloured)):
+            with self.subTest(capture=name):
+                findings, dispositions, _t, _m = self.ingest(tool, "bundler-audit.json", raw)
+                self.assertEqual("ok", dispositions[tool]["status"])
+                self.assertEqual(["rack 1.0.0: affected"], [f["title"] for f in findings])
+                self.assertEqual("HIGH", findings[0]["severity"])
+                self.assertEqual(1, len(self.report(tool, findings, dispositions)["findings"]))
+                expected = expected or findings
+                self.assertEqual(expected, findings)
+
+    def test_a_clean_text_report_is_an_empty_capture(self):
+        tool = "bundler-audit"
+        findings, dispositions, _t, _m = self.ingest(tool, "bundler-audit.json",
+                                                     b"No vulnerabilities found\n")
+        self.assertEqual(([], "empty"), (findings, dispositions[tool]["status"]))
+
+    def test_a_text_report_with_a_bracket_in_it_fails(self):
+        """The ingest starts a capture at its first `{` or `[`, so this one always
+        reached the adapter cut: read as text from the bracket on, the advisory
+        before it was lost with no word. It is now JSON that does not parse."""
+        tool = "bundler-audit"
+        raw = BUNDLER_TEXT.replace(b"Title: affected", b"Title: affected [upstream]")
+        self.assertNotEqual(BUNDLER_TEXT, raw)
+        self.assert_capture_failed(tool, "bundler-audit.json", raw)
+
+    def test_the_json_report_reads_the_same_decorated(self):
+        tool, capture, document = _bundler_audit_with("title", "affected", "HIGH")
+        clean = json.dumps(document).encode("utf-8")
+        root = _tree(self, "Cargo.lock")
+        expected, dispositions, _t, _m = self.ingest(tool, capture, clean, root)
+        self.assertEqual(["rack 1.0.0: affected"], [f["title"] for f in expected])
+        self.assertEqual(1, len(self.report(tool, expected, dispositions)["findings"]))
+        for name, decorate in TestADecoratedCaptureStillParses.DECORATIONS.items():
+            with self.subTest(how=name):
+                findings, dispositions, _t, _m = self.ingest(tool, capture, decorate(clean), root)
+                self.assertEqual("ok", dispositions[tool]["status"])
+                self.assertEqual(expected, findings)
+
+    def test_no_other_adapter_catches_the_json_readings_error(self):
+        """The audit, kept: under skill/scripts/tools the one `except` on the same
+        logical line group as `parse_json_bytes` is roslyn's URI rewrite, which
+        returns the capture unchanged for `parse` to fail."""
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "skill", "scripts", "tools")
+        caught = []
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".py") or name == "base.py":
+                continue
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+            for at, line in enumerate(lines):
+                if "parse_json_bytes(" in line and lines[at - 1].strip() == "try:":
+                    caught.append((name, lines[at + 1].strip(), lines[at + 2].strip()))
+        self.assertEqual([("roslyn_secguard.py",
+                           "except Exception:  # noqa: BLE001 - tolerant: leave unparseable "
+                           "SARIF untouched", "return raw")], caught)
+
+    def test_roslyns_rewrite_leaves_a_capture_it_cannot_parse_for_parse_to_fail(self):
+        import scripts.tools.roslyn_secguard as roslyn
+        raw = b'{"runs": [{"results": [{"ruleId": "\x1b[REDACTED_TOKEN]"}]}]}'
+        self.assertIs(raw, roslyn._rebase_sarif_uris(raw, "/tmp/roslyn-x"))
+        with self.assertRaises(ValueError):
+            roslyn.RoslynSecGuardAdapter().parse(raw, "g1")
 
 
 class TestADecoratedCaptureStillParses(_Capture):
@@ -186,6 +315,9 @@ class TestADecoratedCaptureStillParses(_Capture):
                                   + b"\x1b[?25h"),
         "codes between tokens": lambda raw: (raw.replace(b'": ', b'":\x1b[32m \x1b[0m')
                                              .replace(b", ", b",\x1b[0m ")),
+        # ECMA-48 8.3.117: SGR with no parameter at all is a whole code.
+        "codes with no parameter between tokens": lambda raw: (
+            raw.replace(b'": ', b'":\x1b[m \x1b[K').replace(b", ", b",\x1b[m ")),
         "a code after each string": lambda raw: raw.replace(b'",', b'"\x1b[0m,'),
         "a code after the last bracket": lambda raw: raw + b"\x1b[0m\n",
     }
@@ -252,20 +384,52 @@ def _reference(raw):
     return _read(raw)[0]
 
 
+#: ECMA-48 5.4: a control sequence is CSI (here ESC and `[`), any number of
+#: parameter bytes 03/00 to 03/15, any number of intermediate bytes 02/00 to
+#: 02/15, and one final byte 04/00 to 07/14. `json_payload` removes the ones a
+#: terminal decoration is made of and no others: parameters of digits, `;` and
+#: `?` (none is allowed: `ESC[m`), no intermediate byte, a letter to end. Written
+#: out here by hand, sharing nothing with the function's own pattern.
+PARAMETERS = frozenset(b"0123456789;?")
+FINALS = frozenset(range(0x41, 0x5B)) | frozenset(range(0x61, 0x7B))
+
+
+def _code_end(raw, at):
+    """Where the code that starts at `at` ends, or None if none starts there."""
+    if raw[at:at + 2] != b"\x1b[":
+        return None
+    at += 2
+    while at < len(raw) and raw[at] in PARAMETERS:
+        at += 1
+    return at + 1 if at < len(raw) and raw[at] in FINALS else None
+
+
+def _without_codes(raw):
+    out, at = bytearray(), 0
+    while at < len(raw):
+        end = _code_end(raw, at)
+        if end is None:
+            out.append(raw[at])
+            at += 1
+        else:
+            at = end
+    return bytes(out)
+
+
 def _read(raw):
     """(the payload, whether it holds a backslash outside a string)."""
     start, i = None, 0
     while i < len(raw):
-        code = base._CSI_RE.match(raw, i)
-        if code:
-            i = code.end()
+        end = _code_end(raw, i)
+        if end is not None:
+            i = end
         elif raw[i:i + 1] in (b"{", b"["):
             start = i
             break
         else:
             i += 1
     if start is None:
-        return (base._CSI_RE.sub(b"", raw) if b"\x1b" in raw else raw), False
+        return _without_codes(raw), False
     out, i, inside, held, stray = bytearray(), start, False, -1, False
     while i < len(raw):
         byte = raw[i:i + 1]
@@ -289,9 +453,9 @@ def _read(raw):
                 out += raw[i:j]
                 i = held = j
                 continue
-            code = base._CSI_RE.match(raw, i)
-            if code and i != held:
-                i = code.end()
+            end = _code_end(raw, i)
+            if end is not None and i != held:
+                i = end
                 continue
         elif byte == b"\\":
             stray = True
@@ -307,6 +471,10 @@ class TestThePayloadFunction(unittest.TestCase):
         b'log\n{"a": 1}': b'{"a": 1}',
         b'\x1b[32m{"a": 1}\x1b[0m': b'{"a": 1}',
         b'{"a":\x1b[0m 1}': b'{"a": 1}',
+        # A code needs no parameter, and takes any letter to end.
+        b'{"a":\x1b[m 1}': b'{"a": 1}',
+        b'\x1b[m{"a":\x1b[K 1\x1b[?25h}\x1b[m': b'{"a": 1}',
+        b'no json \x1b[mhere\x1b[Z': b"no json here",
         # Inside a string nothing moves.
         b'{"a": "\x1b[31mx"}': b'{"a": "\x1b[31mx"}',
         b'{"a": "\x1b[REDACTED_TOKEN]"}': b'{"a": "\x1b[REDACTED_TOKEN]"}',
@@ -352,7 +520,8 @@ class TestThePayloadFunction(unittest.TestCase):
         still in both, and neither parses, on the first pass or on a second."""
         rng = random.Random(3852)
         atoms = [b'"', b"\\", b"\x1b[0m", b"\x1b[", b"\x1b", b"[", b"{", b"}", b"]", b",", b":",
-                 b"a", b"m", b"R", b" ", b"\x1b[31;1m", b"\x1b[?25l", b'\\"', b"\\\\", b"1"]
+                 b"a", b"m", b"R", b" ", b"\x1b[31;1m", b"\x1b[?25l", b'\\"', b"\\\\", b"1",
+                 b"\x1b[m", b"\x1b[0~", b"\x1b[ m", b"@", b";"]
 
         def parses(payload):
             try:
@@ -456,7 +625,12 @@ class TestThereIsOneStripper(_Capture):
                         text = fh.read()
                     if "strip_ansi" in text or "json_payload" in text or "_CSI" in text:
                         named.append(os.path.relpath(os.path.join(folder, name), root))
-        self.assertEqual(["ingest_tools.py", os.path.join("tools", "base.py")], sorted(named))
+                    if name != "base.py":
+                        self.assertNotIn("_CSI", text, name)
+                        self.assertNotIn("\\x1b", text, name)
+        # bundler-audit asks the function whether its capture is JSON at all.
+        self.assertEqual(["ingest_tools.py", os.path.join("tools", "base.py"),
+                          os.path.join("tools", "bundler_audit.py")], sorted(named))
 
 
 class TestTheCostIsLinear(unittest.TestCase):
@@ -474,6 +648,9 @@ class TestTheCostIsLinear(unittest.TestCase):
             "quotes and nothing else": b"{\x1b[0m" + b'"' * CAP,
             "many short strings": b"[\x1b[0m" + b'"abc",' * (CAP // 6) + b'"z"]',
             "one long string": b'{"a": "' + b"x" * CAP + b'\x1b[0m"}',
+            # Gate run 1: every one of these codes is removed, so what is kept is
+            # that many pieces. Joining them one at a time is quadratic.
+            "whole codes between tokens": b"[" + (b"1,\x1b[0m" + b" " * 18) * (CAP // 24) + b"1]",
         }
 
     def test_each_shape_at_the_cap(self):

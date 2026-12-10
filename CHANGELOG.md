@@ -21,10 +21,17 @@
     `ESC[2K`, `ESC[?25l`). A sequence with any other byte, `"` and `\` among them, is left in
     place, and so is a code directly behind the start of one that never ends. Either fails
     the capture. Other escape sequences (OSC, C1) were never removed and still are not.
-  - **What does not change:** a capture with no ESC byte is read exactly as before. So is one
-    decorated before the JSON, between tokens or after it, and a string that holds a correctly
-    escaped `\u001b`. A Semgrep primary the runner cannot read as it stands is still not
-    published without its word (#3842).
+  - **bundler-audit:** its adapter read a capture as the JSON report and, on any error, as the
+    older text report. JSON that no longer parses would have been read as text, found empty
+    and counted as a clean run. The text reading now applies only to a capture with no `{` or
+    `[` in it. A capture that starts as JSON and does not parse fails, and so does JSON with
+    no `results` array, which used to read as empty. A text report with a `{` or `[` in it
+    fails too; it used to be read from that byte on, without the advisories before it. No
+    other adapter falls back to a second reading.
+  - **What does not change:** a capture with no ESC byte is read exactly as before, but for
+    the bundler-audit cases above. So is one decorated before the JSON, between tokens or
+    after it, and a string that holds a correctly escaped `\u001b`. A Semgrep primary the
+    runner cannot read as it stands is still not published without its word (#3842).
 - **An advisory whose record dropped an alias is no longer confirmed as the project's own
   (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its
   record holds the rule id, package and version whole. An alias is none of those. The record's

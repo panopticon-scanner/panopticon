@@ -425,6 +425,8 @@ first `{` or `[`, and removes ANSI CSI codes (colour, erase, cursor: parameters 
 before the JSON, between its tokens and after it. It never changes a JSON string. A capture with
 a raw ESC inside a string is not JSON and fails ingestion as `unparseable`: the scanner's coverage
 is lost and the gate is INCONCLUSIVE. A correctly escaped `\u001b` in a string is read as written.
+bundler-audit's older text report is read only from a capture with no `{` or `[` in it: a capture
+that starts as JSON and does not parse fails, and is never read as text.
 
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage

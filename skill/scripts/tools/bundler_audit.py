@@ -3,7 +3,8 @@ from __future__ import annotations
 import os
 import re
 import sys
-from .base import (ADVISORY_RECORD, advisory_record, cve_ids, make_finding, normalize_severity, omit_none,
+from .base import (ADVISORY_RECORD, advisory_record, cve_ids, json_payload, make_finding, normalize_severity,
+                   omit_none,
                    parse_json_bytes, scratch_cwd)
 from .exec import run_tool
 
@@ -98,15 +99,18 @@ class BundlerAuditAdapter:
             return run_tool(json_cmd, timeout=300, cwd=scratch)
 
     def parse(self, raw: bytes, group: str) -> list[dict]:
-        try:
-            data = parse_json_bytes(raw)
-        except Exception:
-            data = None
-
-        if isinstance(data, dict) and "results" in data:
-            return self._parse_json(data, group)
-
-        return self._parse_text(raw.decode("utf-8", errors="replace"), group, raw)
+        # #3852: the text reading is for a capture that is not JSON at all, one
+        # with no `{` or `[` for `json_payload` to start at. A capture that
+        # starts as JSON and does not parse (a raw ESC inside a string, say) is
+        # NOT handed to the text reader: that reads no advisory in it, and the
+        # capture would count as a clean run. It fails here instead, and so does
+        # JSON that is not a report.
+        if json_payload(raw)[:1] not in (b"{", b"["):
+            return self._parse_text(raw.decode("utf-8", errors="replace"), group, raw)
+        data = parse_json_bytes(raw)
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ValueError("bundler-audit: expected an object with a results array")
+        return self._parse_json(data, group)
 
     def _parse_json(self, data: dict, group: str) -> list[dict]:
         out = []
