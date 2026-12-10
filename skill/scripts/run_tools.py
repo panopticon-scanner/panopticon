@@ -389,7 +389,8 @@ def _capture_semgrep(target, cmd, docker_prefix, out_path, runner,
     them, so the repair is a second invocation whose config contains only the
     Dockerfile rules. A failed or malformed second pass retains the useful
     primary capture with an uncovered-variant stamp; it never upgrades partial
-    coverage to complete.
+    coverage to complete. #3842: the kept capture says the pass was dropped, and
+    the ingest records Semgrep `failed` on it, the primary's findings kept.
     """
     try:
         os.remove(out_path)
@@ -421,13 +422,24 @@ def _capture_semgrep(target, cmd, docker_prefix, out_path, runner,
             if declined is None:
                 final_payload = outcome
             else:
-                print("%s; retaining primary capture with partial coverage" % outcome,
-                      file=sys.stderr)
+                print("%s; keeping the primary capture, and Semgrep's coverage is lost"
+                      % outcome, file=sys.stderr)
                 # #3713: say WHY on the capture that is kept, as a fixed word, so a
                 # malformed record can be told from a pass that failed.
-                noted = semgrep_targets.note_declined(primary_payload, declined)
-                if len(noted) <= tool_capture.MAX_TOOL_OUTPUT_BYTES:
-                    final_payload = noted
+                # #3842 (gate run 2): the word is also how the ingest knows a pass
+                # was dropped, so it is written whatever it does to the size. It
+                # used to be left off a capture it took over the output limit, and
+                # that capture read as partial. The ingest fails a capture over the
+                # limit, which is lost coverage too.
+                # #3844 final review (F1): a primary the word cannot be written on
+                # is not published. The ingest reads some of those (one with a
+                # banner or ANSI codes before the JSON), and without the word it
+                # read as partial coverage.
+                final_payload = semgrep_targets.note_declined(primary_payload, declined)
+                if final_payload is None:
+                    print("semgrep primary capture cannot be marked as such, so it is "
+                          "not published; recording as missing", file=sys.stderr)
+                    return None
 
         return tool_capture.publish_capture("semgrep", out_path, final_payload)
 

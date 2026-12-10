@@ -346,8 +346,8 @@ def check_semgrep_scan(runner=subprocess.run):
         sarif = json.loads(res.stdout)
     except ValueError as e:
         return False, "semgrep scan: output is not valid SARIF JSON (%s)" % e
-    if not isinstance(sarif, dict) or "runs" not in sarif:
-        return False, "semgrep scan: output JSON is not SARIF (no 'runs' key)"
+    if not isinstance(sarif, dict) or not isinstance(sarif.get("runs"), list):
+        return False, "semgrep scan: output JSON is not SARIF (no 'runs' list)"
     return True, ""
 
 

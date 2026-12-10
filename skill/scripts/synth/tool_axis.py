@@ -343,6 +343,31 @@ def _unusable(dispositions):
                   and name in ingest_tools.ADAPTERS)
 
 
+def _unselected(tools):
+    """Why this run's manifest cannot be believed about what it selected, or None.
+
+    #3842 (gate run 1): `security_gate` refuses a capture from a scanner the manifest
+    neither selected nor set aside as out of scope ("unexpected scanner output"),
+    whatever the capture holds. The runner writes captures for the scanners it
+    selected and for no others, so a manifest that binds one more is not the record
+    of a run. Synthesis took such a capture's findings and asked nothing: with
+    `selected: [bandit]` and a Trivy capture in the receipt, a Trivy capture that
+    could not be read left a clean, certified scan. The same check is applied here,
+    to the captures ingest read. A registered adapter's, as everywhere on this
+    axis: a file with no adapter is not scanner output. The names are our own
+    adapters' names."""
+    if tools.tools_ran is None or not isinstance(tools.manifest, dict):
+        return None     # no ingest ran, or there is no selection to hold a capture to
+    known = (set(validate_schema_mod.string_list(tools.manifest.get("selected")))
+             | set(validate_schema_mod.string_list(tools.manifest.get("excluded_scope"))))
+    unselected = sorted(name for name in (tools.dispositions or {})
+                        if name in ingest_tools.ADAPTERS and name not in known)
+    if not unselected:
+        return None
+    return ("tools-manifest.json binds output from a scanner it did not select: %s"
+            % ", ".join(unselected))
+
+
 def reconcile(plan, tools, resolved, run=None):
     """The plan-reconciliation cluster (WS-0 S2): meta.coverage and
     meta.integrity from the dispatch plan, the tool layer and the resolved
@@ -381,7 +406,10 @@ def reconcile(plan, tools, resolved, run=None):
         repair_mod.repair_dependency_audit(tools.manifest.get("dependency_audit"))
         if isinstance(tools.manifest, dict)
         and "dependency_audit" in tools.manifest else None)
-    if tools.manifest_invalid:
+    # Unreadable (#1644), or readable and binding a capture it did not select (#3842).
+    # Either way its selection is not believed, and nothing is claimed from it below.
+    manifest_invalid = tools.manifest_invalid or _unselected(tools)
+    if manifest_invalid:
         # #1644: corruption is not absence, and the scout-derived fallback below
         # is only honest when nothing WAS corrupted. With the manifest
         # unreadable the runner's selected set is unknown, so `tools_absent`
@@ -455,7 +483,7 @@ def reconcile(plan, tools, resolved, run=None):
         effective_selected = set(dependency_audit["selected"]) & selected_m
         effective_produced = ((set(dependency_audit["produced"]) & produced_m
                                & effective_selected) - set(tools_absent)
-                              if not tools.manifest_invalid else set())
+                              if not manifest_invalid else set())
         dependency_audit = {**dependency_audit,
                             "selected": sorted(effective_selected),
                             "produced": sorted(effective_produced)}
@@ -517,7 +545,7 @@ def reconcile(plan, tools, resolved, run=None):
     # trusted" reasons, and always present (None on a clean read AND on a run
     # with no manifest at all), exactly like `invalid_verify_queue`.
     integrity = dict(integrity)
-    integrity["tools_manifest_invalid"] = tools.manifest_invalid
+    integrity["tools_manifest_invalid"] = manifest_invalid
     integrity["unbound_tool_outputs"] = list(tools.unbound_outputs or [])
     # #3766: always present, like the two above; None when the directory was listed,
     # was not given, or is not there.
@@ -751,7 +779,7 @@ def reconcile(plan, tools, resolved, run=None):
                       tools_network_excluded=network_excluded,
                       tools_image=tools_image.repair(manifest_dict.get("image")),
                       tools_apps=app_trace.repair(manifest_dict.get("apps")),
-                      tools_manifest_invalid=tools.manifest_invalid,
+                      tools_manifest_invalid=manifest_invalid,
                       dependency_audit_gap=dependency_audit_gap,
                       native_unparsed_gap=native_unparsed_gap,
                       gated_suppressed=gated, coverages=list(plan.coverages or []))

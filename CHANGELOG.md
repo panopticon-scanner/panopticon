@@ -2,6 +2,114 @@
 
 ## Unreleased
 
+- **A SARIF capture that cannot be read whole no longer certifies a clean scan (#3842).** A
+  capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or a
+  string; when a run or a result was not an object; when a `results` was present and not a
+  list; or when a result was an object the converter could not convert (a location that is
+  `null`, a `physicalLocation` that is a string, a `message` that is a string, a `ruleId` that
+  is `null`). The scanner was recorded `empty`, the gate was PASS, coverage was certified and
+  the CI gate exited 0. Each is now a malformed capture, as torn JSON is: the scanner is
+  recorded `failed` with a fixed reason that names the place (for example
+  `unparseable: trivy: expected an object at runs[0].results[2]`), no finding is taken from
+  the capture, the gate is INCONCLUSIVE, coverage is not certified and the CI gate exits 2.
+  This holds for every scanner read through the shared SARIF converter (semgrep, bandit,
+  trivy, gitleaks, gosec).
+  - **A run its own scanner calls failed is not a clean scan either.** An invocation with
+    `executionSuccessful: false` is SARIF's field for a run that did not complete, and the
+    converter never read it: such a run with no results was recorded `empty` and could
+    certify. It now fails the capture in the same way, whatever results the run holds
+    (`the scanner reported a failed execution at runs[0].invocations[0]`). A run with no
+    `invocations`, or whose invocation leaves the flag out, is read as before.
+  - **A capture that cannot be used is lost coverage whoever selected its scanner.** The
+    report counted lost coverage for the scanners its tools manifest selected and for no
+    others. Once the whole capture fails, a capture the manifest binds and did not select, or
+    lists in `excluded_scope`, could hold a confirmed CRITICAL beside one unreadable result
+    and leave a certified PASS where main reports FAIL. Such a capture from an
+    `excluded_scope` scanner is now `produced_unusable` in the report and a coverage failure
+    in the CI gate. For a scanner the manifest does not list at all, the report applies the
+    CI gate's "unexpected scanner output" rule: its capture, whatever it holds, is named in
+    `meta.integrity.tools_manifest_invalid`, the gate is INCONCLUSIVE unless a finding
+    already fails it, coverage is not certified, and `divergence.tools` names no scanner.
+    The runner writes no such manifest.
+  - **The Semgrep Dockerfile merge no longer repairs a `results` that is `null`.** It read
+    one as absent and wrote `[]` in its place, so the same capture was `failed` in a tree with
+    no Dockerfile variant and a clean scan in a tree with one. The merge is now declined, the
+    primary capture is kept as Semgrep wrote it, and it is `failed` in both. A second pass
+    with such a `results` is declined too, and is no longer read as a pass that found
+    nothing.
+  - **A Semgrep Dockerfile-only pass that is not merged is lost coverage. Output change.**
+    When the second pass could not be folded in, the capture kept the first pass alone and
+    was read as partial file coverage: not certified, but a PASS, and the CI gate exited 0.
+    What the second pass found was dropped with it, so a pass holding a CRITICAL beside one
+    run that could not be folded left no finding at all. Semgrep is now recorded `failed`
+    with the reason `Dockerfile-only pass not merged: <word>`, whichever way the pass was
+    dropped: it failed, its output could not be read or folded, a result could not be
+    compared, or the merged capture was too large. The first pass's findings are kept and
+    still gate. The report names Semgrep `produced_unusable`, the gate is INCONCLUSIVE
+    unless a finding fails it, coverage is not certified and the CI gate exits 2. The same
+    words are in Semgrep's `file_coverage` as `coverage_lost`, beside the file gap it
+    already listed.
+    - The word at `runs[0].properties.panopticon_dockerfile_merge_declined` is how the
+      ingest knows, so it is always written. #3718 left it off a capture it would take
+      over the output limit. The ingest fails a capture over the limit, which is lost
+      coverage too. A value at that key that is none of the runner's words reads as
+      `unrecognized` and is not repeated.
+    - A primary capture the word cannot be written on is not published when its second
+      pass is dropped. Semgrep is then `missing` (`requested_absent`), the gate is
+      INCONCLUSIVE unless another scanner's finding fails it, and the CI gate exits 2. One
+      such capture is a log whose `runs` is an empty list: it has no run to carry the
+      word, and alone it reads as a scan that found nothing. The others are captures the
+      ingest reads and the runner does not: one with a banner line or ANSI codes before
+      the JSON, or ANSI codes inside it. The runner cannot fold such a primary, so its
+      second pass is dropped whether that pass failed or succeeded. Published without the
+      word, the primary read as partial file coverage and the CI gate exited 0. In a tree
+      with no Dockerfile variant there is no second pass, and such a capture is published
+      and read as before.
+    - This moves #3713's two-trees pin where the merge declines a primary capture that
+      the converter reads. It does for these result shapes the merge cannot compare: a
+      `message.text` or a `startLine` that is a list or an object, an `endColumn` that is
+      a list, and a `suppressions` that is a string or an object. The first pass's
+      findings are still taken the same way in both kinds of tree. The tree with a
+      Dockerfile variant is now `failed` for its dropped second pass, where the tree with
+      none, which has no second pass, is `ok`.
+    - The runner's stderr line for a dropped pass now ends
+      `; keeping the primary capture, and Semgrep's coverage is lost`.
+  - **The merge's duplicate removal no longer hides a result the converter cannot read.**
+    The merge drops a result that has the identity of one it already holds. Four shapes
+    the converter fails were given the identity of a result it reads: a `message` that is a
+    bare string (compared as that text in an object), a `region` or a `ruleId` that is
+    `null` (each compared as one left out), and a `suppressions` that is a number or `true`
+    (no part of the identity; under `--security standard`, the default, it is the first
+    field of a result the converter reads). Such a result was dropped before the converter
+    saw it, so the same capture was `failed` in a tree with no Dockerfile variant and a
+    certified PASS in a tree with one. The merge now declines each, in either pass, and
+    with the last every `suppressions` that has a value and is not a list. In the primary,
+    the capture is kept as Semgrep wrote it and is `failed` in both kinds of tree, wherever
+    the converter reads the result. In the second pass, the pass is dropped and is lost
+    coverage.
+    - The converter does not read every result the merge declines. Under
+      `--security standard` it passes over a result with an accepted in-source suppression
+      before it reads the location, message or rule, and it reads `suppressions` in that
+      mode alone. So a suppressed result with a `null` region, a bare-string message or a
+      `null` `ruleId` (standard), or a `suppressions` that is a number
+      (`--security redteam`), leaves the tree with no Dockerfile variant `ok`. The tree
+      with one is `failed` for its dropped second pass. That fails closed.
+  - **Three pins moved.** A run or a result that could not be read used to be passed over,
+    and the results beside it were kept. It now costs the whole capture, the readable results
+    with it. `test_ingest_dir_tolerant_of_structural_garbage`,
+    `test_sarif_bad_result_does_not_drop_siblings` and
+    `test_sarif_mid_parse_exception_does_not_drop_siblings` asserted the old behaviour; they
+    assert the new one, under new names.
+  - **#3713's ruling stands, and its pin moved.** #3713 ruled that a Semgrep capture holding
+    a malformed result is taken the same way in a tree with a Dockerfile variant as in one
+    without, and `test_a_malformed_primary_result_keeps_the_primary_too` pinned `ok` for it.
+    For the six of its results the converter cannot convert, the capture is now `failed` in
+    both kinds of tree. The merge still declines such a result and keeps the primary capture.
+  - The stderr line `sarif_utils: skipping result <rule id>: <error>` is gone. It printed the
+    capture's own rule id and error text.
+  - Unchanged: a run with an empty `results` list, a run that leaves `results` out, and a log
+    with an empty list of runs are clean scans.
+  - The semgrep smoke check asked only for a `runs` key. It now asks for a list.
 - **The severity counts count an advisory once, however many rows report it (#3748, the third
   part of #3773).** One advisory reported by two scanners against a workspace sub-package and
   the root was three CRITICAL rows and a headline of three criticals. The rows stay, each with

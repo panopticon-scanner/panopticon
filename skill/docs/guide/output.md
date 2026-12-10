@@ -333,6 +333,17 @@ exempting it from the gate would have made corrupting one byte of a target-writa
 cheapest way to turn an INCONCLUSIVE run into a PASS on identical findings. An ABSENT manifest when
 no run-bound tool ingest was requested (a pre-#1031 run, `--no-tools`) is a different fact and keeps
 the scout-derived gate.
+A manifest that binds a capture from a scanner it did not select takes the same path (#3842). The
+runner writes captures for the scanners it selected and for no others, so a capture that was read
+and whose scanner the manifest neither selected nor lists in `excluded_scope` is reported in
+`meta.integrity.tools_manifest_invalid`, whatever the capture holds; the CI gate (`security_gate`)
+refuses the same capture as "unexpected scanner output". Such a run is INCONCLUSIVE with the
+*tools manifest unreadable or invalid* note, and nothing is claimed from the manifest:
+`meta.coverage.divergence.tools` is empty and names no scanner, the one that was not selected
+included. A capture that was read and could not be used is lost coverage for a scanner the manifest
+does list, one in `excluded_scope` included, and that scanner is named `produced_unusable` in
+`divergence.tools`. Either way the scanner's own record in `meta.coverage.adapters` is `failed`,
+with the reason.
 **A scout file that cannot be read is an integrity failure (#3780).** With no tools manifest, the
 scanners the scouts asked for are the only required set. A `scout-*.json` whose request cannot be
 told (the read or parse fails, the content is not an object, or `tools` is there and is not a
@@ -392,6 +403,22 @@ summary and the HTML page show one line
 (`Advisory data: NVD 2026-11-23, OSV 2026-11-23, Trivy 2026-11-22, …`) and, when a source is stale or
 unknown, a warning line above it. It is disclosure only: the gate, certification, the grade and
 health do not read it. The block is absent on a `--no-tools` run and when the manifest carries none.
+
+**A Semgrep Dockerfile-only pass that is not merged is lost coverage (#3842).** In a tree with a
+Dockerfile-like file under another name (`Dockerfile.prod`), Semgrep runs a second, Dockerfile-only
+pass, and its results are folded into the one capture. When they cannot be (the pass failed, its
+output could not be read or folded, or the merged capture is too large), the capture keeps the
+first pass alone and says so in one fixed word at
+`runs[0].properties.panopticon_dockerfile_merge_declined`. What the second pass found is not in
+the capture, so Semgrep's record in `meta.coverage.adapters` is `failed` with the reason
+`Dockerfile-only pass not merged: <word>`, and the same words are in its `file_coverage` as
+`coverage_lost`. The first pass's findings are kept and still gate. Semgrep is `produced_unusable`
+in `meta.coverage.divergence.tools`, the gate is INCONCLUSIVE unless a finding fails it, coverage
+is not certified, and the CI gate (`security_gate`) exits 2. The file that got no Dockerfile-rule
+analysis is still listed in `meta.coverage.tools_file_partial`. When the word cannot be written on
+the first pass's capture (it has no run, or it is not JSON as it stands: a banner line or ANSI codes
+before it), no Semgrep capture is published. Semgrep is then `requested_absent`, with the same gate
+and exit code.
 
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
