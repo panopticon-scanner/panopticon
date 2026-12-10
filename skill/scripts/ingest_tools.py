@@ -15,7 +15,8 @@ from typing import Any, NamedTuple
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
-from scripts.tools.base import inert_text, ingest_policy_cv, strip_ansi, target_root_cv
+from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, strip_ansi,
+                                target_root_cv)
 from scripts.tools.sarif_utils import (
     CWE_TAG,
     CVE_TAG,
@@ -856,10 +857,12 @@ def network_exclusions(manifest):
 
 
 def lost_required_coverage(manifest, dispositions):
-    """Selected scanners that did not deliver usable coverage, with reasons.
+    """Scanners that did not deliver usable coverage, with reasons: the selected
+    ones, and any other whose capture was read and could not be used.
 
-    Returns an ordered ``{tool: {"kind": "absent"|"unusable", "reason": str}}``
-    in the manifest's own selection order. This is the single definition of
+    Returns an ordered ``{tool: {"kind": "absent"|"unusable", "reason": str}}``:
+    the selected scanners in the manifest's own order, then the others by name.
+    This is the single definition of
     "required coverage we did not get", shared by the CI gate
     (`security_gate.evaluate`) and the report's tool axis -- #1512 existed
     because those two had separate answers and the report's was derived from the
@@ -878,6 +881,14 @@ def lost_required_coverage(manifest, dispositions):
     either: #1335 judged it separately as a no-surface disclosure
     (`produced_noscan`, non-gating), and folding it in here would silently
     re-gate it.
+
+    A capture that was read and could not be used is `unusable` whoever selected
+    its scanner (#3842): one from a scanner the manifest lists as out of scope, or
+    does not list at all. The runner writes no capture for such a scanner, so the
+    manifest and the capture disagree, and what the capture held is lost. This
+    cost nothing while a capture that was unreadable in part still gave up its
+    readable findings. Since #3842 it gives up none, and a capture holding a
+    CRITICAL beside one unreadable result left a clean, certified scan.
     """
     missing = set(manifest.get("missing") or [])
     lost = {}
@@ -888,6 +899,13 @@ def lost_required_coverage(manifest, dispositions):
         if name in missing or disposition is None:
             lost[name] = {"kind": "absent", "reason": "no output"}
         elif disposition.get("status") == "failed":
+            lost[name] = {"kind": "unusable",
+                          "reason": disposition.get("reason") or "failed"}
+    for name in sorted(dispositions or {}):
+        disposition = dispositions[name]
+        # A registered adapter's: a file with no adapter is not scanner output.
+        if (name not in lost and name in ADAPTERS and isinstance(disposition, dict)
+                and disposition.get("status") == "failed"):
             lost[name] = {"kind": "unusable",
                           "reason": disposition.get("reason") or "failed"}
     lost.update({name: {"kind": "network", "reason": reason}
@@ -961,6 +979,8 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
     file_coverage.status=partial discloses gaps without discarding findings.
     The legacy parse_with_coverage hook still makes its nonempty reason a
     whole-tool failure; parse_with_file_coverage returns (findings, facts).
+    Facts that carry `COVERAGE_LOST` (#3842) make the same failure of their
+    reason: the scanner is `failed` and the findings the capture holds are kept.
     This is the single
     authoritative walk — a file's disposition reflects exactly what parsing
     saw, so nothing downstream can classify it differently. `findings` is the
@@ -1166,6 +1186,14 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             status, reason = "empty", None
         if coverage_reason:
             status, reason = "failed", coverage_reason
+        if isinstance(file_coverage, dict) and file_coverage.get(COVERAGE_LOST):
+            # #3842 (gate run 2): the adapter says output was dropped before this
+            # capture was written (Semgrep's Dockerfile-only pass, not folded in).
+            # That is not a file gap, which leaves the scan usable and is disclosed
+            # as partial. What was dropped may have held findings, so the scanner
+            # did not deliver its coverage: `failed`, the capture's findings kept,
+            # as the hook's reason above has it.
+            status, reason = "failed", file_coverage[COVERAGE_LOST]
         dispositions[tool] = {"status": status, "findings": raw_count}
         if budget_exhaustions:
             dispositions[tool]["advisory_manifest_budget_exhausted"] = (

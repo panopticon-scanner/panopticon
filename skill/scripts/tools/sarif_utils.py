@@ -436,6 +436,8 @@ def relationship_cwes(rule):
     `relationships` (fix round 2), which `or []` let through to a `TypeError`
     that `sarif_to_findings`'s per-result `except` then swallowed by dropping
     every result citing that rule with one `skipping result` line.
+    (Since #3842 that `except` fails the capture, so an error here would cost
+    the whole scan and not one rule's results.)
     """
     out: list[str] = []
     if not isinstance(rule, dict):
@@ -573,6 +575,51 @@ def _trivy_record(run, res, rule_id, rule_tags):
                            scanner_location=_trivy_location(run, res))
 
 
+def _unusable(tool_name, why):
+    """The error for a SARIF capture that is not used: one that cannot be read whole,
+    or one whose own scanner says the run failed (#3842).
+
+    `ingest_dir_detailed` turns it into the adapter's `failed` disposition, and its
+    text is the reason the report gives. So the text is fixed words, the adapter's
+    own name and a structural place such as `runs[0].results[2]`: nothing from the
+    capture.
+    """
+    return ValueError("%s: %s" % (tool_name, why))
+
+
+def _failed_invocation(run):
+    """The index of the first invocation of `run` that says the tool failed, or None.
+
+    `executionSuccessful: false` is SARIF's own field for it. A run with no
+    `invocations`, or an invocation that leaves the flag out, says nothing either
+    way and is read as it always was. So is a flag that is not a boolean, and an
+    `invocations` or an invocation of the wrong type: `legacy_sarif` reads those
+    containers too, and tolerates them.
+    """
+    invocations = run.get("invocations")
+    for index, invocation in enumerate(invocations if isinstance(invocations, list) else []):
+        if isinstance(invocation, dict) and invocation.get("executionSuccessful") is False:
+            return index
+    return None
+
+
+def _runs(sarif, tool_name):
+    """The runs of a SARIF log; ValueError when the document has no list of them.
+
+    #3842: `runs` missing, null, false, an object or a string used to read as a
+    log with no runs. The adapter was then recorded `empty`, and a selected
+    scanner whose output nobody could read certified a clean scan. Such a
+    capture is malformed, as torn JSON is, and raising here is what makes the
+    ingest record the adapter `failed`. This is the envelope rule #2105 gave
+    the osv-scanner and roslyn-secguard adapters. An empty list of runs is
+    still a list, and a run with an empty `results` list is a clean scan.
+    """
+    runs = sarif.get("runs") if isinstance(sarif, dict) else None
+    if not isinstance(runs, list):
+        raise _unusable(tool_name, "expected an object with a runs array")
+    return runs
+
+
 def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                       security_mode=None, suppressed_in_source=None):
     # SARIF in, NARF out. This is the second of the two envelope builders (see
@@ -591,16 +638,59 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
     drop is counted rather than silent. Under `"redteam"` the tree is
     untrusted and the result is an ordinary finding. A caller naming NO mode
     drops nothing, which is the behaviour every caller had before this.
+
+    A LOG THAT CANNOT BE READ WHOLE IS NOT USED AT ALL (#3842). ValueError,
+    naming the place and nothing from the capture (`_unusable`), for:
+
+    - a document without a list of runs (`_runs`);
+    - a run that is not an object, or whose rules cannot be indexed;
+    - a `results` that is present and not a list (a run may omit it: it then has
+      no results, as the roslyn-secguard adapter reads it);
+    - a result that is not an object;
+    - a result that is an object and cannot be converted: a location that is
+      null, a `message` that has a value and is not an object (the empty string
+      included; a result may leave `message` out or give it as null), a `ruleId`
+      that is null.
+
+    Each of these used to be passed over, and the results beside it were kept.
+    But a capture holding nothing else converted to no findings, the ingest
+    recorded the scanner `empty`, and a scan nobody could read was certified
+    clean. A place that could not be read is a place a finding may be missing
+    from, so the capture is not this scanner's answer: the ingest records the
+    scanner `failed` and takes no finding from it, as it does for torn JSON,
+    whose readable part is not used either.
+
+    #3713 ruled that a Semgrep capture holding such a result is taken the same
+    way in a tree with a Dockerfile variant as in one without. That stands: it
+    is `failed` in both.
+
+    A RUN ITS OWN SCANNER CALLS FAILED IS NOT USED EITHER (#3844 review). An
+    invocation with `executionSuccessful: false` is the scanner saying the run
+    did not complete, and the converter never read it: such a run with no
+    results was a clean scan. The capture fails in the same way, whatever
+    results the run holds (`_failed_invocation`).
     """
     out = []
     n = start
-    for run in (sarif.get("runs") or []):
+    for run_index, run in enumerate(_runs(sarif, tool_name)):
+        at = "runs[%d]" % run_index
         if not isinstance(run, dict):
-            continue
-        rules = _rules_index(run)
-        for res in (run.get("results") or []):
+            raise _unusable(tool_name, "expected an object at %s" % at)
+        failed = _failed_invocation(run)
+        if failed is not None:
+            raise _unusable(tool_name, "the scanner reported a failed execution at "
+                                       "%s.invocations[%d]" % (at, failed))
+        results = run.get("results", [])
+        if not isinstance(results, list):
+            raise _unusable(tool_name, "expected an array at %s.results" % at)
+        try:
+            rules = _rules_index(run)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the run was not read
+            raise _unusable(tool_name, "could not read %s" % at) from exc
+        for result_index, res in enumerate(results):
+            here = "%s.results[%d]" % (at, result_index)
             if not isinstance(res, dict):
-                continue
+                raise _unusable(tool_name, "expected an object at %s" % here)
             try:
                 rule_id = res.get("ruleId")
                 if tool_name == "bandit" and rule_id in NOISE_RULES:
@@ -649,7 +739,14 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                     cites["cwe"] = cwes
                 if cves:
                     cites["cve"] = cves
-                title_text = (res.get("message", {}) or {}).get("text", res.get("ruleId", "finding"))
+                # A `message` that has a value is an object. `or {}` used to stand
+                # in for one that was "", 0, false or an empty list, so the empty
+                # string converted where any other string failed the capture (#3844
+                # gate run 1). A result with no message, the key left out or null,
+                # is titled by its rule as before; #3825 pins the null one for Trivy.
+                message = res.get("message")
+                title_text = ({} if message is None else message).get(
+                    "text", res.get("ruleId", "finding"))
                 # The rule id, inert for the ARTIFACT but NOT for the lookups
                 # above: `rules_index` and NOISE_RULES key on what the SARIF
                 # actually said. A null rule id stays null -- `evidence.
@@ -696,9 +793,10 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 finding["provenance"] = tool_provenance(tool_name, reasoning=inert_rule_id)
                 if cites:
                     finding["citations"] = cites
-            except Exception as exc:  # noqa: BLE001 - tolerant by design: skip only this result
-                print(f"sarif_utils: skipping result {res.get('ruleId', res.get('rule', {}).get('id'))}: {exc!r}", file=sys.stderr)
-                continue
+            except Exception as exc:  # noqa: BLE001 - whatever it is, the result was not read
+                # This used to print the result's rule id and the error, both the
+                # capture's words, and go on to the next result.
+                raise _unusable(tool_name, "could not read %s" % here) from exc
             out.append(finding)
             n += 1
     return out
