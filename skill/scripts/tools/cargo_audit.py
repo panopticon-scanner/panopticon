@@ -121,7 +121,7 @@ class CargoAuditAdapter:
                     # source is not the registry. No location: `Cargo.lock` above
                     # is ours, the report names no lockfile.
                     ADVISORY_RECORD: advisory_record(
-                        ids=[advisory_id, *(aliases if isinstance(aliases, list) else [])],
+                        ids=[advisory_id], aliases=aliases,
                         ecosystem=(CRATES_IO if package.get("source") == CRATES_IO_SOURCE
                                    else None),
                         package=package.get("name"), version=package.get("version")),

@@ -372,7 +372,53 @@ def test_more_than_32_distinct_ids_are_counted_not_cut():
 def test_a_value_the_neutralizer_would_change_is_dropped_not_cut(bad):
     record = base.advisory_record(ids=["CVE-2099-7", bad], ecosystem=bad, package=bad,
                                   version=bad)
-    assert record == {"kind": "vulnerability", "ids": ["CVE-2099-7"]}
+    # #3846: and the record says which fields; `""` and None were never written.
+    said = {} if bad in ("", None) else {"dropped": ["ecosystem", "ids", "package", "version"]}
+    assert record == dict({"kind": "vulnerability", "ids": ["CVE-2099-7"]}, **said)
+
+
+BAD_VALUES = ["1.0\x1b[2J", "a" * (base.INERT_TEXT_MAX + 1), 7, 1.0, 0, False, ["x"], {"a": "b"}]
+
+
+@pytest.mark.parametrize("field", ["ecosystem", "package", "version", "scanner_location"])
+@pytest.mark.parametrize("bad", BAD_VALUES)
+def test_the_writer_names_each_field_it_dropped(field, bad):
+    """#3846: one name for each field given and not kept, and never its text."""
+    record = base.advisory_record(ids=["CVE-2099-7"], **{field: bad})
+    assert record == {"kind": "vulnerability", "ids": ["CVE-2099-7"], "dropped": [field]}
+
+
+@pytest.mark.parametrize("bad", BAD_VALUES)
+def test_a_dropped_id_or_alias_is_named_ids(bad):
+    whole = {"kind": "vulnerability", "ids": ["CVE-2099-7"], "dropped": ["ids"]}
+    assert base.advisory_record(ids=["CVE-2099-7", bad]) == whole
+    assert base.advisory_record(ids=["CVE-2099-7"], aliases=[bad]) == whole
+    assert base.advisory_record(ids=[bad]) == {"kind": "vulnerability", "dropped": ["ids"]}
+    if not isinstance(bad, list):                 # aliases that are not a list at all
+        assert base.advisory_record(ids=["CVE-2099-7"], aliases=bad) == whole
+
+
+def test_what_the_scanner_did_not_write_is_not_a_drop():
+    plain = {"kind": "vulnerability", "ids": ["CVE-2099-7"]}
+    for aliases in (None, "", [], [None], [""], ()):
+        assert base.advisory_record(ids=["CVE-2099-7"], aliases=aliases) == plain
+    assert base.advisory_record(ids=["CVE-2099-7", None, ""], ecosystem=None, package="",
+                                version=None, scanner_location="") == plain
+    assert base.advisory_record(ids=None) == {"kind": "vulnerability"}
+
+
+def test_aliases_join_the_ids_sorted_distinct_and_counted():
+    assert base.advisory_record(ids=["B"], aliases=["A", "B", "C"])["ids"] == ["A", "B", "C"]
+    many = ["CVE-2099-%d" % i for i in range(33)]
+    assert base.advisory_record(ids=many[:1], aliases=many[1:] + [7]) == {
+        "kind": "vulnerability", "ids_over_bound": 33, "dropped": ["ids"]}
+
+
+def test_every_dropped_field_is_named_once_and_sorted():
+    record = base.advisory_record(ids=[7, 8], aliases=[9], ecosystem=1, package=2, version=3,
+                                  scanner_location=4)
+    assert record == {"kind": "vulnerability", "dropped": list(base.ADVISORY_DROPPED_FIELDS)}
+    assert list(base.ADVISORY_DROPPED_FIELDS) == sorted(base.ADVISORY_DROPPED_FIELDS)
 
 
 @pytest.mark.parametrize("bad", ["/src/go.mod\x1b[2J", "/src/a\nb", "/src/\u202ego.mod",
@@ -427,6 +473,11 @@ def test_an_agent_cannot_carry_a_record_through_the_loader():
     {"kind": "vulnerability", "ids_over_bound": 33.0},
     dict(FORGED, location="/src/go.mod"),
     dict(FORGED, tool="osv-scanner"),
+    # #3846: `dropped` is sorted, distinct field names, at least one, and a list.
+    dict(FORGED, dropped=[]), dict(FORGED, dropped="ids"), dict(FORGED, dropped=["kind"]),
+    dict(FORGED, dropped=["ids", "ids"]), dict(FORGED, dropped=["version", "ids"]),
+    dict(FORGED, dropped=[7]), dict(FORGED, dropped=[["ids"]]), dict(FORGED, dropped=None),
+    dict(FORGED, dropped=["ids", "CVE-2099-9"]), dict(FORGED, dropped=True),
 ])
 def test_a_malformed_record_is_unreadable_not_partly_read(record):
     finding = {"source": "tool:osv-scanner",
@@ -438,6 +489,9 @@ def test_a_malformed_record_is_unreadable_not_partly_read(record):
     FORGED, {"kind": "vulnerability"}, {"kind": "vulnerability", "ids_over_bound": 33},
     dict(FORGED, ids=["CVE-2099-%02d" % i for i in range(32)]),
     dict(FORGED, scanner_location="/src/go.mod"),
+    dict(FORGED, dropped=["ids"]), {"kind": "vulnerability", "dropped": ["ids"]},
+    dict(FORGED, dropped=["ecosystem", "ids", "package", "scanner_location", "version"]),
+    {"kind": "vulnerability", "ids_over_bound": 33, "dropped": ["version"]},
 ])
 def test_the_reader_returns_a_copy_of_a_record_the_schema_accepts(record):
     finding = {"source": "tool:osv-scanner", "tool_evidence": {base.ADVISORY_RECORD: record}}
@@ -445,6 +499,8 @@ def test_the_reader_returns_a_copy_of_a_record_the_schema_accepts(record):
     assert read == record and read is not record
     if "ids" in read:
         read["ids"].append("CVE-2099-99")
+    if "dropped" in read:
+        read["dropped"].append("zzz")
     read["package"] = "other"
     assert evidence_mod.advisory_record(finding) == record
 
@@ -452,9 +508,9 @@ def test_the_reader_returns_a_copy_of_a_record_the_schema_accepts(record):
 def test_the_reader_and_the_schema_refuse_the_same_records():
     """What the reader refuses the schema refuses, and what it reads the schema takes.
 
-    Two rules a draft-07 schema cannot state are the reader's alone, and are pinned
-    below: unsorted ids, and a bound written as a float (`33.0` is an integer to the
-    schema)."""
+    Three rules a draft-07 schema cannot state are the reader's alone, and are pinned
+    below: unsorted ids, an unsorted `dropped` (#3846), and a bound written as a float
+    (`33.0` is an integer to the schema)."""
     import jsonschema
     with open(os.path.join(os.path.dirname(os.path.dirname(_HERE)), "skill", "reference",
                            "report-schema.json"), encoding="utf-8") as fh:
@@ -466,7 +522,13 @@ def test_the_reader_and_the_schema_refuse_the_same_records():
              dict(FORGED, ids=["CVE-%02d" % i for i in range(33)]), dict(FORGED, kind="secret"),
              # #3825 r2 N1: `ids` beside `ids_over_bound` is refused by both.
              dict(FORGED, ids_over_bound=40), dict(FORGED, ids_over_bound=33),
-             {"kind": "vulnerability", "ids_over_bound": 40, "package": "x"}]
+             {"kind": "vulnerability", "ids_over_bound": 40, "package": "x"},
+             # #3846
+             dict(FORGED, dropped=["ids"]), dict(FORGED, dropped=[]), dict(FORGED, dropped="ids"),
+             dict(FORGED, dropped=["kind"]), dict(FORGED, dropped=["ids", "ids"]),
+             dict(FORGED, dropped=[7]), dict(FORGED, dropped=["ids", "CVE-2099-9"]),
+             dict(FORGED, dropped=list(base.ADVISORY_DROPPED_FIELDS)),
+             {"kind": "vulnerability", "ids_over_bound": 33, "dropped": ["version"]}]
     assert list(jsonschema.Draft7Validator(schema).iter_errors(dict(FORGED, ids_over_bound=40)))
     for tool in ADVISORY_TOOLS:
         cases += [r for f in _golden(tool) if (r := _record(f)) is not None]
@@ -476,7 +538,8 @@ def test_the_reader_and_the_schema_refuse_the_same_records():
         assert (evidence_mod.advisory_record(finding) is not None) == accepted, record
     # The reader's own two rules: the schema takes these and the reader does not.
     for record in (dict(FORGED, ids=["CVE-2", "CVE-1"]),
-                   {"kind": "vulnerability", "ids_over_bound": 33.0}):
+                   {"kind": "vulnerability", "ids_over_bound": 33.0},
+                   dict(FORGED, dropped=["version", "ids"])):     # #3846: the order
         finding = {"source": "tool:x", "tool_evidence": {base.ADVISORY_RECORD: record}}
         assert not list(jsonschema.Draft7Validator(schema).iter_errors(record)), record
         assert evidence_mod.advisory_record(finding) is None, record
@@ -496,6 +559,8 @@ def test_the_writer_and_the_reader_agree_on_the_names():
     assert base.ADVISORY_RECORD == evidence_mod.ADVISORY_RECORD
     assert base.ADVISORY_RECORD_KIND == evidence_mod.ADVISORY_RECORD_KIND
     assert base.ADVISORY_IDS_MAX == evidence_mod.ADVISORY_IDS_MAX
+    assert base.ADVISORY_DROPPED == evidence_mod.ADVISORY_DROPPED
+    assert set(base.ADVISORY_DROPPED_FIELDS) == evidence_mod._ADVISORY_DROPPED_FIELDS
 
 
 # -- #3825 gates 1 ----------------------------------------------------------

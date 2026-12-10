@@ -59,7 +59,9 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   and version whole: a value past the 2,000-character display limit is shown cut and left out of
   the record, so what followed the cut cannot be checked. A rule id that reads as a cut one (it
   ends in `…` or is over the limit) is refused whatever the record holds, because an alias can be
-  written as exactly that text. Gate-eligible.
+  written as exactly that text. And a record that says it dropped any field (`dropped`, #3846) is
+  refused: an alias is no part of the rule id or the pair, so a dropped one, and a mask in it,
+  would otherwise go unseen. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;

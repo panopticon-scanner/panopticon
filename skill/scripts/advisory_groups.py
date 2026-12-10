@@ -147,11 +147,17 @@ def _whole(finding, record, own=""):
     `b-2.0.jar` alike, and two advisories with 40 aliases each are both "more than
     32 ids". Grouped by the record alone, those were one row and one advisor
     answer. The rule id and `evidence.artifact_term` kept them apart before
-    (#2225, #2352), and they still do."""
+    (#2225, #2352), and they still do.
+
+    `dropped` is left out (#3846 gate 1): it says what the writer did not carry, not
+    what the advisory is, and a record groups as it did before the key existed. Two
+    reports of one advisory, one of them with an alias the writer dropped, are one
+    group, one question and one advisor slot."""
+    told = {key: value for key, value in record.items() if key != evidence.ADVISORY_DROPPED}
     return _digest(own + RECORD_PREFIX, str(evidence.tool_name(finding) or ""),
                    str(evidence.tool_rule_id(finding) or ""),
                    json.dumps(evidence.artifact_term(finding)),
-                   json.dumps(record, sort_keys=True, ensure_ascii=True))
+                   json.dumps(told, sort_keys=True, ensure_ascii=True))
 
 
 def release_digest(ecosystem, package, version, common, own=""):

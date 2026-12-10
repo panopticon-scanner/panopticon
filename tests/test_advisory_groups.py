@@ -380,6 +380,29 @@ def _one_release_two_scanners(file_b="Cargo.lock"):
                rule="RUSTSEC-1", fid="B")]
 
 
+@pytest.mark.parametrize("ecosystem", [None, "npm"])
+@pytest.mark.parametrize("dropped", [["ids"], ["scanner_location"],
+                                     ["ecosystem", "ids", "package", "scanner_location", "version"]])
+def test_what_the_writer_dropped_is_no_part_of_a_group(ecosystem, dropped):
+    """#3846 gate 1: `dropped` says what a record does not carry, not what the
+    advisory is. With it or without, a record is in the group it was in before the
+    key existed: by its release, and with no ecosystem by the whole record."""
+    def pair(said):
+        both = [_f("cargo-audit", ["CVE-1"], ecosystem=ecosystem, fid="A"),
+                _f("cargo-audit", ["CVE-1"], ecosystem=ecosystem, fid="B")]
+        if said:
+            both[1]["tool_evidence"]["advisory_record"]["dropped"] = said
+        return both
+    before, after = _groups(pair(None)), _groups(pair(dropped))
+    assert before == after and len(set(after)) == 1
+    rows, _ = corroborate.prepare_for_queue(pair(dropped), None)
+    assert len(rows) == 1
+    # What the record does carry still tells two apart.
+    apart = pair(dropped)
+    apart[1]["tool_evidence"]["advisory_record"]["version"] = "2.0.0"
+    assert len(set(_groups(apart))) == 2
+
+
 def test_two_scanners_at_one_file_are_one_row_and_at_two_files_two_rows():
     same = _one_release_two_scanners()
     assert evidence.tool_rule_id(same[0]) != evidence.tool_rule_id(same[1])
