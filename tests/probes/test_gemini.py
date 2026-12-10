@@ -3,7 +3,9 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -319,6 +321,34 @@ class TestGeminiReadAndWriteGuardProbes(unittest.TestCase):
             "gemini", matcher="write_file")
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("expected '*'", detail)
+
+    def test_a_home_armed_with_any_other_flags_is_refuted_before_the_hook_runs(self):
+        # #3848: the armed command is `<python> -I -B <hook> <scope> <allowlist>`, exactly.
+        # The probe reads a home it has just built, so the form before `-B` reaching it is a
+        # builder that lost the flag, never an operator who upgraded.
+        script = os.path.abspath(gemini_guard_hook.__file__)
+
+        def armed_with(*flags):
+            return lambda scope, allowlist: " ".join(shlex.quote(token) for token in (
+                os.path.realpath(sys.executable), *flags, script,
+                os.path.abspath(scope), os.path.abspath(allowlist)))
+
+        for flags in (("-I",), ("-B",), (), ("-B", "-I"), ("-IB",), ("-I", "-B", "-S")):
+            for probe in (gemini_probes.probe_gemini_read_guard,
+                          gemini_probes.probe_gemini_write_guard):
+                with self.subTest(flags=flags, probe=probe.__name__), \
+                        mock.patch.object(gemini_home, "hook_command",
+                                          side_effect=armed_with(*flags)), \
+                        mock.patch.object(gemini_probes, "_invoke_armed_hook") as invoked:
+                    state, _by, detail = probe("gemini")
+                    self.assertEqual(hosts.REFUTED, state, detail)
+                    self.assertIn("does not match expected", detail)
+                    invoked.assert_not_called()
+        with mock.patch.object(gemini_home, "hook_command", side_effect=armed_with("-I", "-B")):
+            for probe in (gemini_probes.probe_gemini_read_guard,
+                          gemini_probes.probe_gemini_write_guard):
+                state, _by, detail = probe("gemini")
+                self.assertEqual(hosts.PROVEN, state, detail)
 
     def test_write_guard_refutes_when_canary_body_leaks_into_denial_log(self):
         calls = []

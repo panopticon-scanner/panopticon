@@ -99,7 +99,7 @@ class TestWriteGuardHookCommand(HookCommandCase):
         own path then joins the elements whose quoting is on trial.
         """
         return mock.patch.object(wg, "_trusted_hook_argv",
-                                 return_value=(stub, "-I", os.path.abspath(wg.__file__)))
+                                 return_value=(stub, "-I", "-B", os.path.abspath(wg.__file__)))
 
     def test_a_hostile_allowlist_path_arrives_as_one_argument(self):
         with tempfile.TemporaryDirectory() as d:
@@ -107,7 +107,7 @@ class TestWriteGuardHookCommand(HookCommandCase):
             with self._pinned(self.stub_interpreter(d)):
                 command = wg._hook_entry(allowlist)["hooks"][0]["command"]
             argv = self.argv_through_real_shell(command, cwd=d)
-            self.assertEqual(["-I", os.path.abspath(wg.__file__),
+            self.assertEqual(["-I", "-B", os.path.abspath(wg.__file__),
                               os.path.abspath(allowlist)], argv,
                              "the allowlist path did not survive the shell intact")
             self.assert_no_marker(d)
@@ -118,7 +118,7 @@ class TestWriteGuardHookCommand(HookCommandCase):
         with tempfile.TemporaryDirectory() as d:
             with self._pinned(self.stub_interpreter(d)):
                 command = wg._hook_entry()["hooks"][0]["command"]
-            self.assertEqual(["-I", os.path.abspath(wg.__file__)],
+            self.assertEqual(["-I", "-B", os.path.abspath(wg.__file__)],
                              self.argv_through_real_shell(command, cwd=d))
 
 
@@ -131,10 +131,10 @@ class TestReadGuardHookCommand(HookCommandCase):
             # let the shared PATH-stub helper write to sys.executable.
             stub = self.stub_interpreter(d)
             with mock.patch.object(rg, "_trusted_hook_argv",
-                                   return_value=(stub, "-I", os.path.abspath(rg.__file__))):
+                                   return_value=(stub, "-I", "-B", os.path.abspath(rg.__file__))):
                 command = rg._hook_entry(scope)["hooks"][0]["command"]
             argv = self.argv_through_real_shell(command, cwd=d)
-            self.assertEqual(["-I", os.path.abspath(rg.__file__),
+            self.assertEqual(["-I", "-B", os.path.abspath(rg.__file__),
                               os.path.abspath(scope)], argv,
                              "the scope path did not survive the shell intact")
             self.assert_no_marker(d)
@@ -164,7 +164,7 @@ class TestKimiPerRunConfigHookCommands(HookCommandCase):
                     (kimi_home.READ_MATCHER, "read", scope),
                     (kimi_home.WRITE_MATCHER, "write", allowlist)):
                 argv = self.argv_through_real_shell(commands[matcher], cwd=d)
-                self.assertEqual(["-I", guard, mode, os.path.abspath(data)], argv,
+                self.assertEqual(["-I", "-B", guard, mode, os.path.abspath(data)], argv,
                                  "the %s hook's argv did not survive the shell"
                                  % mode)
             self.assert_no_marker(d)
@@ -186,7 +186,8 @@ class TestKimiPerRunConfigHookCommands(HookCommandCase):
             self.assertIn(shlex.quote(armed), commands[kimi_home.READ_MATCHER],
                           "the interpreter path is not quoted in the command")
             argv = self.argv_through_real_shell(commands[kimi_home.READ_MATCHER], cwd=d)
-            self.assertEqual(["-I", os.path.abspath(kimi_guard_hook.__file__), "read", scope],
+            self.assertEqual(["-I", "-B", os.path.abspath(kimi_guard_hook.__file__), "read",
+                              scope],
                              argv, "the read hook's argv did not survive the shell")
             self.assert_no_marker(d)
 
@@ -211,8 +212,12 @@ class TestEntriesWrittenByTheUnquotedVersionStillResolve(unittest.TestCase):
 
     def _legacy_commands(self, module):
         mine = os.path.abspath(module.__file__)
+        data = "/tmp/x/.panopticon/data.json"
         return ['python3 "%s"' % mine,                      # bare, pre-#1633
-                'python3 "%s" "%s"' % (mine, "/tmp/x/.panopticon/data.json")]
+                'python3 "%s" "%s"' % (mine, data),
+                # Quoted and isolated, before `-B` (#3848).
+                " ".join(shlex.quote(token) for token in (
+                    os.path.realpath(sys.executable), "-I", mine, data))]
 
     def test_write_guard_recognises_removes_and_reports_legacy_entries(self):
         for command in self._legacy_commands(wg):
@@ -230,7 +235,8 @@ class TestEntriesWrittenByTheUnquotedVersionStillResolve(unittest.TestCase):
                 wg.install([{"out_file": os.path.join(d, ".panopticon", "f.json")}],
                            settings_path=settings, allowlist_path=allowlist)
                 with open(settings, encoding="utf-8") as fh:
-                    self.assertEqual(1, len(json.load(fh)["hooks"]["PreToolUse"]))
+                    self.assertEqual([wg._hook_entry(allowlist)],
+                                     json.load(fh)["hooks"]["PreToolUse"])
                 wg.uninstall(settings_path=settings, allowlist_path=allowlist)
                 with open(settings, encoding="utf-8") as fh:
                     self.assertNotIn("hooks", json.load(fh))
@@ -246,6 +252,11 @@ class TestEntriesWrittenByTheUnquotedVersionStillResolve(unittest.TestCase):
                                               scope_path=scope)
                 self.assertTrue(armed, "a guard armed by the previous version "
                                        "reads as disarmed: %r" % command)
+                rg.install([{"id": "e1", "scope": {"files": [], "dirs": [d], "reads": []}}],
+                           settings_path=settings, scope_path=scope)
+                with open(settings, encoding="utf-8") as fh:
+                    self.assertEqual([rg._hook_entry(scope)],
+                                     json.load(fh)["hooks"]["PreToolUse"])
                 rg.uninstall(settings_path=settings, scope_path=scope)
                 with open(settings, encoding="utf-8") as fh:
                     self.assertNotIn("hooks", json.load(fh))

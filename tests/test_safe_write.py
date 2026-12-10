@@ -349,7 +349,7 @@ class TestOneImplementation(unittest.TestCase):
                  "safe_write.confine_artifact_path('/repo/.panopticon/report.json'); "
                  "assert not any(m.startswith('scripts.phases') for m in sys.modules)")
         with tempfile.TemporaryDirectory() as root:
-            subprocess.run([sys.executable, "-I", "-c", probe, skill], cwd=root,
+            subprocess.run([sys.executable, "-I", "-B", "-c", probe, skill], cwd=root,
                            check=True, capture_output=True, timeout=30)
 
 

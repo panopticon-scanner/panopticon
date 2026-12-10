@@ -48,6 +48,16 @@ _READINESS_CHECKS = "scripts.phases.readiness_checks"
 DEFAULT_IMAGE_REMEDY = readiness_checks.image_remedy(tools_image.DEFAULT_IMAGE)
 
 
+def _kept_env():
+    """What a test that clears the environment still passes on: PATH, and the session's
+    no-bytecode setting. `driver.run` starts `python discovery.py`, and with the variable
+    cleared that child writes `__pycache__/` into the checkout (#3848)."""
+    kept = {"PATH": os.environ.get("PATH", "")}
+    if os.environ.get("PYTHONDONTWRITEBYTECODE"):
+        kept["PYTHONDONTWRITEBYTECODE"] = os.environ["PYTHONDONTWRITEBYTECODE"]
+    return kept
+
+
 class _Probe:
     def __init__(self, returncode):
         self.returncode, self.stdout, self.stderr = returncode, "", ""
@@ -242,7 +252,7 @@ class TestFailsClosedBeforeAnyPaidScouting(_ReadinessCase):
     def test_gemini_host_with_unconfigured_or_missing_api_key_auth_refuses_before_the_scout(self):
         d = self._repo()
         with tempfile.TemporaryDirectory() as empty_home, \
-                mock.patch.dict(os.environ, {"HOME": empty_home, "PATH": os.environ.get("PATH", "")}, clear=True):
+                mock.patch.dict(os.environ, {"HOME": empty_home, **_kept_env()}, clear=True):
             status = driver.run(self._args(d, "--no-tools", "--host", "gemini"))
         self.assertEqual(status["status"], "error", status)
         self.assertIn("no Gemini auth configured: export GEMINI_API_KEY", status["message"])
@@ -258,7 +268,7 @@ class TestFailsClosedBeforeAnyPaidScouting(_ReadinessCase):
         with tempfile.TemporaryDirectory() as empty_home, \
                 mock.patch.dict(os.environ, {
                     "HOME": empty_home,
-                    "PATH": os.environ.get("PATH", ""),
+                    **_kept_env(),
                     "GEMINI_API_KEY": test_val,
                 }, clear=True):
             status_ok = driver.run(self._args(d_ok, "--no-tools", "--host", "gemini"))

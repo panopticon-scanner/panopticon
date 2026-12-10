@@ -59,7 +59,7 @@ class _Run(unittest.TestCase):
     def _hook(self, name, policy, payload, timeout=60):
         env = {"PATH": os.environ.get("PATH", ""), guard_rules.ENV_ENTRY_ID: "e1",
                "PANOPTICON_STATE_DIR": os.environ["PANOPTICON_STATE_DIR"]}      # #3436: the key
-        return subprocess.run(["/usr/bin/env", os.path.realpath(sys.executable), "-I",
+        return subprocess.run(["/usr/bin/env", os.path.realpath(sys.executable), "-I", "-B",
                                os.path.join(SCRIPTS, name), policy],
                               input=json.dumps(payload), capture_output=True, text=True,
                               cwd=self.root, env=env, timeout=timeout)
@@ -221,7 +221,7 @@ class ParallelLaunchesTest(_Run):
             "for n in range(40):\n"
             "    g.record_denial(sys.argv[2], {'tool_use_id': sys.argv[3] + '-%d' % n,\n"
             "                                  'tool_name': 'Grep'}, 'r' * 390)\n")
-        procs = [subprocess.Popen(["/usr/bin/env", os.path.realpath(sys.executable), "-I", "-c", program,
+        procs = [subprocess.Popen(["/usr/bin/env", os.path.realpath(sys.executable), "-I", "-B", "-c", program,
                                    os.path.join(SCRIPTS, "guard_rules.py"), self.scope, "p%d" % p])
                  for p in range(6)]
         for proc in procs:

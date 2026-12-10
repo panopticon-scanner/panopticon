@@ -164,9 +164,10 @@ def _interpreter():
 
 
 def hook_command(read_scope_path, write_allowlist_path):
-    """Shell-quoted command string for `<run>/gemini/config/hooks.json`."""
+    """Shell-quoted command string for `<run>/gemini/config/hooks.json`.
+    `-B` (#3848): an isolated interpreter reads no PYTHONDONTWRITEBYTECODE."""
     return guard_rules.hook_command(
-        _interpreter(), "-I", _hook_script(),
+        _interpreter(), "-I", "-B", _hook_script(),
         os.path.abspath(read_scope_path),
         os.path.abspath(write_allowlist_path))
 

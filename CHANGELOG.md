@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **The guard hooks no longer write bytecode into the install (#3848).** Every guard hook is
+  now armed as `<python> -I -B <hook> ...`: the Claude read and write guards, and the Kimi,
+  Gemini and Agy hooks. An isolated interpreter (`-I`) reads no `PYTHON*` variable,
+  `PYTHONDONTWRITEBYTECODE` among them, so each hook start wrote
+  `skill/scripts/__pycache__/guard_rules.*.pyc` beside the hook whatever the environment asked
+  for. `-B` is the one setting such an interpreter still obeys. The Codex read broker is
+  launched with the same flags; it imports only the standard library and wrote nothing before.
+  A hook start that finds no cached copy of `guard_rules.py` now compiles it each time. Over 40
+  starts per hook on a loaded host that was 3 to 8 ms at the median, inside the spread of
+  single starts (about 50 to 150 ms).
+  - **A session an earlier install left armed is not halted by the upgrade.** First contact
+    halts (H6) on a guard hook entry in the session root's `.claude/settings.local.json` that
+    is not the one arming writes. The entry an earlier install wrote, the same command without
+    `-B`, is now read as an install's own as well, and the next arming replaces it with
+    today's. Those two exact command strings are the only ones accepted: another policy file,
+    interpreter or matcher, other flags, or the same tokens spaced differently still halt.
+    Nothing else read an older command. `is_armed`, `install` and `uninstall` match a guard's
+    entry by its script path. A headless run folder's settings are rebuilt at every arming.
+    The Kimi, Gemini and Agy homes are built for each run, so their probes only ever read a
+    command this install has just written, and they hold it to today's form.
+  - **The test suite holds itself to the same rule.** With `PYTHONDONTWRITEBYTECODE` set, a
+    test session now fails at its end if bytecode appeared under `skill/` or `devtools/`, and
+    names the files. Fifteen launches the tests build with `python -I` carry `-B`, and one
+    test that cleared the environment keeps the setting for the children it starts. Before
+    this, 17 of the 337 test files left bytecode in a clean clone; none does now.
+
 - **A SARIF capture that cannot be read whole no longer certifies a clean scan (#3842).** A
   capture was read as a clean scan when its `runs` was missing, `null`, `false`, an object or a
   string; when a run or a result was not an object; when a `results` was present and not a

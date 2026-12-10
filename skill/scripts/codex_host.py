@@ -112,7 +112,9 @@ def safety_config():
                      "skip_host_skill_discovery": True, "code_mode_host": True},
         "mcp_servers": {codex_read_tools.MCP_SERVER_KEY: {
             "command": sys.executable,
-            "args": ["-I", str(Path(codex_read_tools.__file__).resolve())],
+            # `-B` as the guard hooks carry it (#3848). The broker imports only the
+            # standard library, so it wrote no bytecode without the flag either.
+            "args": ["-I", "-B", str(Path(codex_read_tools.__file__).resolve())],
             "required": True,
             "enabled_tools": [tool["name"] for tool in codex_read_tools.TOOLS],
         }},

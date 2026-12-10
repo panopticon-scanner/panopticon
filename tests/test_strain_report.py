@@ -183,7 +183,7 @@ finding = {'id': 'f', 'location': {'file': 'a.py'}}
 print(json.dumps([ocrdb.domain_of('SEC-A1A'),
                   strain_report._occurrence(finding, 'r'), x0x_report._occurrence(finding)]))
 """
-        proc = subprocess.run([sys.executable, "-I", "-c", code, skill],
+        proc = subprocess.run([sys.executable, "-I", "-B", "-c", code, skill],
                               capture_output=True, text=True, timeout=10, check=True)
         self.assertEqual(json.loads(proc.stdout), ["SEC",
             {"file": "a.py", "finding_id": "f", "run_id": "r"},

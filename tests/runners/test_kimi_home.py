@@ -137,6 +137,11 @@ class TestPrepare(unittest.TestCase):
                 self.assertEqual("-I", argv[1],
                                  "the %r hook does not run its interpreter isolated"
                                  % hook["matcher"])
+                # #3848: and with `-B`. Isolated, it reads no PYTHONDONTWRITEBYTECODE,
+                # so without the flag each start writes `__pycache__/` into the install.
+                self.assertEqual("-B", argv[2],
+                                 "the %r hook would write bytecode beside its script"
+                                 % hook["matcher"])
 
     def _refused_prepare(self, directory, interpreter):
         """The RuntimeError text `prepare` refuses with under `interpreter`."""

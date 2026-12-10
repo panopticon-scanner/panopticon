@@ -9,9 +9,9 @@ THE SHAPE OF THE THING. Kimi Code registers hooks only in
 twice::
 
     [[hooks]] matcher = "Read|ReadMediaFile|Grep|Glob"
-                            -> <the driver's python> -I <this file> read  <scope path>
+                            -> <the driver's python> -I -B <this file> read  <scope path>
     [[hooks]] matcher = "Write|Edit"
-                            -> <the driver's python> -I <this file> write <allowlist path>
+                            -> <the driver's python> -I -B <this file> write <allowlist path>
 
 The scope and allowlist DATA files are the ones the loop already arms through
 read_guard_hook.install / write_guard_hook.install (orchestrate.Guards):
@@ -22,7 +22,7 @@ read_guard_hook.install / write_guard_hook.install (orchestrate.Guards):
 document
 ``{"version": 2, "entries": {entry id: [path, ...]}, "paths": [...]}`` (#1571;
 version 1 was a flat list and is refused, not read). Kimi runs hooks as
-``<interpreter> -I <abs path> <mode> <abs data path>`` -- one SHELL STRING,
+``<interpreter> -I -B <abs path> <mode> <abs data path>`` -- one SHELL STRING,
 shell-quoted by `guard_rules.hook_command` (#1633) -- with no package on
 sys.path, so the loaders and rules this hook shares with the Claude guards are
 loaded BY PATH from `guard_rules.py` beside it (#3273 cut 11; the loader
@@ -30,7 +30,9 @@ stanza below). That interpreter is the DRIVER's own `sys.executable`, resolved
 (`runners/kimi_home._interpreter`, ARC-1774133676), never a bare name the
 child's own PATH would resolve. ``-I`` keeps PYTHONPATH, the user site and the
 script's directory off sys.path (#1996/#2163), though not that interpreter's
-own site-packages or a `sitecustomize` installed there.
+own site-packages or a `sitecustomize` installed there. ``-B`` keeps the hook
+from writing `__pycache__/` into the install: an isolated interpreter reads no
+PYTHONDONTWRITEBYTECODE (#3848).
 
 BINDING. A headless child IS one dispatch entry (spec 5.3), so the entry id
 arrives in the environment as PANOPTICON_ENTRY_ID (orchestrate.Guards.env_for),
@@ -88,7 +90,7 @@ _GUARD_RULES_USED = (
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
-# hook (`<python> -I <abs path>`) this module has no package, so guard_rules.py
+# hook (`<python> -I -B <abs path>`) this module has no package, so guard_rules.py
 # is loaded by PATH from this file's real directory -- never `import scripts.*`,
 # which a foreign `scripts` package in site-packages could answer. Imported
 # under our package (the driver, the tests, `python -m`), it is the sibling

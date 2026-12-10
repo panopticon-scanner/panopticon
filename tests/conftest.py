@@ -51,6 +51,71 @@ def pytest_configure(config):
     _refuse_repository_temp_root(config.getoption("basetemp"), "--basetemp")
 
 
+# --- #3848: no bytecode in the checkout when the session asked for none ------
+# PYTHONDONTWRITEBYTECODE stops every child that inherits the environment and
+# reads it. A child started with `python -I` reads no PYTHON* variable: one that
+# imports a module of the repo writes `__pycache__/` beside it all the same, and
+# a harness that needs the clone clean afterwards fails on files no test names.
+# `-B` beside `-I` stops that child too. This holds the suite to it: when the
+# variable is set, the session fails if bytecode appeared under `skill/` or
+# `devtools/`, and says which files.
+#
+# One process owns the check, the one that started the session. xdist workers and
+# child pytest runs (tests/test_temp_root_guard.py loads this file as a plugin)
+# inherit the marker below and stand down. What their tests write, the owner sees:
+# it looks once every worker has finished.
+_BYTECODE_ROOTS = tuple(
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), name)
+    for name in ("skill", "devtools"))
+_BYTECODE_GUARD = "PANOPTICON_TEST_BYTECODE_GUARD"
+_NEW_BYTECODE = pytest.StashKey[list]()
+
+
+def _bytecode_files(roots):
+    """Every file under a `__pycache__` directory below `roots`."""
+    found = set()
+    for root in roots:
+        for folder, _dirs, files in os.walk(root):
+            if os.path.basename(folder) == "__pycache__":
+                found.update(os.path.join(folder, name) for name in files)
+    return found
+
+
+_BYTECODE_BEFORE = None                     # None: this process does not own the check
+if os.environ.get("PYTHONDONTWRITEBYTECODE") and not os.environ.get(_BYTECODE_GUARD):
+    os.environ[_BYTECODE_GUARD] = "1"
+    _BYTECODE_BEFORE = _bytecode_files(_BYTECODE_ROOTS)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _BYTECODE_BEFORE is None:
+        return
+    new = sorted(_bytecode_files(_BYTECODE_ROOTS) - _BYTECODE_BEFORE)
+    if not new:
+        return
+    session.config.stash[_NEW_BYTECODE] = new
+    # A session that would have passed fails. One that already failed, or was
+    # interrupted, keeps the code it has.
+    if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    new = config.stash.get(_NEW_BYTECODE, None)
+    if not new:
+        return
+    checkout = os.path.dirname(_BYTECODE_ROOTS[0])
+    terminalreporter.section("bytecode written into the checkout (#3848)", red=True, bold=True)
+    terminalreporter.line(
+        "PYTHONDONTWRITEBYTECODE is set, and %d bytecode file(s) appeared under skill/ "
+        "or devtools/:" % len(new))
+    for path in new:
+        terminalreporter.line("  " + os.path.relpath(path, checkout))
+    terminalreporter.line(
+        "A child started with `python -I` reads no PYTHON* variable. Put `-B` beside "
+        "`-I` in the launch the test builds.")
+
+
 # --- Family guardrails section 3, Suite: "tests use temp dirs only ... never
 # a home directory". The session-mode usage probe resolves
 # `~/.claude/projects/<slug>` whenever a caller passes no `home=`, and four

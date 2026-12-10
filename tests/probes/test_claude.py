@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1215,10 +1216,13 @@ class TestReadGuardArmedProbe(unittest.TestCase):
             process = claude_read_guard._InstalledHookProcess(
                 read_guard_hook, scope, d)
             expected = process.expected
-            candidates = (expected[:1] + expected[2:],
+            self.assertEqual((os.path.realpath(sys.executable), "-I", "-B",
+                              os.path.abspath(read_guard_hook.__file__), scope), expected)
+            candidates = (expected[:1] + expected[2:],                # not isolated
+                          expected[:2] + expected[3:],                # #3848: no `-B`
                           ("/bin/echo", *expected[1:]),
-                          (*expected[:2], os.path.join(d, "other.py"), scope),
-                          (*expected[:3], scope + ".other"))
+                          (*expected[:3], os.path.join(d, "other.py"), scope),
+                          (*expected[:4], scope + ".other"))
             with mock.patch.object(claude_read_guard.children.ChildProcesses, "launch") as launch:
                 for candidate in candidates:
                     with self.subTest(candidate=candidate), self.assertRaisesRegex(

@@ -41,7 +41,7 @@ never silently drift apart from each other.
 The binding, the findings component walk, the v2 allowlist and the settings
 plumbing are the rules this hook shares with the read guard and Kimi's, loaded
 BY PATH from `guard_rules.py` beside it (#3273 cut 11; the loader stanza
-below): a hook runs as its own `-I` process, with no package on sys.path.
+below): a hook runs as its own `-I -B` process, with no package on sys.path.
 """
 import json
 import os
@@ -58,12 +58,13 @@ _GUARD_RULES_USED = (
     "ALLOWLIST_VERSION", "UNBOUND_ENTRY", "MARKER_PREFIX", "ENV_ENTRY_ID", "ARTIFACT_DIR",
     "SYMLINKED_COMPONENT", "UNMEASURABLE_COMPONENT", "ESCAPED_ARTIFACT_TREE", "PARENT_COMPONENT",
     "_escaped_component", "bind", "_load_allowlist", "hook_command", "_trusted_hook_argv",
+    "_earlier_hook_argv",
     "_is_our_entry", "_load", "atomic_write_json", "_write_hook_entry", "_remove_hook_entry",
     "_armed", "resolve_policy_path", "record_denial")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
-# hook (`<python> -I <abs path>`) this module has no package, so guard_rules.py
+# hook (`<python> -I -B <abs path>`) this module has no package, so guard_rules.py
 # is loaded by PATH from this file's real directory -- never `import scripts.*`,
 # which a foreign `scripts` package in site-packages could answer. Imported
 # under our package (the driver, the tests, `python -m`), it is the sibling
@@ -412,7 +413,7 @@ def main(argv=None):
 
 
 def _trusted_hook_argv():
-    """THIS process's interpreter, `-I`, this module's absolute path (#495, #2161, #1996)."""
+    """THIS process's interpreter, `-I -B`, this module's absolute path (#495, #2161, #1996, #3848)."""
     return guard_rules._trusted_hook_argv(__file__, "write guard")
 
 
@@ -427,10 +428,14 @@ def __getattr__(name):
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
-def _hook_entry(allowlist_path=None):
-    """The entry to register; `allowlist_path` is baked in absolutely, never inferred from a CWD."""
+def _hook_entry(allowlist_path=None, *, earlier=False):
+    """The entry to register; `allowlist_path` is baked in absolutely, never inferred from a CWD.
+    `earlier`: the entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
+    argv = _trusted_hook_argv()
+    if earlier:
+        argv = guard_rules._earlier_hook_argv(argv)
     baked = [os.path.abspath(allowlist_path)] if allowlist_path else []
-    cmd = guard_rules.hook_command(*_trusted_hook_argv(), *baked)
+    cmd = guard_rules.hook_command(*argv, *baked)
     return {"matcher": _MATCHER, "hooks": [{"type": "command", "command": cmd}]}
 
 

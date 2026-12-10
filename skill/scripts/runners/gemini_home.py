@@ -37,7 +37,7 @@ shadow shells leak into the review:
    - `security.folderTrust.enabled = false` (so `<run_home>/workspace` is
      trusted and `HookRegistry` loads the `BeforeTool` hook without prompting)
    - `hooks.BeforeTool`: a single entry with `"matcher": "*"` invoking
-     `gemini_guard_hook.py` via `<driver python> -I`.
+     `gemini_guard_hook.py` via `<driver python> -I -B`.
 4. Inside `<run_home>/workspace/`, a minimal Git ceiling
    `.git/{HEAD,objects,refs}` stops `gemini`'s ancestor walk at
    `<run_home>/workspace`.
@@ -203,9 +203,10 @@ def _interpreter():
 
 
 def hook_command(read_scope_path, write_allowlist_path):
-    """Shell-quoted command string for `<run_home>/.gemini/settings.json`."""
+    """Shell-quoted command string for `<run_home>/.gemini/settings.json`.
+    `-B` (#3848): an isolated interpreter reads no PYTHONDONTWRITEBYTECODE."""
     return guard_rules.hook_command(
-        _interpreter(), "-I", _hook_script(),
+        _interpreter(), "-I", "-B", _hook_script(),
         os.path.abspath(read_scope_path),
         os.path.abspath(write_allowlist_path))
 

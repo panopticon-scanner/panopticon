@@ -2,11 +2,14 @@ import dataclasses
 import io
 import json
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import scripts.agy_guard_hook as agy_guard_hook
 import scripts.dispatch as dispatch
 import scripts.hosts as hosts
 import scripts.model_resolver as model_resolver
@@ -182,6 +185,12 @@ class TestAgyHomeIsolationAndGitCeiling(unittest.TestCase):
             self.assertEqual(len(pre), 1)
             self.assertEqual(pre[0]["matcher"], "*")
             self.assertEqual(pre[0]["hooks"][0]["timeout"], 30)
+            # #3848: isolated, the hook reads no PYTHONDONTWRITEBYTECODE, so `-B` is what
+            # keeps its bytecode out of the install.
+            self.assertEqual(
+                [os.path.realpath(sys.executable), "-I", "-B",
+                 os.path.abspath(agy_guard_hook.__file__), "/s.json", "/w.json"],
+                shlex.split(pre[0]["hooks"][0]["command"]))
             for root, dirs, files in os.walk(run_home):
                 for name in dirs + files:
                     target = os.path.realpath(os.path.join(root, name))

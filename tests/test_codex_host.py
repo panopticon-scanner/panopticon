@@ -239,7 +239,7 @@ def test_safety_config_is_fresh_and_only_has_read_native_tools():
     assert not first["features"]["hooks"]
     server = first["mcp_servers"]["panopticon_scope"]
     assert server["enabled_tools"] == ["read_file", "search", "list_files"]
-    assert server["args"][0] == "-I"
+    assert server["args"][:2] == ["-I", "-B"]
     assert server["required"] is True
     first["features"]["shell_tool"] = True
     assert not codex_host.safety_config()["features"]["shell_tool"]
