@@ -144,26 +144,115 @@ def new_finding_id(prefix: str, n: int) -> str:
     return f"{prefix}-{n:03d}"
 
 
-_ANSI_CSI_RE = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_ESC = b"\x1b"
+# The ANSI CSI codes a tool decorates its output with: colour (`m`), erase (`K`,
+# `J`), cursor (`H`, `A`..`G`, `?25l`). Parameters and one letter, and nothing
+# else: CSI also allows intermediate bytes and other final bytes, `"` and `\`
+# among them, and a code that held either could take a string's quote or an
+# escape's backslash with it when it is removed. An ESC that starts none of these
+# is left where it is, and the capture does not parse.
+_CSI = rb'\x1b\[[0-9;?]*[A-Za-z]'
+_CSI_RE = re.compile(_CSI)
+# A code, or the start of one that never ends and stands directly before another
+# ESC (`held`): the ESC alone, or with `[` and parameters. A code directly after
+# one is not removed. Removed, it would let the start it stood behind join what
+# followed it (`ESC[` + `ESC[0m` + `m`), and a second pass would take that for a
+# code the capture never held. Tried first: both begin at an ESC.
+_HELD_OR_CSI_RE = re.compile(rb'(?P<held>\x1b(?:\[[0-9;?]*)?(?=\x1b))|' + _CSI)
+# Before the payload: a code, an ESC that starts none, or the bracket the payload
+# starts at. A code is tried first, because `ESC[` holds a `[`; an ESC that is no
+# code's is a token of its own, so the `[` or `]` behind it is never taken for
+# the payload's start (`ESC[]` is no empty array).
+_PAYLOAD_START_RE = re.compile(_CSI + rb'|\x1b|[{\[]')
+# UTF-16 with a byte order mark. Without one, and in UTF-32, every ASCII
+# character of the JSON carries a NUL byte, which UTF-8 JSON never holds.
+_UTF16_MARKS = (b"\xff\xfe", b"\xfe\xff")
 
 
-def strip_ansi(raw: bytes) -> bytes:
-    """Strip ANSI CSI escape sequences (color, cursor, line-erase) that some tools
-    interleave with their stdout before the JSON payload — e.g. pip-audit's
-    progress spinner, bandit's progress bar. A no-op on clean output (no ESC bytes)."""
-    return _ANSI_CSI_RE.sub(b"", raw)
+def json_payload(raw: bytes) -> bytes:
+    """A capture's JSON payload: what stands before the first `{` or `[` left off,
+    and ANSI CSI codes removed OUTSIDE JSON strings only (#3852).
+
+    Some tools decorate stdout around the JSON: pip-audit's spinner, bandit's
+    progress bar, a banner line. Those codes stand before the payload or between
+    its tokens, and are removed. A string is copied byte for byte, whatever it
+    holds. The codes used to be removed everywhere, and that rewrote strings: an
+    id written as ESC and then `[REDACTED_TOKEN]` lost `ESC[R`, read
+    `EDACTED_TOKEN]`, was no mask and no control character, and was confirmed.
+
+    A raw ESC inside a string is therefore still there when this returns, and
+    `json.loads` refuses it: the capture FAILS, it is not repaired. So does any
+    ESC outside a string that starts no code this removes (`_CSI`), and a code
+    directly behind one (`_HELD_OR_CSI_RE`). A capture with
+    no ESC byte is only trimmed; one that parses as it stands has none. A capture
+    with no `{` or `[` is not JSON and has no strings, and its codes are removed
+    throughout, as they always were (bundler-audit's text form).
+
+    An ESC BEFORE the payload that starts no such code fails the capture too:
+    the whole capture comes back as it is, banner and all, and does not parse.
+    The bracket behind that ESC is not the payload's start. `ESC[]` read as an
+    empty array, a clean run, with its ESC left off as decoration.
+
+    Every byte here is read as UTF-8. A capture in another encoding (a UTF-16
+    byte order mark, or any NUL byte: UTF-16 and UTF-32 put one in every ASCII
+    character) comes back UNTOUCHED, prefix included. Its bytes are not this
+    function's to read: in UTF-16, U+5B1B U+6D30 are the bytes of `ESC[0m`, and
+    removing them rewrote a string. It parses as it stands or it fails.
+
+    Whether a code is inside a string is the parity of the unescaped quotes
+    before it. `shadow` is the payload with every escape pair blanked, at the same
+    offsets, so every quote left in it is one that opens or closes a string. That
+    reading holds up to the first backslash OUTSIDE a string, and past one it need
+    not: no code holds a backslash, so that backslash is still in what this
+    returns, and no JSON has one outside a string. The capture fails either way.
+
+    One pass, linear in the capture, and the only per-item work is one step for
+    each code. The ONE place a capture's bytes are changed before they are parsed:
+    `ingest_tools.ingest_dir` and `parse_json_bytes` both come here, one after the
+    other. What this returns it returns unchanged when handed it again, for every
+    capture with no backslash outside a string; one with such a backslash parses
+    on neither pass."""
+    if b"\x00" in raw or raw[:2] in _UTF16_MARKS:
+        return raw
+    if _ESC not in raw:
+        starts = [i for i in (raw.find(b"{"), raw.find(b"[")) if i != -1]
+        return raw[min(starts):] if starts else raw
+    start, stray = None, False
+    for found in _PAYLOAD_START_RE.finditer(raw):
+        if found.group() == _ESC:
+            stray = True
+        elif found.group() in (b"{", b"["):
+            start = found.start()
+            break
+    if start is None:
+        return _CSI_RE.sub(b"", raw)
+    if stray:
+        return raw
+    payload = raw[start:]
+    shadow = payload.replace(b"\\\\", b"__").replace(b'\\"', b"__")
+    kept, copied, counted, inside, held = [], 0, 0, False, -1
+    for code in _HELD_OR_CSI_RE.finditer(payload):
+        inside ^= bool(shadow.count(b'"', counted, code.start()) & 1)
+        counted = code.start()
+        if code.lastgroup == "held":
+            held = code.end()
+        elif not inside and code.start() != held:
+            kept.append(payload[copied:code.start()])
+            copied = code.end()
+    if not kept:
+        return payload
+    kept.append(payload[copied:])
+    return b"".join(kept)
 
 
 def parse_json_bytes(raw: bytes) -> Any:
     """Decode scanner output bytes tolerantly and parse as JSON — the shared
-    adapter idiom (one home for the decoding policy). Strips a leading ANSI /
-    log preamble and trims to the first JSON start token so decorated stdout
-    still parses; non-JSON input, or input nested deeper than MAX_JSON_DEPTH
-    (#2959), still raises. A lone surrogate comes back spelled (#2951)."""
-    cleaned = strip_ansi(raw)
-    starts = [i for i in (cleaned.find(b"{"), cleaned.find(b"[")) if i != -1]
-    if starts:
-        cleaned = cleaned[min(starts):]
+    adapter idiom (one home for the decoding policy). Reads the payload
+    `json_payload` gives, so decorated stdout still parses; non-JSON input, a
+    control byte inside a string (#3852), or input nested deeper than
+    MAX_JSON_DEPTH (#2959), still raises. A lone surrogate comes back spelled
+    (#2951)."""
+    cleaned = json_payload(raw)
     return surrogate_free(json.loads(depth_checked(cleaned.decode("utf-8", errors="replace"))))
 
 

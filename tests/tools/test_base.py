@@ -796,12 +796,13 @@ class TestRunTool(unittest.TestCase):
         finally:
             os.unlink(path)
 
-    def test_strip_ansi_removes_csi_sequences(self):
-        self.assertEqual(base.strip_ansi(b"\x1b[32mhi\x1b[0m"), b"hi")
-        self.assertEqual(base.strip_ansi(b"\x1b[?25l\x1b[2Kx"), b"x")
+    def test_json_payload_removes_csi_sequences_from_text(self):
+        # #3852: `strip_ansi` is gone; tests/test_ansi_in_capture.py holds the rest.
+        self.assertEqual(base.json_payload(b"\x1b[32mhi\x1b[0m"), b"hi")
+        self.assertEqual(base.json_payload(b"\x1b[?25l\x1b[2Kx"), b"x")
 
-    def test_strip_ansi_leaves_plain_bytes_unchanged(self):
-        self.assertEqual(base.strip_ansi(b'{"a": 1}'), b'{"a": 1}')
+    def test_json_payload_leaves_plain_bytes_unchanged(self):
+        self.assertEqual(base.json_payload(b'{"a": 1}'), b'{"a": 1}')
 
     def test_parse_json_bytes_plain_json(self):
         self.assertEqual(base.parse_json_bytes(b'{"a": 1}'), {"a": 1})

@@ -199,6 +199,19 @@ class TestBundlerAuditAdapter(unittest.TestCase):
         findings = ba.BundlerAuditAdapter().parse(b'{"results": []}', "g1")
         self.assertEqual(findings, [])
 
+    def test_json_that_is_no_report_fails_and_is_never_read_as_text(self):
+        # #3852: the text reading is for a capture with no JSON start in it. It
+        # used to be handed anything the JSON reading raised on, and found
+        # nothing there: a broken capture counted as a clean run.
+        adapter = ba.BundlerAuditAdapter()
+        for raw in (b'{"results": [{"gem": {"name": "\x1b[31mrack"}}]}',
+                    BUNDLE_AUDIT_JSON_SAMPLE.rstrip()[:-1], b"banner\n{", b"[]", b"{}",
+                    b'{"results": null}', b'{"results": {}}',
+                    b"null", b"true", b"42", b'"No vulnerabilities found"', b"\x1b[]"):
+            with self.subTest(raw=raw[:40]):
+                with self.assertRaises(ValueError):
+                    adapter.parse(raw, "g1")
+
     def test_parse_incomplete_block_returns_no_findings(self):
         # The regex requires all mandatory fields; a truncated block must not
         # produce a partial/malformed finding (#1196).

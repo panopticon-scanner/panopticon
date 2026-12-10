@@ -420,6 +420,22 @@ the first pass's capture (it has no run, or it is not JSON as it stands: a banne
 before it), no Semgrep capture is published. Semgrep is then `requested_absent`, with the same gate
 and exit code.
 
+**Terminal codes in a capture (#3852).** The ingest leaves off whatever stands before a capture's
+first `{` or `[`, and removes ANSI CSI codes (colour, erase, cursor: parameters and one letter)
+before the JSON, between its tokens and after it. It never changes a JSON string. These captures
+are not JSON and fail ingestion as `unparseable`: one with a raw ESC inside a string, and one with
+an ESC before the JSON that starts no such code (`ESC[]` is not an empty array). A capture with a
+UTF-16 byte order mark or a NUL byte is not UTF-8 and is handed on untouched: it parses as it
+stands or it fails. A correctly escaped `\u001b` in a string is read as written.
+
+A failed capture loses that scanner's coverage, and the run's coverage is not certified. A gate
+that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the threshold)
+and OFF still take precedence, with coverage uncertified in each case.
+
+bundler-audit's older text report is read only from a capture that is not JSON at all. A capture
+that starts as JSON and does not parse fails and is never read as text. So does JSON that is not
+an object with a `results` array, and a text report with a `{` or `[` anywhere in it.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets
