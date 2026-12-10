@@ -68,10 +68,11 @@ def _session(checkout, flags="", variable="1", marker=None, imports="pkg.mod", u
                GUARD_CASE_PATH=str(checkout / under), GUARD_CASE_TESTS=str(tests))
     # `-B`: this pytest imports the real `scripts` package, and with the variable unset
     # it would write that package's bytecode into the repository. Its `-I` child is the
-    # process under test, and `-B` here does not reach it.
+    # process under test, and `-B` here does not reach it. `env` with an absolute
+    # interpreter runs exactly that file, with no PATH search, under a literal launcher.
     result = subprocess.run(
-        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "pytest.ini",
-         *extra, "tests"],
+        ["/usr/bin/env", os.path.abspath(sys.executable), "-B", "-m", "pytest", "-q",
+         "-p", "no:cacheprovider", "-c", "pytest.ini", *extra, "tests"],
         cwd=checkout, env=env, capture_output=True, text=True, timeout=120)
     written = sorted(str(path.relative_to(checkout)) for root in ("skill", "devtools")
                      for path in (checkout / root).rglob("__pycache__/*"))
