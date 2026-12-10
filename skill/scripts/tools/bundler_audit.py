@@ -6,7 +6,7 @@ import re
 import sys
 from .base import (ADVISORY_RECORD, advisory_record, cve_ids, json_payload, make_finding, normalize_severity,
                    omit_none,
-                   parse_json_bytes, scratch_cwd)
+                   parse_json_bytes, scratch_cwd, surrogate_free)
 from .exec import run_tool
 
 _BLOCK_RE = re.compile(
@@ -119,7 +119,7 @@ class BundlerAuditAdapter:
         payload = json_payload(raw)
         if b"{" not in payload and b"[" not in payload:
             try:
-                json.loads(payload, parse_int=_no_number, parse_float=_no_number)
+                surrogate_free(json.loads(payload, parse_int=_no_number, parse_float=_no_number))
             except ValueError:
                 return self._parse_text(raw.decode("utf-8", errors="replace"), group, raw)
             raise ValueError(_NOT_A_REPORT)

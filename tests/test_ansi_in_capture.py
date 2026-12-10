@@ -376,17 +376,21 @@ class TestACaptureInAnotherEncodingIsNotTouched(_Capture):
     The id it stood in read as another, clean one, and the finding was confirmed
     as the project's own."""
 
+    #: U+5B1B U+6D30. In UTF-16LE that is the bytes 1B 5B 30 6D: ESC `[` `0` `m`.
     DISGUISE = "\u5b1b\u6d30"
+    #: An escaped quote in UTF-16LE: 5C 00 22 00. No `\\"` pair of bytes, so the
+    #: byte reading counted its quote and was out of step from there on.
+    QUOTE = 'trivy 5"'
 
-    def document(self, **tags):
+    def document(self, where="package", **tags):
         """An advisory against a package that is the project's own but for two
-        characters in its name."""
-        text = ("Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\n"
-                % (NAME + self.DISGUISE, VERSION))
+        characters behind its name, or behind its version."""
+        package = (NAME + (self.DISGUISE if where == "package" else ""),
+                   VERSION + (self.DISGUISE if where == "version" else ""))
+        text = "Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\n" % package
         document = _trivy(CARGO, "Cargo.lock", text=text, **tags)
-        # Before the name, ONE escaped quote: what put the byte reading out of
-        # step, so that every string after it read as the space between tokens.
-        document["runs"][0]["tool"]["driver"]["fullName"] = 'Trivy 5" scanner'
+        # Before the name, ONE escaped quote, in `driver.name`.
+        document["runs"][0]["tool"]["driver"]["name"] = self.QUOTE
         return document
 
     def encodings(self):
@@ -396,19 +400,25 @@ class TestACaptureInAnotherEncodingIsNotTouched(_Capture):
                 "UTF-32": lambda text: text.encode("utf-32-le")}
 
     def test_the_id_is_read_as_written_and_is_not_the_projects_own(self):
-        for severity, tags in (("LOW", {}), ("HIGH", HIGH)):
-            document = self.document(**tags)
+        for where, severity, tags in (("package", "LOW", {}), ("package", "HIGH", HIGH),
+                                      ("version", "LOW", {}), ("version", "HIGH", HIGH)):
+            document = self.document(where, **tags)
             text = json.dumps(document, ensure_ascii=False)
             root = _tree(self, "Cargo.lock")
             expected, _d, _t, _m = self.ingest("trivy", "trivy.sarif", text.encode("utf-8"), root)
             self.assertEqual(1, len(expected))
-            self.assertIn(NAME + self.DISGUISE, json.dumps(expected, ensure_ascii=False))
+            self.assertIn((NAME if where == "package" else VERSION) + self.DISGUISE,
+                          json.dumps(expected, ensure_ascii=False))
             self.assertFalse(evidence.is_first_party_advisory(expected[0]))
             for name, encode in self.encodings().items():
-                with self.subTest(encoding=name, severity=severity):
+                with self.subTest(encoding=name, where=where, severity=severity):
                     raw = encode(text)
+                    # Valid as it stands: `json.loads` reads it with nothing done.
+                    self.assertEqual(document, json.loads(raw))
                     if name.startswith("UTF-16"):
                         self.assertIn(b"\x1b[0m" if "BE" not in name else b"[\x1b", raw)
+                        self.assertIn(b"\\\x00\"\x00" if "BE" not in name
+                                      else b"\x00\\\x00\"", raw)
                     findings, dispositions, _t, _m = self.ingest("trivy", "trivy.sarif", raw, root)
                     self.assertEqual("ok", dispositions["trivy"]["status"])
                     self.assertEqual(expected, findings)
