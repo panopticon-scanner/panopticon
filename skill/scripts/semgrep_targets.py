@@ -324,7 +324,13 @@ def _result_identity(result):
     tree with no Dockerfile variant and a clean scan in a tree with one. Three
     shapes did that, and each is `UNMERGEABLE` now: a `message` that has a value
     and is not an object (a bare string compared as that object's text), and a
-    `region` or a `ruleId` that is there and null (each compared as one left out)."""
+    `region` or a `ruleId` that is there and null (each compared as one left out).
+
+    #3844 final review (F2): a fourth is a field the identity does not hold. Under
+    `--security standard` the converter reads `suppressions` before anything else of
+    a result, and fails on one that is a number or `true`. Any `suppressions` that
+    has a value and is not a list is `UNMERGEABLE`: that declines a few the
+    converter does read (a string, an object), and hides none."""
     if not isinstance(result, dict):
         return None
     try:
@@ -339,6 +345,9 @@ def _result_identity(result):
     if message is not None and not isinstance(message, dict):
         return UNMERGEABLE
     if "ruleId" in result and result["ruleId"] is None:
+        return UNMERGEABLE
+    suppressions = result.get("suppressions")
+    if suppressions is not None and not isinstance(suppressions, list):
         return UNMERGEABLE
     text = None if message is None else message.get("text")
     path = str(uri).removeprefix("file://").removeprefix("/src/").lstrip("/")
@@ -482,7 +491,8 @@ def merge_sarif_detailed(primary, dockerfile):
     result in either pass whose identity cannot be compared, and (#3842) a run in
     either pass whose `results` is there and is not a list, `null` included
     (`_run_results`). The caller then keeps the primary capture as it is and says
-    so on it (`note_declined`): the second pass is lost coverage (`declined`).
+    so on it, or publishes none where it cannot (`note_declined`): the second pass
+    is lost coverage (`declined`).
     """
     try:
         doc = json.loads(depth_checked(primary))
@@ -538,26 +548,30 @@ def merge_sarif_detailed(primary, dockerfile):
 
 def note_declined(payload, reason):
     """`payload` (the primary capture that is kept) with `reason` at
-    runs[0].properties[MERGE_DECLINED_KEY] (#3713). Returned untouched when it is not
-    a SARIF document with a run object, or `reason` is not one of `DECLINED_REASONS`:
-    only a fixed word is ever written.
+    runs[0].properties[MERGE_DECLINED_KEY] (#3713), or None when the word cannot be
+    written there. The caller publishes no capture then.
 
-    None for a log whose `runs` is an empty list (#3842). The word is how the ingest
-    knows a second pass was dropped (`declined`). Every other capture this returns
-    untouched is one the shared converter fails. This one it reads as a scan with no
-    runs, and it has no run to carry the word, so the caller publishes no capture."""
+    The word is how the ingest knows a second pass was dropped (`declined`), so a
+    capture this hands back always carries it (#3842). It hands back none for:
+
+    - a `reason` that is not one of `DECLINED_REASONS`. Only a fixed word is ever
+      written.
+    - a payload this cannot parse as it stands. The ingest reads more than this
+      does: it strips ANSI codes, and whatever stands before the first bracket.
+      Such a primary used to go back untouched. The ingest then read it without
+      the word, as partial file coverage, and the CI gate exited 0 with the second
+      pass gone (#3844 final review, F1).
+    - a document with no run object at `runs[0]`. One of these the converter reads:
+      a log whose `runs` is an empty list is a scan that found nothing."""
     if reason not in DECLINED_REASONS:
-        return payload
+        return None
     try:
         doc = json.loads(depth_checked(payload))
-        runs = doc["runs"]
-        if runs == []:
-            return None
-        run = runs[0]
-        if not isinstance(run, dict):
-            return payload
+        run = doc["runs"][0]
     except (ValueError, KeyError, IndexError, TypeError):
-        return payload
+        return None
+    if not isinstance(run, dict):
+        return None
     properties = run.get("properties")
     if not isinstance(properties, dict):
         properties = run["properties"] = {}

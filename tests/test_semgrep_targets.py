@@ -637,6 +637,10 @@ MALFORMED = {
     "message an empty string": _located(message=""),
     "region null": _located(locations=_region(None)),
     "ruleId null": _located(ruleId=None),
+    # #3844 final review, F2: a field the identity does not hold, and the converter
+    # reads under `--security standard`. It fails on the number and reads the object.
+    "suppressions a number": _located(suppressions=1),
+    "suppressions an object": _located(suppressions={"kind": "inSource"}),
 }
 
 
@@ -658,6 +662,8 @@ TWINS = {
     "a region that is null": (_without(_located(), "locations", 0, "physicalLocation", "region"),
                               _located(locations=_region(None))),
     "a ruleId that is null": (_without(_located(), "ruleId"), _located(ruleId=None)),
+    # The final review's F2: the converter's first read of a result, in standard mode.
+    "a suppressions that is a number": (_located(), _located(suppressions=1)),
 }
 
 
@@ -690,6 +696,13 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
         for label, result in MALFORMED.items():
             with self.subTest(label):
                 self.assertIs(st.UNMERGEABLE, st._result_identity(result))
+        # #3844 final review, F2: any `suppressions` that has a value and is not a
+        # list. The converter fails on some of these and reads the others; the merge
+        # takes neither kind for the duplicate of a result.
+        for suppressions in (1, 7.5, True, 0, False, "", "inSource", {}):
+            with self.subTest(suppressions=suppressions):
+                self.assertIs(st.UNMERGEABLE,
+                              st._result_identity(_located(suppressions=suppressions)))
 
     def test_a_well_formed_result_has_an_identity_and_one_with_no_location_has_none(self):
         self.assertEqual(("python.rule", "app.py", 3, None, 3, None, "m"),
@@ -716,6 +729,12 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
         self.assertEqual(3.0, st._result_identity(_located(
             locations=_region({"startLine": 3.0})))[2])
         self.assertIsNone(st._result_identity(_without(_located(), "ruleId"))[0])
+        # A `suppressions` that is null or a list is one the converter reads, whatever
+        # the list holds, and is no part of the identity.
+        for suppressions in (None, [], [{"kind": "inSource"}], [7]):
+            with self.subTest(suppressions=suppressions):
+                self.assertEqual(st._result_identity(_located()),
+                                 st._result_identity(_located(suppressions=suppressions)))
 
     def test_a_result_the_converter_cannot_read_is_not_the_duplicate_of_one_it_can(self):
         """#3844 gate run 2. A duplicate is dropped from the merged capture. Each of
@@ -803,11 +822,12 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
     FIXTURE = TestDockerfileVariantCoverage.FIXTURE
 
     def _run(self, primary_extra=None, docker_extra=None, patch=None, fail_docker=False,
-             docker_doc=None, preset=None, primary_doc=None, tree=None):
+             docker_doc=None, preset=None, primary_doc=None, tree=None, primary_raw=None):
         """`preset`: what Semgrep's own output carries, in both passes, at the key
         that says a merge was declined. `primary_doc` and `docker_doc`: the whole of
         what a pass writes. `tree`: the tree to scan, in place of the one with a
-        Dockerfile variant.
+        Dockerfile variant. `primary_raw`: what the first pass's bytes become on its
+        stdout.
 
         The run is also judged, as a driver run judges it: `said` is what the report
         and the CI gate make of these captures under the manifest the runner wrote,
@@ -830,8 +850,11 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 doc = docker_doc
             if preset is not None:
                 doc["runs"][0].setdefault("properties", {})[st.MERGE_DECLINED_KEY] = preset
+            stdout = json.dumps(doc).encode()
+            if primary_raw is not None and not docker_only:
+                stdout = primary_raw(stdout)
             return _FakeResult(returncode=2 if (docker_only and fail_docker) else int(docker_only),
-                               stdout=json.dumps(doc).encode(), stderr=b"")
+                               stdout=stdout, stderr=b"")
 
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(err), \
@@ -847,7 +870,11 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
             capture = None                                  # None: Semgrep left no capture
             if os.path.exists(os.path.join(out, "semgrep.sarif")):
                 with open(os.path.join(out, "semgrep.sarif"), "rb") as fh:
-                    capture = json.load(fh)
+                    capture = fh.read()
+                try:
+                    capture = json.loads(capture)
+                except ValueError:
+                    pass                                    # its bytes: not JSON as it stands
             findings, dispositions = ingest.ingest_dir_detailed(out, "g1")
             said = self._said(findings, dispositions, manifest, out, receipt)
         return {"seen": seen, "manifest": manifest, "capture": capture, "findings": findings,
@@ -973,7 +1000,7 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
     UNCONVERTIBLE = frozenset({"message a list", "ruleId a list", "ruleId an object",
                                "region a list", "region an empty list", "region a string",
                                "message a string", "message an empty string",
-                               "region null", "ruleId null"})
+                               "region null", "ruleId null", "suppressions a number"})
 
     @staticmethod
     def _where_semgrep_ran_once(extra):
@@ -1318,8 +1345,7 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                          run["said"], run["gate_said"])
         self.assertIn("semgrep Dockerfile-pass output could not be merged" + self.KEPT,
                       run["stderr"])
-        self.assertIn("semgrep primary capture has no run to say so on; recording as missing",
-                      run["stderr"])
+        self.assertIn(self.NOT_PUBLISHED, run["stderr"])
         # Where Semgrep runs once there is no pass to drop, and the log is published
         # as it was: a scan with no runs, whose missing stamps leave it uncertified.
         with tempfile.TemporaryDirectory() as plain:
@@ -1327,6 +1353,69 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         self.assertEqual(no_runs, run["capture"])
         self.assertEqual("empty", run["disposition"]["status"])
         self.assertEqual(("PASS", False, {}, 0), run["said"], run["gate_said"])
+
+    #: What the runner prints when the kept primary cannot carry the word.
+    NOT_PUBLISHED = ("semgrep primary capture cannot be marked as such, so it is not "
+                     "published; recording as missing")
+
+    @staticmethod
+    def _changed(raw, old, new):
+        changed = raw.replace(old, new, 1)
+        assert changed != raw, old
+        return changed
+
+    #: #3844 final review, F1. Bytes the ingest reads as SARIF and the runner's own
+    #: reader does not: the ingest strips ANSI codes, and whatever stands before the
+    #: first bracket.
+    DECORATED = (
+        ("a banner line before it", lambda raw: b"Scanning 1 file.\n" + raw),
+        ("ANSI codes before it", lambda raw: b"\x1b[2K\x1b[32m" + raw),
+        ("ANSI codes inside it", lambda raw: TestAMalformedResultNeverLeavesTheCapture._changed(
+            raw, b'"runs"', b'\x1b[0m"runs"')),
+    )
+
+    def test_a_primary_the_word_cannot_be_written_on_is_not_published(self):
+        """The final review's F1. The runner cannot parse such a primary, so it folds
+        with nothing and its second pass is always dropped, whether that pass failed
+        or succeeded. Nor can the runner write the word on it. It used to publish the
+        primary as it was. The ingest does read it, and with no word it was partial
+        file coverage: a PASS and a CI gate that exited 0, with what the second pass
+        found gone. No capture is published now, and Semgrep is missing."""
+        warning = dict(_located(), level="warning")
+        missing = ("INCONCLUSIVE", False, {"semgrep": "requested_absent"}, 2)
+        with tempfile.TemporaryDirectory() as plain:        # a tree with no variant
+            for label, decorate in self.DECORATED:
+                for how, dropped, line in (
+                        ("its second pass failed", dict(fail_docker=True),
+                         "semgrep Dockerfile-only pass failed"),
+                        ("its second pass succeeded", dict(),
+                         "semgrep Dockerfile-pass output could not be merged")):
+                    with self.subTest(label, how=how):
+                        run = self._run(primary_doc=self._pass([warning]),
+                                        primary_raw=decorate, **dropped)
+                        self.assertEqual(missing, run["said"], run["gate_said"])
+                        self.assertEqual(1, len(self._launched_after(run)),
+                                         "the next scanner never launched")
+                        self.assertIsNone(run["capture"])
+                        self.assertEqual(["bandit.sarif"], run["written"])
+                        self.assertEqual((["bandit"], ["semgrep"]), (
+                            run["manifest"]["produced"], run["manifest"]["missing"]))
+                        self.assertIsNone(run["disposition"])
+                        self.assertEqual([], run["findings"])
+                        self.assertIn(line + self.KEPT, run["stderr"])
+                        self.assertIn(self.NOT_PUBLISHED, run["stderr"])
+                # The ingest reads these bytes. Where Semgrep runs once there is no
+                # pass to drop, and they are published and read as before.
+                with self.subTest(label, how="no second pass to drop"):
+                    run = self._run(primary_doc=self._pass([warning]), primary_raw=decorate,
+                                    tree=plain)
+                    self.assertEqual(1, len([cmd for cmd in run["seen"] if "--config" in cmd]))
+                    self.assertEqual(["bandit.sarif", "semgrep.sarif"], run["written"])
+                    self.assertEqual(decorate(json.dumps(self._pass([warning])).encode()),
+                                     run["capture"])
+                    self.assertEqual(("ok", 1), (run["disposition"]["status"],
+                                                 len(run["findings"])))
+                    self.assertNotIn(self.NOT_PUBLISHED, run["stderr"])
 
     def test_the_word_alone_is_lost_coverage_and_no_other_value_is_repeated(self):
         """`declined`, and the ingest on it. The capture here is a merged one: its
@@ -1368,20 +1457,42 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         for reason in st.DECLINED_REASONS:
             noted = json.loads(st.note_declined(primary, reason))
             self.assertEqual(reason, noted["runs"][0]["properties"][st.MERGE_DECLINED_KEY])
+            self.assertEqual(reason, st.declined(noted))
+        # #3844 final review, F1: what comes back carries the word, or nothing comes
+        # back and the caller publishes no capture. No other value is written.
         for reason in ("Syntax error at /src/x", None, "", 7, ["result_malformed"]):
-            self.assertEqual(primary, st.note_declined(primary, reason))
-        # A capture the shared converter fails is left as it is, to be failed.
-        for payload in (b"not json", b"[]", b'{"runs": ["x"]}', b'{"runs": null}',
-                        b'{"runs": {}}', b'{"runs": ""}', b'{}'):
-            self.assertEqual(payload, st.note_declined(payload, st.DECLINED_NOT_MERGEABLE))
-        # #3842: a log with no runs has no run to carry the word, and the converter
-        # reads it as a scan that found nothing. It is not a capture to publish.
-        self.assertIsNone(st.note_declined(b'{"runs": []}', st.DECLINED_NOT_MERGEABLE))
-        self.assertEqual(b'{"runs": []}', st.note_declined(b'{"runs": []}', "not a word"))
+            with self.subTest(reason=reason):
+                self.assertIsNone(st.note_declined(primary, reason))
+                self.assertIsNone(st.note_declined(b'{"runs": []}', reason))
+        # Nor is the word written on what has no run object at `runs[0]`, or on what
+        # this cannot parse as it stands. The ingest reads four of these: the log with
+        # no runs, as a scan that found nothing (#3842), and the three with a banner
+        # or ANSI codes. It fails the others.
+        changed = TestAMalformedResultNeverLeavesTheCapture._changed
+        for payload in (b"not json", b"", b"[]", b"{}", b"7", b'{"runs": null}',
+                        b'{"runs": {}}', b'{"runs": {"0": {}}}', b'{"runs": ""}',
+                        b'{"runs": "x"}', b'{"runs": ["x"]}', b'{"runs": [null]}',
+                        b'{"runs": [[]]}', b'{"runs": [[{}]]}', b'{"runs": []}',
+                        b"banner\n" + primary, b"\x1b[32m" + primary,
+                        changed(primary, b'"runs"', b'\x1b[0m"runs"'),
+                        changed(primary, b"Semgrep", b"Sem\xffgrep")):      # not UTF-8
+            with self.subTest(payload=payload[:28]):
+                self.assertIsNone(st.note_declined(payload, st.DECLINED_NOT_MERGEABLE))
+        # A run object carries it, whatever its `properties` was, and keeps the rest.
         kept = json.loads(st.note_declined(
             b'{"runs": [{"properties": {"other": 1}, "results": []}]}', st.DECLINED_MERGE_ERROR))
         self.assertEqual({"other": 1, st.MERGE_DECLINED_KEY: "merge_error"},
                          kept["runs"][0]["properties"])
+        for properties in (b"null", b"7", b'"x"', b"[]"):
+            with self.subTest(properties=properties):
+                noted = json.loads(st.note_declined(
+                    b'{"runs": [{"properties": %s}, {"results": []}]}' % properties,
+                    st.DECLINED_MERGE_ERROR))
+                self.assertEqual({st.MERGE_DECLINED_KEY: "merge_error"},
+                                 noted["runs"][0]["properties"])
+                self.assertEqual({"results": []}, noted["runs"][1])
+        self.assertEqual({st.MERGE_DECLINED_KEY: "merge_error"}, json.loads(
+            st.note_declined(b'{"runs": [{}]}', st.DECLINED_MERGE_ERROR))["runs"][0]["properties"])
 
 
 def _canary_capture():

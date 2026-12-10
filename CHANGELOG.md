@@ -54,26 +54,46 @@
       over the output limit. The ingest fails a capture over the limit, which is lost
       coverage too. A value at that key that is none of the runner's words reads as
       `unrecognized` and is not repeated.
-    - A primary capture whose `runs` is an empty list has no run to carry the word, and
-      alone it reads as a scan that found nothing. It is not published when its second
-      pass is dropped, and Semgrep is `missing`.
+    - A primary capture the word cannot be written on is not published when its second
+      pass is dropped. Semgrep is then `missing` (`requested_absent`), the gate is
+      INCONCLUSIVE unless another scanner's finding fails it, and the CI gate exits 2. One
+      such capture is a log whose `runs` is an empty list: it has no run to carry the
+      word, and alone it reads as a scan that found nothing. The others are captures the
+      ingest reads and the runner does not: one with a banner line or ANSI codes before
+      the JSON, or ANSI codes inside it. The runner cannot fold such a primary, so its
+      second pass is dropped whether that pass failed or succeeded. Published without the
+      word, the primary read as partial file coverage and the CI gate exited 0. In a tree
+      with no Dockerfile variant there is no second pass, and such a capture is published
+      and read as before.
     - This moves #3713's two-trees pin where the merge declines a primary capture that
-      the converter reads. It does for five result shapes the merge cannot compare: a
-      `message.text` or a `startLine` that is a list or an object, and an `endColumn`
-      that is a list. The first pass's findings are still taken the same way in both
-      kinds of tree. The tree with a Dockerfile variant is now `failed` for its dropped
-      second pass, where the tree with none, which has no second pass, is `ok`.
+      the converter reads. It does for these result shapes the merge cannot compare: a
+      `message.text` or a `startLine` that is a list or an object, an `endColumn` that is
+      a list, and a `suppressions` that is a string or an object. The first pass's
+      findings are still taken the same way in both kinds of tree. The tree with a
+      Dockerfile variant is now `failed` for its dropped second pass, where the tree with
+      none, which has no second pass, is `ok`.
     - The runner's stderr line for a dropped pass now ends
       `; keeping the primary capture, and Semgrep's coverage is lost`.
   - **The merge's duplicate removal no longer hides a result the converter cannot read.**
-    The merge drops a result that has the identity of one it already holds. Three shapes
+    The merge drops a result that has the identity of one it already holds. Four shapes
     the converter fails were given the identity of a result it reads: a `message` that is a
-    bare string (compared as that text in an object), and a `region` or a `ruleId` that is
-    `null` (each compared as one left out). Such a result was dropped before the converter
+    bare string (compared as that text in an object), a `region` or a `ruleId` that is
+    `null` (each compared as one left out), and a `suppressions` that is a number or `true`
+    (no part of the identity; under `--security standard`, the default, it is the first
+    field of a result the converter reads). Such a result was dropped before the converter
     saw it, so the same capture was `failed` in a tree with no Dockerfile variant and a
-    certified PASS in a tree with one. The merge now declines each, in either pass. In the
-    primary, the capture is kept as Semgrep wrote it and is `failed` in both kinds of
-    tree. In the second pass, the pass is dropped and is lost coverage.
+    certified PASS in a tree with one. The merge now declines each, in either pass, and
+    with the last every `suppressions` that has a value and is not a list. In the primary,
+    the capture is kept as Semgrep wrote it and is `failed` in both kinds of tree, wherever
+    the converter reads the result. In the second pass, the pass is dropped and is lost
+    coverage.
+    - The converter does not read every result the merge declines. Under
+      `--security standard` it passes over a result with an accepted in-source suppression
+      before it reads the location, message or rule, and it reads `suppressions` in that
+      mode alone. So a suppressed result with a `null` region, a bare-string message or a
+      `null` `ruleId` (standard), or a `suppressions` that is a number
+      (`--security redteam`), leaves the tree with no Dockerfile variant `ok`. The tree
+      with one is `failed` for its dropped second pass. That fails closed.
   - **Three pins moved.** A run or a result that could not be read used to be passed over,
     and the results beside it were kept. It now costs the whole capture, the readable results
     with it. `test_ingest_dir_tolerant_of_structural_garbage`,

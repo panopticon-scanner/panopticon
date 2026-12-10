@@ -431,10 +431,14 @@ def _capture_semgrep(target, cmd, docker_prefix, out_path, runner,
                 # used to be left off a capture it took over the output limit, and
                 # that capture read as partial. The ingest fails a capture over the
                 # limit, which is lost coverage too.
+                # #3844 final review (F1): a primary the word cannot be written on
+                # is not published. The ingest reads some of those (one with a
+                # banner or ANSI codes before the JSON), and without the word it
+                # read as partial coverage.
                 final_payload = semgrep_targets.note_declined(primary_payload, declined)
                 if final_payload is None:
-                    print("semgrep primary capture has no run to say so on; "
-                          "recording as missing", file=sys.stderr)
+                    print("semgrep primary capture cannot be marked as such, so it is "
+                          "not published; recording as missing", file=sys.stderr)
                     return None
 
         return tool_capture.publish_capture("semgrep", out_path, final_payload)

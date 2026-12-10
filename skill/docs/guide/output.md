@@ -415,7 +415,10 @@ the capture, so Semgrep's record in `meta.coverage.adapters` is `failed` with th
 `coverage_lost`. The first pass's findings are kept and still gate. Semgrep is `produced_unusable`
 in `meta.coverage.divergence.tools`, the gate is INCONCLUSIVE unless a finding fails it, coverage
 is not certified, and the CI gate (`security_gate`) exits 2. The file that got no Dockerfile-rule
-analysis is still listed in `meta.coverage.tools_file_partial`.
+analysis is still listed in `meta.coverage.tools_file_partial`. When the word cannot be written on
+the first pass's capture (it has no run, or it is not JSON as it stands: a banner line or ANSI codes
+before it), no Semgrep capture is published. Semgrep is then `requested_absent`, with the same gate
+and exit code.
 
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
