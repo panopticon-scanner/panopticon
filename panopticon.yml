@@ -462,6 +462,7 @@ groups:
       - tests/test_orchestrate_interrupt_settled.py
       - tests/test_orchestrate_launch.py
       - tests/test_prompt_budget.py
+      - skill/scripts/prompt_budget.py
       - tests/test_guard_denials.py
       - tests/test_orchestrate_outage.py
       - tests/test_orchestrate_pause.py
@@ -489,7 +490,6 @@ groups:
       - skill/scripts/money.py
       - skill/scripts/ledger.py
       - skill/scripts/loop_batch.py
-      - skill/scripts/prompt_budget.py
       - skill/scripts/phases/child.py
       - skill/scripts/procgroup.py
       - skill/scripts/phases/verify_tools.py
