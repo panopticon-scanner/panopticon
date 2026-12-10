@@ -35,7 +35,7 @@ SCOPE_KEYS = ("files", "dirs", "reads")
 # say what the agentic scan prunes and carry the "single maintenance point"
 # comment: a name here that is not there means Codex and Claude cover the same
 # tree differently, silently. They are duplicated rather than imported because
-# codex_host.safety_config() launches this module as `sys.executable -I
+# codex_host.safety_config() launches this module as `sys.executable -I -B
 # <path>`, and -I implies -P: the script's directory is off sys.path, so the
 # broker is stdlib-only by construction. tests/test_codex_read_tools.py::
 # test_the_exclusion_list_matches_the_one_discovery_prunes pins the equality.
@@ -108,7 +108,7 @@ def _path(value, cwd):
 # --- VENDORED from guard_rules.py (#3273 cut 11): `_under`, `_names_keychain`,
 # `_in_dir_grant` and `SCOPE_KEYS` above, byte for byte, pinned in
 # tests/test_guard_rules.py.
-# This broker is launched `sys.executable -I <path>` (codex_host.safety_config),
+# This broker is launched `sys.executable -I -B <path>` (codex_host.safety_config),
 # so it cannot import a sibling either; it is an MCP server rather than a hook,
 # and these 35 lines are all it shares -- less than the guard hooks' loader
 # stanza and the second failure path it would add to the broker's protocol.

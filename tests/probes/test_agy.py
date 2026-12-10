@@ -3,7 +3,9 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -38,7 +40,7 @@ HOOKS_STDOUT = json.dumps({
     "session_id": "s-hooks",
     "response": (
         "**Configured Hooks**\n\n**PreToolUse** (`*`)\n  - `command`: "
-        "`/usr/bin/python3 -I %s`\n" % os.path.abspath(agy_guard_hook.__file__)
+        "`/usr/bin/python3 -I -B %s`\n" % os.path.abspath(agy_guard_hook.__file__)
     ),
 })
 
@@ -350,6 +352,22 @@ class TestAgyReadAndWriteGuardProbes(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         return fake
+
+    def test_the_hook_is_driven_by_the_command_the_home_arms(self):
+        # #3848: `<python> -I -B <hook> <scope> <allowlist>`. The probe builds its argv
+        # itself, so it is held to the string `agy_home` registers.
+        seen = []
+
+        def launch(argv, **_kwargs):
+            seen.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout='{"decision": "allow"}', stderr="")
+
+        with mock.patch.object(agy_probes.children, "launch", side_effect=launch):
+            self.assertEqual((True, ""), agy_probes._invoke_hook(
+                ["/s.json", "/w.json"], {"tool_name": "read_file"}, {}))
+        self.assertEqual([[os.path.realpath(sys.executable), "-I", "-B",
+                           os.path.abspath(agy_guard_hook.__file__), "/s.json", "/w.json"]], seen)
+        self.assertEqual(shlex.split(agy_home.hook_command("/s.json", "/w.json")), seen[0])
 
     def test_read_guard_proven_with_wildcard_matcher_and_live_canary(self):
         state, by, detail = agy_probes.probe_agy_read_guard(

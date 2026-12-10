@@ -612,6 +612,7 @@ groups:
       - tests/test_safe_git.py
       - tests/test_target_git_confinement.py
       - tests/test_temp_root_guard.py
+      - tests/test_bytecode_guard.py
       panels:
       - ARC
       - SEC

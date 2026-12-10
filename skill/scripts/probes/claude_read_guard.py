@@ -78,7 +78,7 @@ class _InstalledHookProcess(children.ChildProcesses):
 
     def __init__(self, hook, artifact, sandbox):
         self.review_root = sandbox
-        self.expected = (os.path.realpath(sys.executable), "-I",
+        self.expected = (os.path.realpath(sys.executable), "-I", "-B",
                          os.path.abspath(hook.__file__),
                          os.path.abspath(artifact))
 

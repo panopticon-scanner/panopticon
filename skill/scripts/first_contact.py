@@ -327,7 +327,10 @@ def assess_session_settings(root):
     `guard_rules._write_hook_entry`). An entry a guard claims (`_is_our_entry`, the matcher
     install and uninstall use) that is not that entry was written by something else: a planted
     hook is planted guard state, like a planted allowlist. One equal to it is what arming would
-    write, whoever wrote it. Absent, or holding no entry a guard claims: nothing to do. Not a
+    write, whoever wrote it. So is the one form an earlier install wrote (#3848: the same
+    command without `-B`, `_hook_entry(..., earlier=True)`): a session that install left armed
+    is not halted on its own upgrade, and arming replaces that entry with today's. No other
+    form is read as ours. Absent, or holding no entry a guard claims: nothing to do. Not a
     JSON object, or a `hooks` / `PreToolUse` of the wrong shape: H5, as for a manifest. The
     owner's other entries are never read beyond that, and nothing is written."""
     if root is None:
@@ -349,10 +352,10 @@ def assess_session_settings(root):
             continue
         policy = guard._resolve(None, None, root)[1]
         try:
-            ours = guard._hook_entry(policy)
+            ours = (guard._hook_entry(policy), guard._hook_entry(policy, earlier=True))
         except RuntimeError as exc:
             raise FirstContactHalt(H5 % (label, exc)) from None
-        if any(entry != ours for entry in claimed):
+        if any(entry not in ours for entry in claimed):
             raise FirstContactHalt(H6 % (shown, label))
 
 

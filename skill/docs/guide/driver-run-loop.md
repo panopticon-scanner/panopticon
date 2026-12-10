@@ -548,7 +548,10 @@ on Claude hooks, and always uses the return-persist path.
   id (the read-scope row stamp of #3436 was removed in #3533). First contact also reads the session
   root's `.claude/settings.local.json` (#3541): a guard hook entry there other than the one arming
   writes halts the run (H6), with nothing rewritten; remove panopticon's entries from its
-  `hooks.PreToolUse` and re-run. The owner's own entries never halt it.
+  `hooks.PreToolUse` and re-run. The owner's own entries never halt it. One earlier form does not
+  halt it either: the armed command is `<python> -I -B <hook> <policy file>` (#3848), and an entry
+  an earlier install left there, the same command without `-B`, is read as arming's own. The next
+  arming replaces it.
 - **The loop dispatches one agent per entry** through the runner: `enforced` →
   `--agent entry["agent"]` (a registered `panopticon-*` shell, tools+model host-enforced) plus one
   `--allowedTools=Edit(//<absolute out_file>)` token, the Write permission for that entry's own file

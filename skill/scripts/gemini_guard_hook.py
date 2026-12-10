@@ -13,7 +13,7 @@ file ever drifted. The per-run home (``runners/gemini_home.py``) therefore
 registers ONE ``BeforeTool`` hook entry with ``"matcher": "*"`` so every tool
 call in the session is routed through this script:
 
-    "matcher": "*" -> <driver python> -I <this file> <read_scope_path> <write_allowlist_path>
+    "matcher": "*" -> <driver python> -I -B <this file> <read_scope_path> <write_allowlist_path>
 
 This script enforces four boundaries on every tool call:
 1. Tool-name allowlist: only ``READ_TOOLS | WRITE_TOOLS`` may be adjudicated;
@@ -86,7 +86,7 @@ _GUARD_RULES_USED = (
 # `kimi_guard_hook.py` / `agy_guard_hook.py`.
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
-# hook (`<python> -I <abs path>`) this module has no package, so guard_rules.py
+# hook (`<python> -I -B <abs path>`) this module has no package, so guard_rules.py
 # is loaded by PATH from this file's real directory -- never `import scripts.*`,
 # which a foreign `scripts` package in site-packages could answer. Imported
 # under our package (the driver, the tests, `python -m`), it is the sibling

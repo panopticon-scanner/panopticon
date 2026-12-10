@@ -51,6 +51,37 @@
     above before the JSON, between tokens or after it, and a string that holds a correctly
     escaped `\u001b`. A Semgrep primary the runner cannot read as it stands is still not
     published without its word (#3842).
+- **The guard hooks no longer write bytecode into the install (#3848).** Every guard hook is
+  now armed as `<python> -I -B <hook> ...`: the Claude read and write guards, and the Kimi,
+  Gemini and Agy hooks. An isolated interpreter (`-I`) reads no `PYTHON*` variable,
+  `PYTHONDONTWRITEBYTECODE` among them, so each hook start wrote
+  `skill/scripts/__pycache__/guard_rules.*.pyc` beside the hook whatever the environment asked
+  for. `-B` is the one setting such an interpreter still obeys. The Codex read broker is
+  launched with the same flags; it imports only the standard library and wrote nothing before.
+  A hook start that finds no cached copy of `guard_rules.py` now compiles it each time. Over 40
+  starts per hook on a loaded host that was 3 to 8 ms at the median, inside the spread of
+  single starts (about 50 to 150 ms).
+  - **A session an earlier install left armed is not halted by the upgrade.** First contact
+    halts (H6) on a guard hook entry in the session root's `.claude/settings.local.json` that
+    is not the one arming writes. The entry an earlier install wrote, the same command without
+    `-B`, is now read as an install's own as well, and the next arming replaces it with
+    today's. Those two exact command strings are the only ones accepted: another policy file,
+    interpreter or matcher, other flags, or the same tokens spaced differently still halt.
+    Nothing else read an older command. `is_armed`, `install` and `uninstall` match a guard's
+    entry by its script path. A headless run folder's settings are rebuilt at every arming.
+    The Kimi, Gemini and Agy homes are built for each run, so their probes only ever read a
+    command this install has just written. Only the Gemini probe checks that command's flags,
+    and it holds them to `-I -B`. The Kimi probe finds its hook by script path, mode and data
+    file, and the Agy probe by script path: neither reads the flags, and each still reports
+    `proven` for a registration without `-B`.
+  - **The test suite holds itself to the same rule.** With `PYTHONDONTWRITEBYTECODE` set, a
+    test session now fails at its end if bytecode appeared under `skill/` or `devtools/`, and
+    names the files. It also fails, in a section of its own, when a directory under either
+    could not be listed, since it cannot then say that nothing was written there. Fifteen
+    launches the tests build with `python -I` carry `-B`, and one test that cleared the
+    environment keeps the setting for the children it starts. Before this, 17 of the 337 test
+    files left bytecode in a clean clone; none does now.
+
 - **An advisory whose record dropped an alias is no longer confirmed as the project's own
   (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its
   record holds the rule id, package and version whole. An alias is none of those. The record's

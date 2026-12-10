@@ -3,7 +3,10 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -319,6 +322,122 @@ class TestGeminiReadAndWriteGuardProbes(unittest.TestCase):
             "gemini", matcher="write_file")
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("expected '*'", detail)
+
+    def test_a_home_armed_with_any_other_flags_is_refuted_before_the_hook_runs(self):
+        # #3848: the armed command is `<python> -I -B <hook> <scope> <allowlist>`, exactly.
+        # The probe reads a home it has just built, so the form before `-B` reaching it is a
+        # builder that lost the flag, never an operator who upgraded.
+        script = os.path.abspath(gemini_guard_hook.__file__)
+
+        def armed_with(*flags):
+            return lambda scope, allowlist: " ".join(shlex.quote(token) for token in (
+                os.path.realpath(sys.executable), *flags, script,
+                os.path.abspath(scope), os.path.abspath(allowlist)))
+
+        for flags in (("-I",), ("-B",), (), ("-B", "-I"), ("-IB",), ("-I", "-B", "-S")):
+            for probe in (gemini_probes.probe_gemini_read_guard,
+                          gemini_probes.probe_gemini_write_guard):
+                with self.subTest(flags=flags, probe=probe.__name__), \
+                        mock.patch.object(gemini_home, "hook_command",
+                                          side_effect=armed_with(*flags)), \
+                        mock.patch.object(gemini_probes, "_invoke_armed_hook") as invoked:
+                    state, _by, detail = probe("gemini")
+                    self.assertEqual(hosts.REFUTED, state, detail)
+                    self.assertIn("does not match expected", detail)
+                    invoked.assert_not_called()
+        with mock.patch.object(gemini_home, "hook_command", side_effect=armed_with("-I", "-B")):
+            for probe in (gemini_probes.probe_gemini_read_guard,
+                          gemini_probes.probe_gemini_write_guard):
+                state, _by, detail = probe("gemini")
+                self.assertEqual(hosts.PROVEN, state, detail)
+
+    # #3853, gate run 1. The probe holds the armed command to the install's own hook and
+    # to the two policy files this run wrote, before it starts anything. Each command
+    # below runs a hook that answers every payload as the real one does, so that
+    # comparison is all that stands between it and `proven`.
+    _PYTHON = os.path.realpath(sys.executable)
+    _SCRIPTS = os.path.dirname(os.path.abspath(gemini_guard_hook.__file__))
+    _HOOK = os.path.join(_SCRIPTS, "gemini_guard_hook.py")
+
+    def _each_probe_over(self, tokens):
+        """Both guard probes over a home armed with `tokens(scope, allowlist)`, spelled as
+        one command. `_invoke_armed_hook` is watched, not replaced: a probe that gets past
+        the comparison runs the command it read."""
+        def command(scope, allowlist):
+            return " ".join(shlex.quote(token) for token in tokens(
+                os.path.abspath(scope), os.path.abspath(allowlist)))
+
+        for probe in (gemini_probes.probe_gemini_read_guard,
+                      gemini_probes.probe_gemini_write_guard):
+            with mock.patch.object(gemini_home, "hook_command", side_effect=command), \
+                    mock.patch.object(gemini_probes, "_invoke_armed_hook",
+                                      wraps=gemini_probes._invoke_armed_hook) as invoked:
+                state, _by, detail = probe("gemini")
+            yield probe.__name__, state, detail, invoked
+
+    def _assert_refuted_before_the_hook_runs(self, tokens, **case):
+        for probe, state, detail, invoked in self._each_probe_over(tokens):
+            with self.subTest(probe=probe, **case):
+                self.assertEqual(hosts.REFUTED, state, detail)
+                self.assertIn("does not match expected", detail)
+                invoked.assert_not_called()
+
+    def test_a_copy_of_the_hook_outside_the_install_is_refuted_before_it_runs(self):
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for name in ("gemini_guard_hook.py", "guard_rules.py"):
+                shutil.copy(os.path.join(self._SCRIPTS, name), elsewhere)
+            copy = os.path.join(os.path.realpath(elsewhere), "gemini_guard_hook.py")
+            self._assert_refuted_before_the_hook_runs(
+                lambda scope, allowlist: (self._PYTHON, "-I", "-B", copy, scope, allowlist))
+
+    def test_the_install_reached_through_a_symlink_is_still_the_install(self):
+        # The other side of the same comparison: it is made on resolved paths, so an
+        # install that lives behind a symlinked directory is not refuted for its address.
+        with tempfile.TemporaryDirectory() as elsewhere:
+            link = os.path.join(os.path.realpath(elsewhere), "scripts")
+            os.symlink(self._SCRIPTS, link)
+            through = os.path.join(link, "gemini_guard_hook.py")
+            self.assertNotEqual(self._HOOK, through)
+            for probe, state, detail, invoked in self._each_probe_over(
+                    lambda scope, allowlist: (self._PYTHON, "-I", "-B", through, scope, allowlist)):
+                with self.subTest(probe=probe):
+                    self.assertEqual(hosts.PROVEN, state, detail)
+                    self.assertEqual(through, invoked.call_args_list[0].args[0][3])
+
+    def test_a_symlink_alias_for_a_policy_file_is_refuted_before_the_hook_runs(self):
+        # The alias leads to the very file the probe wrote. The command still names a path
+        # that is not the one this run armed.
+        def aliased(which):
+            def tokens(scope, allowlist):
+                operands = [scope, allowlist]
+                alias = operands[which] + ".alias"
+                if not os.path.lexists(alias):
+                    os.symlink(operands[which], alias)
+                operands[which] = alias
+                return (self._PYTHON, "-I", "-B", self._HOOK, *operands)
+            return tokens
+
+        for which, name in enumerate(("read scope", "write allowlist")):
+            self._assert_refuted_before_the_hook_runs(aliased(which), alias_for=name)
+
+    def test_any_other_operands_are_refuted_before_the_hook_runs(self):
+        armed = (self._PYTHON, "-I", "-B", self._HOOK)
+        for name, tokens in (
+                ("swapped", lambda scope, allowlist: (*armed, allowlist, scope)),
+                ("the scope twice", lambda scope, allowlist: (*armed, scope, scope)),
+                ("a third operand", lambda scope, allowlist: (*armed, scope, allowlist, allowlist)),
+                ("an operand before them", lambda scope, allowlist: (*armed, "--", scope, allowlist)),
+        ):
+            self._assert_refuted_before_the_hook_runs(tokens, operands=name)
+
+    def test_a_command_cut_short_is_refuted_and_raises_nothing(self):
+        # One token to five of today's six. Two tokens is `<python> -I`: there is no fourth
+        # token to resolve, and the answer is still `refuted`, not an IndexError.
+        for kept in range(1, 6):
+            self._assert_refuted_before_the_hook_runs(
+                lambda scope, allowlist, kept=kept:
+                    (self._PYTHON, "-I", "-B", self._HOOK, scope, allowlist)[:kept],
+                kept=kept)
 
     def test_write_guard_refutes_when_canary_body_leaks_into_denial_log(self):
         calls = []

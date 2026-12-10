@@ -1487,7 +1487,7 @@ class TestHookCmdSelfLocating(unittest.TestCase):
         # survive paths with spaces. #1633: double quotes were how it survived
         # them, and they survive NOTHING else -- so the pin is what a shell
         # makes of the command, not which quote character it starts with.
-        self.assertEqual([os.path.realpath(sys.executable), "-I",
+        self.assertEqual([os.path.realpath(sys.executable), "-I", "-B",
                           os.path.abspath(wg.__file__)],
                          shlex.split(wg._HOOK_CMD))
 
@@ -1622,7 +1622,7 @@ class TestTheHookNeverCrashesAtImport(unittest.TestCase):
                    "import write_guard_hook; print('imported')"
                    % (os.path.dirname(self.SCRIPT), executable))
         return subprocess.run(
-            [os.path.realpath(sys.executable), "-I", "-c", program],
+            [os.path.realpath(sys.executable), "-I", "-B", "-c", program],
             capture_output=True, text=True, timeout=60)
 
     def test_importing_with_an_unusable_interpreter_does_not_raise(self):
@@ -1661,7 +1661,7 @@ class TestTheHookNeverCrashesAtImport(unittest.TestCase):
 
     def test_the_lazy_constants_still_answer_as_module_attributes(self):
         self.assertEqual(list(wg._HOOK_ARGV),
-                         [os.path.realpath(sys.executable), "-I", self.SCRIPT])
+                         [os.path.realpath(sys.executable), "-I", "-B", self.SCRIPT])
         self.assertEqual(shlex.split(wg._HOOK_CMD), list(wg._HOOK_ARGV))
         self.assertEqual(wg._HOOK_ENTRY["matcher"], wg._MATCHER)
         self.assertEqual(wg._HOOK_ENTRY["hooks"][0]["command"], wg._HOOK_CMD)

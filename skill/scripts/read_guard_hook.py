@@ -36,11 +36,13 @@ envelope, and nothing may raise outside it.
 CLAUDE-ONLY BY CONSTRUCTION, like the write guard; other families confine
 reads their own way (spec 7.2). Stdlib-only and self-locating: Claude Code
 runs this as ONE SHELL STRING with every element shell-quoted (#1633) -- the
-trusted absolute interpreter, ``-I``, this standalone script, and the absolute
+trusted absolute interpreter, ``-I -B``, this standalone script, and the absolute
 scope path. The interpreter is the driver's own, resolved, because PATH must
 not choose it; ``-I`` keeps PYTHONPATH, the user site and the script's
 directory off sys.path (#1996), though not that interpreter's own
-site-packages or a `sitecustomize` installed there. With no package on
+site-packages or a `sitecustomize` installed there; ``-B`` keeps the hook from
+writing `__pycache__/` into the install, which no variable can ask of an
+isolated interpreter (#3848). With no package on
 sys.path (plan 5, R-P5-5), the rules this hook shares with the other two are
 loaded BY PATH from `guard_rules.py` beside it, where they used to be copied
 (#3273 cut 11; the loader stanza below).
@@ -60,13 +62,14 @@ _GUARD_RULES_USED = (
     "_resolve_path", "_readable", "_in_dir_grant", "_glob_pattern_climbs", "_names_git_store",
     "_glob_refusal", "grant_escapes", "ESCAPES_KEY", "grant_walk", "KEYCHAINS_KEY", "UNWALKED_KEY",
     "_keychain_refusal",
-    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_is_our_entry", "_load",
+    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv",
+    "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
     "resolve_policy_path", "record_denial", "scope_paths_ok")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
-# hook (`<python> -I <abs path>`) this module has no package, so guard_rules.py
+# hook (`<python> -I -B <abs path>`) this module has no package, so guard_rules.py
 # is loaded by PATH from this file's real directory -- never `import scripts.*`,
 # which a foreign `scripts` package in site-packages could answer. Imported
 # under our package (the driver, the tests, `python -m`), it is the sibling
@@ -321,10 +324,13 @@ DEFAULT_SETTINGS_PATH = ".claude/settings.local.json"
 DEFAULT_SCOPE_PATH = ".panopticon/read-scope.json"
 
 
-def _hook_entry(scope_path=None):
+def _hook_entry(scope_path=None, *, earlier=False):
     """The PreToolUse entry to register; `scope_path` bakes the absolute scope
-    file into the command, so the hook never infers it from CWD."""
+    file into the command, so the hook never infers it from CWD. `earlier`: the
+    entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
     argv = list(_trusted_hook_argv())
+    if earlier:
+        argv = list(guard_rules._earlier_hook_argv(argv))
     if scope_path:
         argv.append(os.path.abspath(scope_path))
     cmd = guard_rules.hook_command(*argv)
