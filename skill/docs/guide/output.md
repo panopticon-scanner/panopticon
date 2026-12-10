@@ -420,6 +420,12 @@ the first pass's capture (it has no run, or it is not JSON as it stands: a banne
 before it), no Semgrep capture is published. Semgrep is then `requested_absent`, with the same gate
 and exit code.
 
+**Terminal codes in a capture (#3852).** The ingest leaves off whatever stands before a capture's
+first `{` or `[`, and removes ANSI CSI codes (colour, erase, cursor: parameters and one letter)
+before the JSON, between its tokens and after it. It never changes a JSON string. A capture with
+a raw ESC inside a string is not JSON and fails ingestion as `unparseable`: the scanner's coverage
+is lost and the gate is INCONCLUSIVE. A correctly escaped `\u001b` in a string is read as written.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets

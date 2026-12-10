@@ -1,0 +1,490 @@
+"""#3852: a capture's bytes are never changed inside a JSON string.
+
+The ingest stripped ANSI CSI codes anywhere in a capture, twice: in `ingest_dir`
+and again in `parse_json_bytes`. A raw ESC inside a string is not JSON, so the
+capture should not parse. Stripped, it did, with the string rewritten: an id
+written as ESC and then `[REDACTED_TOKEN]` lost `ESC[R`, was no mask and no control
+character, and its finding was confirmed with no advisor.
+
+`tools.base.json_payload` is now the one place a capture's bytes change, and it
+removes a code only outside a string. Fixtures only: no scanner runs.
+"""
+
+import copy
+import json
+import os
+import random
+import tempfile
+import time
+import unittest
+
+import scripts.evidence as evidence
+import scripts.ingest_tools as ingest_tools
+import scripts.security_gate as gate
+import scripts.synth.findings as findings_mod
+import scripts.synth.report as report_mod
+import scripts.synth.tool_axis as tool_axis_mod
+import scripts.tools.base as base
+from tests.test_first_party_shared_readers import CARGO, _osv, _tree, _trivy
+
+NAME, VERSION = CARGO
+ESC = "\x1b"
+MASK = "[REDACTED_TOKEN]"
+CAP = ingest_tools.MAX_TOOL_OUTPUT_BYTES
+#: What a raw ESC in a string is written as by `json.dumps`, and so what `_raw`
+#: turns back into the byte itself.
+ESCAPED = b"\\u001b"
+HIGH = {"tags": ("vulnerability", "security", "HIGH"), "severity": "8.1"}
+
+
+def _raw(document):
+    """`document` as capture bytes with every ESC in it written RAW, which no JSON
+    writer does and a hostile or broken scanner can."""
+    return json.dumps(document).encode("utf-8").replace(ESCAPED, ESC.encode())
+
+
+def _osv_with(field, value, severity):
+    package = {"package": (value, VERSION), "version": (NAME, value)}.get(field, CARGO)
+    document = _osv(package, "crates.io", "/src/Cargo.lock", severity=severity)
+    vuln = document["results"][0]["packages"][0]["vulnerabilities"][0]
+    vuln["id"] = value if field == "rule id" else "GHSA-1"
+    vuln["aliases"] = [value] if field == "alias" else ["CVE-2099-1"]
+    return "osv-scanner", "osv-scanner.json", document
+
+
+def _cargo_audit_with(field, value, severity):
+    cvss = {"LOW": None, "HIGH": {"score": 8.1}}[severity]
+    return "cargo-audit", "cargo-audit.json", {"vulnerabilities": {"list": [{
+        "advisory": {"id": value if field == "rule id" else "RUSTSEC-2099-0001",
+                     "aliases": [value] if field == "alias" else ["CVE-2099-1"],
+                     "title": "affected", "cvss": cvss},
+        "package": {"name": value if field == "package" else NAME,
+                    "version": value if field == "version" else VERSION},
+        "versions": {}}]}}
+
+
+ADAPTERS = (_osv_with, _cargo_audit_with)
+FIELDS = ("alias", "rule id", "package", "version")
+
+
+class _Capture(unittest.TestCase):
+
+    def ingest(self, tool, name, raw, root=None):
+        """(findings, dispositions, tools dir, manifest path) of one capture."""
+        root = root or _tree(self, "Cargo.lock")
+        tools = tempfile.mkdtemp(prefix="tools-out-", dir=root)
+        with open(os.path.join(tools, name), "wb") as fh:
+            fh.write(raw)
+        manifest = os.path.join(root, "manifest.json")
+        with open(manifest, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 1, "selected": [tool], "produced": [tool],
+                       "missing": [], "excluded_scope": []}, fh)
+        findings, dispositions = ingest_tools.ingest_dir_detailed(tools, "g1", target_root=root)
+        return findings, dispositions, tools, manifest
+
+    def report(self, tool, findings, dispositions):
+        return report_mod.build_report(report_mod.ReportInputs(
+            run=report_mod.RunConfig(target="project", fail_on="high",
+                                     timestamp="2026-12-10T00:00:00Z"),
+            findings=findings_mod.FindingSet(findings=copy.deepcopy(findings), verdicts={},
+                                             verdicts_supplied=True),
+            tools=tool_axis_mod.ToolAxis(
+                tools_ran={tool}, dispositions=dispositions,
+                manifest={"schema_version": 1, "selected": [tool], "produced": [tool],
+                          "missing": [], "excluded_scope": []})))
+
+    def assert_capture_failed(self, tool, name, raw):
+        """The capture is not read at all: no finding, the scanner's coverage is
+        lost, the report is INCONCLUSIVE and the CI gate does not pass."""
+        findings, dispositions, tools, manifest = self.ingest(tool, name, raw)
+        self.assertEqual([], findings)
+        self.assertEqual("failed", dispositions[tool]["status"])
+        self.assertTrue(dispositions[tool]["reason"].startswith("unparseable"), dispositions)
+        lost = ingest_tools.lost_required_coverage({"selected": [tool]}, dispositions)
+        self.assertEqual("unusable", lost[tool]["kind"])
+        report = self.report(tool, findings, dispositions)
+        self.assertEqual("INCONCLUSIVE", report["summary"]["gate"])
+        self.assertEqual([], report["findings"])
+        _f, _d, failures, _high, _s = gate.evaluate(tools, manifest)
+        self.assertTrue(failures)
+
+
+class TestARawEscapeInsideAStringFailsTheCapture(_Capture):
+    """The issue's cases. On main each of these parsed with the string rewritten."""
+
+    #: What stands in the string, by what main turned it into.
+    VALUES = {
+        "ESC and a mask": ESC + MASK,                    # read `EDACTED_TOKEN]`
+        "a mask after text": "CVE-2099-7" + ESC + MASK,
+        "a colour code": "CVE-" + ESC + "[31m2099-7",      # read `CVE-2099-7`
+        "an erase code": "1.2.3" + ESC + "[2K",
+    }
+
+    def test_osv_scanner_and_cargo_audit_at_low_and_high(self):
+        for adapter in ADAPTERS:
+            for field in FIELDS:
+                for name, value in self.VALUES.items():
+                    for severity in ("LOW", "HIGH"):
+                        with self.subTest(adapter=adapter.__name__, field=field, value=name,
+                                          severity=severity):
+                            tool, capture, document = adapter(field, value, severity)
+                            raw = _raw(document)
+                            self.assertIn(ESC.encode(), raw)
+                            self.assert_capture_failed(tool, capture, raw)
+
+    def test_the_issues_case_was_confirmed_with_the_mask_gone(self):
+        """What the string must never read as: main's reading of ESC and a mask,
+        written out. That capture is the project's own advisory and is confirmed,
+        which is why the ESC must not be taken out to make it."""
+        for adapter in ADAPTERS:
+            for severity in ("LOW", "HIGH"):
+                with self.subTest(adapter=adapter.__name__, severity=severity):
+                    tool, capture, document = adapter("alias", "EDACTED_TOKEN]", severity)
+                    findings, dispositions, _t, _m = self.ingest(tool, capture, _raw(document))
+                    self.assertTrue(evidence.is_first_party_advisory(findings[0]))
+                    self.assertEqual("PASS" if severity == "LOW" else "FAIL",
+                                     self.report(tool, findings, dispositions)["summary"]["gate"])
+
+    def test_a_sarif_capture_too(self):
+        """Trivy's SARIF never reaches `parse_json_bytes`: `ingest_dir` alone
+        stripped it."""
+        for where in ("rule id", "message"):
+            for severity, tags in (("LOW", {}), ("HIGH", HIGH)):
+                with self.subTest(where=where, severity=severity):
+                    text = ("Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\n"
+                            % CARGO)
+                    document = _trivy(CARGO, "Cargo.lock",
+                                      text=text + (ESC + MASK if where == "message" else ""),
+                                      **tags)
+                    if where == "rule id":
+                        run = document["runs"][0]
+                        run["tool"]["driver"]["rules"][0]["id"] = ESC + MASK
+                        run["results"][0]["ruleId"] = ESC + MASK
+                    self.assert_capture_failed("trivy", "trivy.sarif", _raw(document))
+
+    def test_a_code_that_holds_a_quote_or_a_backslash_is_not_a_code(self):
+        """Between two tokens, `ESC["x` taken out would take a string's opening
+        quote with it, and `ESC[\\` an escape's backslash. Neither is removed, so
+        the ESC is still there and the capture fails."""
+        for adapter in ADAPTERS:
+            tool, capture, document = adapter("alias", "CVE-2099-1", "LOW")
+            clean = json.dumps(document).encode("utf-8")
+            for code in (b'\x1b["', b"\x1b[\\", b'\x1b[0"m', b"\x1b[ m", b"\x1b[!p", b"\x1b[0~"):
+                with self.subTest(adapter=adapter.__name__, code=code):
+                    raw = clean.replace(b'"CVE-2099-1"', code + b'"CVE-2099-1"')
+                    self.assertNotEqual(clean, raw)
+                    self.assert_capture_failed(tool, capture, raw)
+
+
+class TestADecoratedCaptureStillParses(_Capture):
+    """Controls: what the stripping was for still works, and reads the same
+    findings as the clean capture."""
+
+    DECORATIONS = {
+        "a banner line": lambda raw: b"osv-scanner 2.0 starting\n" + raw,
+        "a spinner": lambda raw: (b"\x1b[?25l\x1b[32m-\x1b[0m Collecting inputs\r\x1b[2K" + raw
+                                  + b"\x1b[?25h"),
+        "codes between tokens": lambda raw: (raw.replace(b'": ', b'":\x1b[32m \x1b[0m')
+                                             .replace(b", ", b",\x1b[0m ")),
+        "a code after each string": lambda raw: raw.replace(b'",', b'"\x1b[0m,'),
+        "a code after the last bracket": lambda raw: raw + b"\x1b[0m\n",
+    }
+
+    def test_each_decoration_reads_the_clean_captures_findings(self):
+        for adapter in ADAPTERS:
+            for severity in ("LOW", "HIGH"):
+                tool, capture, document = adapter("alias", "CVE-2099-1", severity)
+                clean = json.dumps(document).encode("utf-8")
+                root = _tree(self, "Cargo.lock")
+                expected, _d, _t, _m = self.ingest(tool, capture, clean, root)
+                self.assertTrue(evidence.is_first_party_advisory(expected[0]))
+                for name, decorate in self.DECORATIONS.items():
+                    with self.subTest(adapter=adapter.__name__, severity=severity, how=name):
+                        raw = decorate(clean)
+                        self.assertNotEqual(clean, raw)
+                        self.assertIn(ESC.encode(), raw + (b"" if name != "a banner line"
+                                                           else ESC.encode()))
+                        findings, dispositions, _t, _m = self.ingest(tool, capture, raw, root)
+                        self.assertEqual("ok", dispositions[tool]["status"])
+                        self.assertEqual(expected, findings)
+
+    def test_a_decorated_sarif_capture(self):
+        clean = json.dumps(_trivy(CARGO, "Cargo.lock")).encode("utf-8")
+        root = _tree(self, "Cargo.lock")
+        expected, _d, _t, _m = self.ingest("trivy", "trivy.sarif", clean, root)
+        self.assertEqual(1, len(expected))
+        for name, decorate in self.DECORATIONS.items():
+            with self.subTest(how=name):
+                findings, dispositions, _t, _m = self.ingest("trivy", "trivy.sarif",
+                                                             decorate(clean), root)
+                self.assertEqual("ok", dispositions["trivy"]["status"])
+                self.assertEqual(expected, findings)
+
+    def test_an_escaped_escape_in_a_string_is_read_as_it_was(self):
+        """`\\u001b` is JSON, and no byte of it is ESC: nothing is stripped and
+        the value arrives whole. It holds a mask and a control character, so the
+        finding stays with the advisor (#3824, #3846)."""
+        for adapter in ADAPTERS:
+            for severity in ("LOW", "HIGH"):
+                with self.subTest(adapter=adapter.__name__, severity=severity):
+                    tool, capture, document = adapter("alias", ESC + MASK, severity)
+                    raw = json.dumps(document).encode("utf-8")
+                    self.assertIn(ESCAPED, raw)
+                    self.assertNotIn(ESC.encode(), raw)
+                    self.assertEqual(raw, base.json_payload(raw))
+                    findings, dispositions, _t, _m = self.ingest(tool, capture, raw)
+                    self.assertEqual("ok", dispositions[tool]["status"])
+                    self.assertEqual(1, len(findings))
+                    self.assertFalse(evidence.is_first_party_advisory(findings[0]))
+                    self.assertEqual(["ids"], evidence.advisory_record(findings[0])["dropped"])
+                    self.assertEqual(1, len(evidence.build_verify_queue(findings)[0]))
+                    self.assertEqual("INCONCLUSIVE",
+                                     self.report(tool, findings, dispositions)["summary"]["gate"])
+
+    def test_a_text_capture_has_its_codes_removed_throughout(self):
+        """No `{` and no `[` that is not a code's: not JSON, so no strings."""
+        text = b'\x1b[31mName: "rack"\x1b[0m\nVersion: 1.0\x1b[2K\n'
+        self.assertEqual(b'Name: "rack"\nVersion: 1.0\n', base.json_payload(text))
+
+
+def _reference(raw):
+    """`json_payload` one byte at a time, the slow way: the specification."""
+    return _read(raw)[0]
+
+
+def _read(raw):
+    """(the payload, whether it holds a backslash outside a string)."""
+    start, i = None, 0
+    while i < len(raw):
+        code = base._CSI_RE.match(raw, i)
+        if code:
+            i = code.end()
+        elif raw[i:i + 1] in (b"{", b"["):
+            start = i
+            break
+        else:
+            i += 1
+    if start is None:
+        return (base._CSI_RE.sub(b"", raw) if b"\x1b" in raw else raw), False
+    out, i, inside, held, stray = bytearray(), start, False, -1, False
+    while i < len(raw):
+        byte = raw[i:i + 1]
+        if inside:
+            if byte == b"\\":
+                out += raw[i:i + 2]
+                i += 2
+                continue
+            inside = byte != b'"'
+        elif byte == b'"':
+            inside = True
+        elif byte == b"\x1b":
+            # The start of a code that never ends, directly before another ESC:
+            # the code behind it stays.
+            j = i + 1
+            if raw[j:j + 1] == b"[":
+                j += 1
+                while raw[j:j + 1] and raw[j:j + 1] in b"0123456789;?":
+                    j += 1
+            if raw[j:j + 1] == b"\x1b":
+                out += raw[i:j]
+                i = held = j
+                continue
+            code = base._CSI_RE.match(raw, i)
+            if code and i != held:
+                i = code.end()
+                continue
+        elif byte == b"\\":
+            stray = True
+        out += byte
+        i += 1
+    return bytes(out), stray
+
+
+class TestThePayloadFunction(unittest.TestCase):
+
+    CASES = {
+        b'{"a": 1}': b'{"a": 1}',
+        b'log\n{"a": 1}': b'{"a": 1}',
+        b'\x1b[32m{"a": 1}\x1b[0m': b'{"a": 1}',
+        b'{"a":\x1b[0m 1}': b'{"a": 1}',
+        # Inside a string nothing moves.
+        b'{"a": "\x1b[31mx"}': b'{"a": "\x1b[31mx"}',
+        b'{"a": "\x1b[REDACTED_TOKEN]"}': b'{"a": "\x1b[REDACTED_TOKEN]"}',
+        # An escaped quote does not end the string; an escaped backslash does not
+        # escape the quote after it.
+        b'{"a": "x\\"\x1b[0m"}': b'{"a": "x\\"\x1b[0m"}',
+        b'{"a": "x\\\\"\x1b[0m}': b'{"a": "x\\\\"}',
+        b'{"a": "x\\\\\\"\x1b[0m"}': b'{"a": "x\\\\\\"\x1b[0m"}',
+        # Directly after a closing quote, and directly before an opening one.
+        b'["a"\x1b[0m,\x1b[1m"b"]': b'["a","b"]',
+        # A string that never ends holds everything after it.
+        b'{"a": "x\x1b[0m': b'{"a": "x\x1b[0m',
+        # An ESC that starts no code stays, wherever it is.
+        b'{"a":\x1b 1}': b'{"a":\x1b 1}',
+        b'{"a":\x1b[ 1}': b'{"a":\x1b[ 1}',
+        b'{"a":\x1b]0;t\x07 1}': b'{"a":\x1b]0;t\x07 1}',
+        b'[\x1b["a", "b\x1b[0m"]': b'[\x1b["a", "b\x1b[0m"]',
+        # A code behind the start of one that never ends stays: taken out, the
+        # start would join what followed, and a second pass would remove that.
+        b'[\x1b[\x1b[0mm1]': b'[\x1b[\x1b[0mm1]',
+        b'[\x1b\x1b[0m[0m1]': b'[\x1b\x1b[0m[0m1]',
+        b'[\x1b[3\x1b[0m\x1b[1m1m1]': b'[\x1b[3\x1b[0m1m1]',
+        b"no json \x1b[0mhere": b"no json here",
+        b"": b"",
+    }
+
+    def test_each_case(self):
+        for raw, expected in self.CASES.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(expected, base.json_payload(raw))
+                self.assertEqual(expected, _reference(raw))
+
+    def test_a_capture_with_no_escape_is_only_trimmed(self):
+        document = json.dumps(_osv(CARGO, "crates.io", "/src/Cargo.lock")).encode("utf-8")
+        self.assertIs(document, base.json_payload(document))
+        self.assertEqual(document, base.json_payload(b"banner\n" + document))
+
+    def test_it_agrees_with_the_byte_at_a_time_reading(self):
+        """Random captures over the bytes that matter, against the reference. The
+        two agree on every capture with no backslash outside a string, and what
+        comes back is then unchanged when handed in again. Past such a backslash
+        the fast reading may differ, and it does not matter: the backslash is
+        still in both, and neither parses, on the first pass or on a second."""
+        rng = random.Random(3852)
+        atoms = [b'"', b"\\", b"\x1b[0m", b"\x1b[", b"\x1b", b"[", b"{", b"}", b"]", b",", b":",
+                 b"a", b"m", b"R", b" ", b"\x1b[31;1m", b"\x1b[?25l", b'\\"', b"\\\\", b"1"]
+
+        def parses(payload):
+            try:
+                json.loads(payload.decode("utf-8"))
+            except ValueError:
+                return False
+            return True
+        agreed = strays = differed = 0
+        for _ in range(40000):
+            raw = b"".join(rng.choice(atoms) for _ in range(rng.randrange(0, 24)))
+            got, (expected, stray) = base.json_payload(raw), _read(raw)
+            if not stray:
+                agreed += 1
+                self.assertEqual(expected, got, raw)
+                self.assertEqual(got, base.json_payload(got), raw)
+                continue
+            strays += 1
+            differed += got != expected
+            self.assertIn(b"\\", got, raw)
+            for payload in (got, expected, base.json_payload(got)):
+                self.assertFalse(parses(payload), raw)
+        self.assertGreater(agreed, 10000)
+        self.assertGreater(strays, 10000)
+        self.assertGreater(differed, 100)
+
+    def test_a_string_of_a_capture_that_parses_is_the_raw_captures_own(self):
+        """Every string the parsed payload holds stands, byte for byte and between
+        quotes, in the raw capture."""
+        rng = random.Random(38520)
+        codes = [b"\x1b[0m", b"\x1b[31;1m", b"\x1b[2K", b"\x1b[?25l"]
+        words = ["a", "b\\c", 'q"q', "[REDACTED_TOKEN]", "m", "x[0my", "é", ""]
+
+        def strings(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, list):
+                for one in value:
+                    yield from strings(one)
+            elif isinstance(value, dict):
+                for key, one in value.items():
+                    yield key
+                    yield from strings(one)
+        for _ in range(3000):
+            document = [{rng.choice(words): [rng.choice(words) for _ in range(rng.randrange(3))]}
+                        for _ in range(rng.randrange(1, 4))]
+            raw = json.dumps(document, ensure_ascii=False).encode("utf-8")
+            pieces = raw.replace(b", ", b"\0, ").replace(b": ", b"\0: ").split(b"\0")
+            raw = rng.choice(codes).join(pieces) if len(pieces) > 1 else rng.choice(codes) + raw
+            parsed = base.parse_json_bytes(raw)
+            self.assertEqual(document, parsed)
+            for text in strings(parsed):
+                self.assertIn(json.dumps(text, ensure_ascii=False).encode("utf-8"), raw)
+
+
+class TestThereIsOneStripper(_Capture):
+    """The double strip is how this hid: `ingest_dir` stripped, and
+    `parse_json_bytes` stripped again. Both now come to one function, and a strip
+    put back at either site fails here."""
+
+    INSIDE = b'{"a": "\x1b[REDACTED_TOKEN]"}'
+
+    def test_both_sites_use_the_one_function(self):
+        self.assertIs(base.json_payload, ingest_tools.json_payload)
+        self.assertFalse(hasattr(base, "strip_ansi"))
+        self.assertFalse(hasattr(ingest_tools, "strip_ansi"))
+
+    def test_parse_json_bytes_refuses_a_code_inside_a_string(self):
+        with self.assertRaises(ValueError):
+            base.parse_json_bytes(self.INSIDE)
+        self.assertEqual({"a": 1}, base.parse_json_bytes(b'\x1b[32m{"a":\x1b[0m 1}'))
+
+    def test_ingest_dir_hands_its_adapter_the_functions_own_bytes(self):
+        """What the adapter is given is `json_payload` of the file, and nothing
+        else has touched it: a string with a code in it arrives with the code."""
+        seen = []
+
+        class Adapter:
+            name, prefix = "osv-scanner", "OSV"
+
+            def parse(self, raw, group):
+                seen.append(raw)
+                return []
+        real = ingest_tools.ADAPTERS["osv-scanner"]
+        self.addCleanup(ingest_tools.ADAPTERS.__setitem__, "osv-scanner", real)
+        ingest_tools.ADAPTERS["osv-scanner"] = Adapter()
+        for raw in (self.INSIDE, b'banner\n\x1b[0m{"a":\x1b[0m "\x1b[0m"}', b'{"a": 1}'):
+            self.ingest("osv-scanner", "osv-scanner.json", raw)
+            self.assertEqual(base.json_payload(raw), seen[-1])
+        self.assertEqual(self.INSIDE, seen[0])
+
+    def test_no_other_module_strips_a_capture(self):
+        """No other code under skill/scripts names an ESC-and-bracket pattern of
+        its own, or the retired function."""
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "skill", "scripts")
+        named = []
+        for folder, _dirs, files in os.walk(root):
+            for name in files:
+                if name.endswith(".py"):
+                    with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                        text = fh.read()
+                    if "strip_ansi" in text or "json_payload" in text or "_CSI" in text:
+                        named.append(os.path.relpath(os.path.join(folder, name), root))
+        self.assertEqual(["ingest_tools.py", os.path.join("tools", "base.py")], sorted(named))
+
+
+class TestTheCostIsLinear(unittest.TestCase):
+    """At the capture cap, on the shapes built to make a matcher go back over its
+    work. Each takes well under a second here; the bound is for a slow runner."""
+
+    BOUND_SECONDS = 60
+
+    def shapes(self):
+        return {
+            "codes that never end": b"{" + b"\x1b[" * (CAP // 2),
+            "codes with long parameters": b"{" + (b"\x1b[" + b"0;" * 500) * (CAP // 1002),
+            "a string of backslashes": b'{"a": "\x1b' + b"\\" * CAP,
+            "a string of escaped quotes": b'{"a": "\x1b' + b'\\"' * (CAP // 2),
+            "quotes and nothing else": b"{\x1b[0m" + b'"' * CAP,
+            "many short strings": b"[\x1b[0m" + b'"abc",' * (CAP // 6) + b'"z"]',
+            "one long string": b'{"a": "' + b"x" * CAP + b'\x1b[0m"}',
+        }
+
+    def test_each_shape_at_the_cap(self):
+        for name, raw in self.shapes().items():
+            with self.subTest(shape=name):
+                began = time.monotonic()
+                out = base.json_payload(raw)
+                self.assertLess(time.monotonic() - began, self.BOUND_SECONDS)
+                self.assertLessEqual(len(out), len(raw))
+                del out
+
+
+if __name__ == "__main__":
+    unittest.main()

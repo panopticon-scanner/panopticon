@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A scanner capture's strings are never changed before they are parsed (#3852).** Some
+  scanners decorate their output with terminal codes (a spinner, colours, a banner line), and
+  the ingest removes those so the JSON still parses. It removed them anywhere in the capture,
+  inside JSON strings too, and twice. A string that held a raw ESC is not JSON, and the
+  capture should not have parsed. With the codes removed it did, with the string rewritten: an
+  id written as ESC and then `[REDACTED_TOKEN]` lost its first three bytes, read
+  `EDACTED_TOKEN]`, was no longer a mask or a control character, and its finding could be
+  confirmed as the project's own with no advisor: a certified PASS at LOW, a FAIL at HIGH.
+  Every scanner's capture went through this, SARIF included.
+  - Codes are now removed only before the JSON and between its tokens. A string is read byte
+    for byte.
+  - **Output change, fail-closed:** a capture with a terminal code inside a string now fails
+    that scanner. Its capture is `failed: unparseable`, its coverage is lost and the gate is
+    INCONCLUSIVE, where before the capture was read with the string changed. Nothing is
+    repaired, and the whole capture fails, not one finding.
+  - Only the codes a tool decorates with are removed: parameters and one letter (`ESC[0m`,
+    `ESC[2K`, `ESC[?25l`). A sequence with any other byte, `"` and `\` among them, is left in
+    place, and so is a code directly behind the start of one that never ends. Either fails
+    the capture. Other escape sequences (OSC, C1) were never removed and still are not.
+  - **What does not change:** a capture with no ESC byte is read exactly as before. So is one
+    decorated before the JSON, between tokens or after it, and a string that holds a correctly
+    escaped `\u001b`. A Semgrep primary the runner cannot read as it stands is still not
+    published without its word (#3842).
 - **An advisory whose record dropped an alias is no longer confirmed as the project's own
   (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its
   record holds the rule id, package and version whole. An alias is none of those. The record's
