@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **An advisory whose record dropped an alias is no longer confirmed as the project's own
+  (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its
+  record holds the rule id, package and version whole. An alias is none of those. The record's
+  writer leaves out any value the display neutralizer would change, so an alias over 2,000
+  characters was left out, a mask inside it was in no text anything read, and the finding was
+  confirmed with no advisor: a certified PASS at LOW, a FAIL at HIGH.
+  - **Output change**, for osv-scanner and cargo-audit findings with a clean rule id and a
+    matching lock entry. Each of these was confirmed and now stays with the advisor: an alias
+    over 2,000 characters, or one with a control character, masked or not; an alias that is a
+    list, an object or a number; and an `aliases` value that is not a list at all. An alias
+    that is `null` or empty was never written, and changes nothing.
+  - **Schema change:** `tool_evidence.advisory_record` gains an optional `dropped`: the
+    sorted names of the fields the scanner wrote that the record does not carry whole, out of
+    `ecosystem`, `ids` (an id or an alias), `package`, `scanner_location` and `version`. Field
+    names only, never the scanner's text. It is absent when nothing was dropped, so every
+    other record is unchanged. The marker refuses any record that has it.
+  - **What does not change:** which advisories are joined and counted as one. A record with
+    a dropped alias still joins on the ids it kept. Trivy's record holds one id, its rule id.
 - **The severity counts count an advisory once, however many rows report it (#3748, the third
   part of #3773).** One advisory reported by two scanners against a workspace sub-package and
   the root was three CRITICAL rows and a headline of three criticals. The rows stay, each with

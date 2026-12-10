@@ -322,6 +322,10 @@ ADVISORY_RECORD = "advisory_record"
 ADVISORY_RECORD_KIND = "vulnerability"
 #: More distinct ids than this and the record carries none: it joins nothing.
 ADVISORY_IDS_MAX = 32
+#: #3846: the record key naming the fields the writer was given and did not keep.
+ADVISORY_DROPPED = "dropped"
+#: The names it may hold: `ids` covers the primary id and every alias.
+ADVISORY_DROPPED_FIELDS = ("ecosystem", "ids", "package", "scanner_location", "version")
 
 
 def _kept_whole(value: Any, mode: str = "label") -> str | None:
@@ -333,8 +337,15 @@ def _kept_whole(value: Any, mode: str = "label") -> str | None:
     return value if inert_text(value, mode=mode) == value else None
 
 
-def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
-                    version: Any = None, scanner_location: Any = None) -> dict[str, Any]:
+def _given(value: Any) -> bool:
+    """Whether the scanner wrote something here at all. `None` and `""` are a field
+    it did not write; they are left out, and are not a drop."""
+    return value is not None and value != ""
+
+
+def advisory_record(*, ids: Any, aliases: Any = None, ecosystem: Any = None,
+                    package: Any = None, version: Any = None,
+                    scanner_location: Any = None) -> dict[str, Any]:
     """#3773: the record identity an advisory adapter sets from its scanner's RAW
     fields, carried as `tool_evidence.advisory_record` beside the fingerprint (which
     it never enters, so fingerprints and reconcile keys do not move).
@@ -345,14 +356,33 @@ def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
     record naming more than `ADVISORY_IDS_MAX` carries `ids_over_bound` instead,
     decided on the whole set, so nothing is cut and the answer does not depend on
     order. `scanner_location` is where the scanner said the record is, and only when it
-    said so: a manifest name an adapter picks from the tree is not the scanner's."""
-    distinct = sorted({kept for one in (ids if isinstance(ids, (list, tuple)) else ())
-                       if (kept := _kept_whole(one)) is not None})
+    said so: a manifest name an adapter picks from the tree is not the scanner's.
+
+    `aliases` is the scanner's alias value AS IT ARRIVED, a list or not (#3846): an
+    adapter that kept only a list would hide from this writer a value it had to
+    drop. `dropped` names, sorted, each field the scanner wrote that is not carried
+    whole (`ids` for an id or an alias); it holds field names only, never the
+    scanner's text, and is absent when nothing was dropped. A reader that confirms
+    anything from the record must refuse one that has it: what was dropped is not
+    there to be read, a mask in it included."""
+    named = list(ids) if isinstance(ids, (list, tuple)) else []
+    if isinstance(aliases, (list, tuple)):
+        named.extend(aliases)
+    dropped = set()
+    if _given(aliases) and not isinstance(aliases, (list, tuple)):
+        dropped.add("ids")
+    distinct = set()
+    for one in named:
+        kept = _kept_whole(one)
+        if kept is not None:
+            distinct.add(kept)
+        elif _given(one):
+            dropped.add("ids")
     record: dict[str, Any] = {"kind": ADVISORY_RECORD_KIND}
     if len(distinct) > ADVISORY_IDS_MAX:
         record["ids_over_bound"] = len(distinct)
     elif distinct:
-        record["ids"] = distinct
+        record["ids"] = sorted(distinct)
     for key, value, mode in (("ecosystem", ecosystem, "label"),
                              ("package", package, "label"),
                              ("version", version, "label"),
@@ -360,6 +390,10 @@ def advisory_record(*, ids: Any, ecosystem: Any = None, package: Any = None,
         kept = _kept_whole(value, mode)
         if kept is not None:
             record[key] = kept
+        elif _given(value):
+            dropped.add(key)
+    if dropped:
+        record[ADVISORY_DROPPED] = sorted(dropped)
     return record
 
 

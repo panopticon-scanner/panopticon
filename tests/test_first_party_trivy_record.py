@@ -479,6 +479,85 @@ class TestAnIdentityThatIsNotSeenWholeIsNeverConfirmed(_Case):
         self.assertFalse(marked(rule=None, ids=["X"]))
 
 
+def _osv_aliased(aliases, severity):
+    document = _osv(CARGO, "crates.io", "/src/Cargo.lock", severity=severity)
+    vuln = document["results"][0]["packages"][0]["vulnerabilities"][0]
+    vuln["id"], vuln["aliases"] = "GHSA-1", aliases
+    return "osv-scanner.json", document
+
+
+def _cargo_audit_aliased(aliases, severity):
+    cvss = {"LOW": None, "HIGH": {"score": 8.1}}[severity]
+    return "cargo-audit.json", {"vulnerabilities": {"list": [{
+        "advisory": {"id": "RUSTSEC-2099-0001", "aliases": aliases, "title": "affected",
+                     "cvss": cvss},
+        "package": {"name": NAME, "version": VERSION}, "versions": {}}]}}
+
+
+class TestADroppedAliasIsNeverConfirmed(_Case):
+    """#3846. An alias is no part of the rule id or the pair, so #3838's checks never
+    missed one the record's writer dropped: a mask in it was in no text anyone read,
+    and the finding was confirmed with no advisor. The writer now says it dropped a
+    field (`dropped`), and such a finding stays with the advisor."""
+
+    assert_queued = TestAnIdentityThatIsNotSeenWholeIsNeverConfirmed.assert_queued
+    ADAPTERS = (_osv_aliased, _cargo_audit_aliased)
+    #: Every one of these was confirmed on main, at LOW and at HIGH.
+    DROPPED = {
+        "oversized, masked (the issue)": ["C" * 2100 + MASK],
+        "oversized": ["C" * 2100],
+        "a control character and a mask": ["\x1b" + MASK],
+        "a control character": ["CVE\x1b-1"],
+        "a list": [[MASK]],
+        "an object": [{"a": MASK}],
+        "a number": [7],
+        "beside a clean alias": ["CVE-2099-1", "C" * 2100 + MASK],
+        "aliases that are an object": {"a": MASK},
+        "aliases that are text": "C" * 2100 + MASK,
+    }
+    #: What the scanner did not write is not a drop: these stay the project's own.
+    NOT_DROPPED = {
+        "an ordinary alias": ["CVE-2099-1"], "no aliases": None, "an empty list": [],
+        "a null alias": [None], "an empty alias": [""], "empty text": "",
+    }
+
+    def test_an_alias_the_writer_dropped_at_low_and_high(self):
+        for adapter in self.ADAPTERS:
+            for name, aliases in self.DROPPED.items():
+                for severity in ("LOW", "HIGH"):
+                    with self.subTest(adapter=adapter.__name__, aliases=name, severity=severity):
+                        findings = _ingest(_tree(self, "Cargo.lock"), *adapter(aliases, severity))
+                        record = evidence.advisory_record(findings[0])
+                        self.assertEqual(["ids"], record["dropped"])
+                        self.assertEqual((NAME, VERSION), (record["package"], record["version"]))
+                        self.assertIn(evidence.tool_rule_id(findings[0]), record["ids"])
+                        self.assertNotIn(MASK, "".join(evidence.carried_advisory_text(findings[0])))
+                        self.assert_queued(findings, severity)
+
+    def test_an_alias_the_scanner_did_not_write_is_not_a_drop(self):
+        for adapter in self.ADAPTERS:
+            for name, aliases in self.NOT_DROPPED.items():
+                for severity in ("LOW", "HIGH"):
+                    with self.subTest(adapter=adapter.__name__, aliases=name, severity=severity):
+                        findings = _ingest(_tree(self, "Cargo.lock"), *adapter(aliases, severity))
+                        self.assertNotIn("dropped", evidence.advisory_record(findings[0]))
+                        self.assertEqual(severity, findings[0]["severity"])
+                        self.assertTrue(evidence.is_first_party_advisory(findings[0]))
+
+    def test_any_dropped_field_refuses_whatever_else_the_record_holds(self):
+        """The marker's own check, apart from the adapters: a record that names the
+        rule id and the pair whole is refused for a drop of any field."""
+        def finding(**more):
+            return {"source": "tool:osv-scanner", "tool_evidence": {
+                "rule_id": "X", "advisory_record": dict(
+                    {"kind": "vulnerability", "ids": ["X"], "package": NAME,
+                     "version": VERSION}, **more)}}
+        self.assertTrue(evidence.advisory_names_whole(finding(), CARGO))
+        for field in ("ecosystem", "ids", "package", "scanner_location", "version"):
+            with self.subTest(field=field):
+                self.assertFalse(evidence.advisory_names_whole(finding(dropped=[field]), CARGO))
+
+
 def _reasoning(findings):
     report = report_mod.build_report(report_mod.ReportInputs(
         run=report_mod.RunConfig(target="project", fail_on="high",

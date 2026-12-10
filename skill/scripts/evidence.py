@@ -385,7 +385,11 @@ def located_outside(finding):
 ADVISORY_RECORD = "advisory_record"
 ADVISORY_RECORD_KIND = "vulnerability"
 _ADVISORY_RECORD_TEXT = ("ecosystem", "package", "version", "scanner_location")
-_ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound") + _ADVISORY_RECORD_TEXT)
+#: #3846: the fields the writer was given and did not keep (`tools.base` writes it).
+ADVISORY_DROPPED = "dropped"
+_ADVISORY_DROPPED_FIELDS = frozenset(("ids",) + _ADVISORY_RECORD_TEXT)
+_ADVISORY_RECORD_KEYS = frozenset(("kind", "ids", "ids_over_bound", ADVISORY_DROPPED)
+                                  + _ADVISORY_RECORD_TEXT)
 #: The most ids a record carries; `tools.base.ADVISORY_IDS_MAX` writes to it.
 ADVISORY_IDS_MAX = 32
 #: How a rule id reads once the display limit cut it: `tools.base.INERT_TEXT_MAX`
@@ -406,19 +410,21 @@ def advisory_record(finding):
     schema accepts, which is what the one writer gives (#3825 r1 F5): only its own
     keys; kind `vulnerability`; `ids` a sorted, distinct list of 1 to
     `ADVISORY_IDS_MAX` non-empty strings; `ids_over_bound` an int above that bound
-    and never beside `ids`; each text field a non-empty string. A record in any
-    other shape is unreadable, not partly read. Two of those rules a draft-07 schema
-    cannot state, and are the reader's alone: the order of `ids`, and a bound written
-    as a float (#3825 r2 N1). A copy, so no reader can change what the next one
-    reads."""
+    and never beside `ids`; each text field a non-empty string; `dropped` (#3846) a
+    sorted, distinct list of one or more of the writer's field names. A record in
+    any other shape is unreadable, not partly read. Three of those rules a draft-07
+    schema cannot state, and are the reader's alone: the order of `ids`, the order
+    of `dropped`, and a bound written as a float (#3825 r2 N1). A copy, so no reader
+    can change what the next one reads."""
     if not is_tool_sourced(finding):
         return None
     record = _tool_evidence(finding).get(ADVISORY_RECORD)
     if not _is_advisory_record(record):
         return None
     copy = dict(record)
-    if "ids" in copy:
-        copy["ids"] = list(copy["ids"])
+    for key in ("ids", ADVISORY_DROPPED):
+        if key in copy:
+            copy[key] = list(copy[key])
     return copy
 
 
@@ -469,9 +475,13 @@ def advisory_names_whole(finding, package):
     A rule id that reads as a cut one is refused before the record is asked: it ends
     in the cut's mark, or is longer than the limit. The record can hold that very
     text, because an ALIAS a scanner wrote as 2,000 characters and the mark is kept
-    as written, and it is what a longer rule id reads as once cut (final review)."""
+    as written, and it is what a longer rule id reads as once cut (final review).
+
+    A record whose writer dropped ANY field is refused too (#3846), an alias
+    included: an alias is no part of the pair or the rule id, so the checks above
+    never miss it, and a mask in a dropped alias was in no text anyone read."""
     record = advisory_record(finding)
-    if record is None:
+    if record is None or ADVISORY_DROPPED in record:
         return False
     rule = tool_rule_id(finding)
     if not isinstance(rule, str) or rule.endswith(RULE_ID_CUT) or len(rule) > RULE_ID_MAX:
@@ -523,6 +533,13 @@ def _is_advisory_record(record):
     if any(key in record and not (isinstance(record[key], str) and record[key])
            for key in _ADVISORY_RECORD_TEXT):
         return False
+    if ADVISORY_DROPPED in record:
+        names = record[ADVISORY_DROPPED]
+        if not (isinstance(names, list) and names
+                and all(isinstance(one, str) for one in names)
+                and names == sorted(set(names))
+                and set(names) <= _ADVISORY_DROPPED_FIELDS):
+            return False
     return True
 
 
