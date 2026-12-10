@@ -40,6 +40,7 @@ import scripts.ingest_tools as ingest_tools
 import scripts.py_imports as py_imports
 import scripts.tools as tools
 from . import codes as codes_mod
+from . import findings as findings_mod
 
 CAP_TO = "MEDIUM"
 CAPPED = ("CRITICAL", "HIGH")
@@ -115,9 +116,14 @@ def unverified_tool_capped(finding, severity, status, run):
 
 def may_be_coverage_absence_capped(finding, severity):
     """Is this a `TST-A1*` claim the coverage-absence cap can reach at `severity`? Whether
-    it does needs the run's root and groups (`Caps`); this much the finding itself says."""
+    it does needs the run's root and groups (`Caps`); this much the finding itself says.
+
+    #3860: never one whose severity nobody could read. The cap answers a claim of HIGH
+    that no witness supports. A CRITICAL read from an unknown or missing severity is
+    no such claim, and capped at MEDIUM it passed the gate at every threshold."""
     return (finding.get("code") in COVERAGE_ABSENCE_CODES and severity in CAPPED
-            and not evidence_mod.is_tool_sourced(finding))
+            and not evidence_mod.is_tool_sourced(finding)
+            and not findings_mod.severity_unread(finding))
 
 
 class Caps:

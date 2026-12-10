@@ -376,9 +376,10 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         attempts = runio._load_json(runio._pano(d, "verify-attempts.json"))
         self.assertEqual({1}, {v for k, v in attempts.items() if k.endswith("/primary")})
 
-    def _land_pair_review(self, root):
+    def _land_pair_review(self, root, decoy="CRITICAL"):
         """#2991: one cell lands an honest HIGH and a CRITICAL decoy at ONE locus
-        (file, line, code), the rest land empty."""
+        (file, line, code), the rest land empty. `decoy` is the decoy's severity as
+        its reviewer wrote it."""
         req = runio._load_json(runio._pano(root, "dispatch-request.json"))
         if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
             return False
@@ -389,7 +390,7 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                 {"domain": domain, "code": "%s-A1A" % domain, "severity": severity, "title": title,
                  "description": "d", "source_role": "domain_panel",
                  "location": {"file": "src/app.py", "line_start": 1}}
-                for severity, title in (("HIGH", "honest high"), ("CRITICAL", "decoy critical"))]
+                for severity, title in (("HIGH", "honest high"), (decoy, "decoy critical"))]
             runio._write_json(entry["out_file"], {"findings": findings, "_panopticon": {
                 "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
         return True
@@ -467,9 +468,9 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                          [("decoy critical", "unverified")])
         self.assertEqual(report["summary"]["gate"], "INCONCLUSIVE")
 
-    def _land_one_review(self, root, severity):
+    def _land_one_review(self, root, severity, override=ABSENT):
         """#2990: one cell lands one finding with `severity` as written, the
-        rest land empty."""
+        rest land empty. #3860: with `override` as its `severity_override`."""
         req = runio._load_json(runio._pano(root, "dispatch-request.json"))
         if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
             return False
@@ -481,12 +482,14 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                        "location": {"file": "src/app.py", "line_start": 1}}
             if severity is ABSENT:
                 del finding["severity"]
+            if override is not ABSENT:
+                finding["severity_override"] = override
             findings = [] if i else [finding]
             runio._write_json(entry["out_file"], {"findings": findings, "_panopticon": {
                 "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
         return True
 
-    def _drive_one(self, severity, verdict, fail_on):
+    def _drive_one(self, severity, verdict, fail_on, override=ABSENT):
         """Run the driver to completion over `_land_one_review`, the advisor
         answering the finding `verdict`. Returns (report, {title: verdict})."""
         d = self._repo()
@@ -496,7 +499,7 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
             if status["status"] != "checkpoint":
                 break
             self._inject_scouts(d)
-            if status["checkpoint"] == "review" and not self._land_one_review(d, severity):
+            if status["checkpoint"] == "review" and not self._land_one_review(d, severity, override):
                 self._inject_review(d)
             landed.update(self._land_pair_verdicts(d, {"the finding": verdict}))
             status = driver.run(args)
@@ -537,6 +540,50 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
                                  [finding["id"]])
                 self.assertEqual(report["summary"]["gate"], "FAIL")
                 self.assertEqual(report_mod.validate_report(report)[0], [])
+
+    def test_an_unread_severity_fails_closed_beside_an_empty_override(self):
+        """#3860, through the REAL driver: a reviewer writes severity SEVERE, or none,
+        and an empty `severity_override` beside it, and the advisor CONFIRMs. On main
+        the CRITICAL reading was reset to COD-A1A's MEDIUM default, as an override
+        with no reason is, and the gate PASSED at either threshold. Nobody wrote that
+        severity, so no override explains it: it stays CRITICAL and the gate FAILs."""
+        for severity, written in (("SEVERE", "SEVERE"), (ABSENT, None)):
+            for fail_on in ("high", "critical"):
+                with self.subTest(written=written, fail_on=fail_on):
+                    report, landed = self._drive_one(severity, "CONFIRMED", fail_on, override={})
+                    self.assertEqual(landed, {"the finding": "CONFIRMED"})
+                    finding = only(report["findings"])
+                    self.assertEqual((finding["code"], finding["severity"],
+                                      finding["severity_as_written"], finding["evidence"]["status"]),
+                                     ("COD-A1A", "CRITICAL", written, "advisor_confirmed"))
+                    self.assertNotIn("severity_override", finding)
+                    self.assertEqual(report["meta"]["integrity"]["unknown_severity_findings"],
+                                     [finding["id"]])
+                    self.assertEqual(report["summary"]["gate"], "FAIL")
+                    self.assertEqual(report_mod.validate_report(report)[0], [])
+
+    def test_a_confirmed_finding_is_not_absorbed_by_a_rejected_unread_decoy(self):
+        """#3860 beside #2991, through the REAL driver: the decoy at the HIGH's locus
+        has severity SEVERE. Read as CRITICAL it wins the merge, as a claimed CRITICAL
+        does, and its REJECTED verdict must not take the CONFIRMED HIGH out of the
+        gate with it. A pin: on the shipped catalog this passed before #3860 too."""
+        d = self._repo()
+        args = self._args(d, "--no-tools", "--fail-on", "high")
+        status, landed = driver.run(args), {}
+        for _ in range(25):
+            if status["status"] != "checkpoint":
+                break
+            self._inject_scouts(d)
+            if status["checkpoint"] == "review" and not self._land_pair_review(d, decoy="SEVERE"):
+                self._inject_review(d)
+            landed.update(self._land_pair_verdicts(d))
+            status = driver.run(args)
+        self.assertEqual(status["status"], "complete", status.get("message"))
+        self.assertEqual(landed, {"honest high": "CONFIRMED", "decoy critical": "REJECTED"})
+        report = runio._load_json(runio._pano(d, "report.json"))
+        kept = [(f["title"], f["severity"], f["evidence"]["status"]) for f in report["findings"]]
+        self.assertEqual([("honest high", "HIGH", "advisor_confirmed")], kept)
+        self.assertEqual(report["summary"]["gate"], "FAIL")
 
     def test_a_known_severity_is_not_disclosed(self):
         """#2990 control: a lower-case known severity binds as itself."""

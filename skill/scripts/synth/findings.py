@@ -146,6 +146,20 @@ class FindingSet:
 
 SHORT_TITLE_MAX = 100
 
+
+def severity_unread(finding):
+    """Did `normalize_finding` read this finding's severity as CRITICAL because its
+    reviewer wrote one it does not know (#2990) or none at all (#3210)?
+
+    #3860: that CRITICAL is the controller's reading, not a reviewer's claim, so no
+    rule that judges a claim lowers it: the override and range discipline and the
+    domain ceiling (`codes`), and the coverage-absence cap (`severity_cap`). Each
+    did, and the gate passed on a finding whose severity nobody could read. A
+    reviewer cannot set the field: `normalize_finding` drops it from every arriving
+    finding before it decides (#2990 r1)."""
+    return isinstance(finding, dict) and SEVERITY_AS_WRITTEN in finding
+
+
 def normalize_finding(f):
     """Normalize and validate finding fields with sensible defaults."""
     # #2992 M3: `line` is the legacy spelling of schema-owned `line_start`.

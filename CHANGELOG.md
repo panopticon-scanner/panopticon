@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **A severity nobody could read stays CRITICAL (#3860).** A reviewer finding whose severity is
+  not one of the five words, or is missing, is read as CRITICAL, so that the gate fails at every
+  `--fail-on` (#2990, #3210). Four later rules lowered that CRITICAL again and the gate passed,
+  with the finding still named in `meta.integrity.unknown_severity_findings`:
+  - **An override object with no reason.** `"severity_override": {}` beside the unreadable
+    severity reset it to its code's default. `COD-A1A` came out MEDIUM and passed at
+    `--fail-on high` and `critical`.
+  - **The domain ceiling (#3754).** On a TST, ACC or OPS code it was published HIGH and passed
+    the default `--fail-on critical`. On a QAL code it was MEDIUM and passed at `high` too.
+  - **The coverage-absence cap (#3231).** On a `TST-A1*` code it was capped at MEDIUM wherever
+    a claimed HIGH would be.
+  - **A code's `severity_range`.** The shipped catalog (0.6.0) has none. On a catalog that has,
+    the finding was reset to its code's default with no override object at all.
+
+  None of the four reads such a finding now. It is published CRITICAL, and it ranks as CRITICAL
+  when the findings at one line are merged. A `severity_override` beside it is dropped, with a
+  line on stderr: it explains a severity that was never read. Nothing is counted for it in
+  `meta.coverage.ocrdb.overrides`.
+  - **What this costs.** A reviewer can hold a CRITICAL on any code by writing a severity nobody
+    can read: its code's range and its domain's ceiling no longer bring it down. That fails a
+    gate and never passes one, and the report names the finding.
+  - **Unchanged.** An advisor's REJECTED still removes the finding. A finding with no code, or a
+    code the catalog does not know, already kept its CRITICAL. Under a doc tree (`docs/*`,
+    `specs/*`, `plans/*`, `--doc-paths`) the finding is INFO, as every severity is there (#487).
 - **The guard hooks no longer write bytecode into the install (#3848).** Every guard hook is
   now armed as `<python> -I -B <hook> ...`: the Claude read and write guards, and the Kimi,
   Gemini and Agy hooks. An isolated interpreter (`-I`) reads no `PYTHON*` variable,
