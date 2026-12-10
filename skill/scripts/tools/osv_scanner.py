@@ -317,7 +317,7 @@ class OsvScannerAdapter:
                             # #3773: as written -- the ecosystem suffix (`Debian:12`)
                             # kept, the source path with its mount prefix.
                             ADVISORY_RECORD: None if _informational(vuln) else advisory_record(
-                                ids=[vuln_id, *(aliases if isinstance(aliases, list) else [])],
+                                ids=[vuln_id], aliases=aliases,
                                 ecosystem=pkg.get("ecosystem"), package=pkg.get("name"),
                                 version=pkg.get("version"), scanner_location=path),
                         }),
