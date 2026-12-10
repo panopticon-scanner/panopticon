@@ -14,24 +14,43 @@
   - Codes are now removed only before the JSON and between its tokens. A string is read byte
     for byte.
   - **Output change, fail-closed:** a capture with a terminal code inside a string now fails
-    that scanner. Its capture is `failed: unparseable`, its coverage is lost and the gate is
-    INCONCLUSIVE, where before the capture was read with the string changed. Nothing is
-    repaired, and the whole capture fails, not one finding.
+    that scanner, where before it was read with the string changed. Its capture is
+    `failed: unparseable`, its coverage is lost and the run's coverage is not certified. A
+    gate that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the
+    threshold, from another scanner) and OFF still take precedence, with coverage uncertified
+    in each case. Nothing is repaired, and the whole capture fails, not one finding.
   - Only the codes a tool decorates with are removed: parameters and one letter (`ESC[0m`,
     `ESC[2K`, `ESC[?25l`). A sequence with any other byte, `"` and `\` among them, is left in
     place, and so is a code directly behind the start of one that never ends. Either fails
     the capture. Other escape sequences (OSC, C1) were never removed and still are not.
+  - **An ESC before the JSON that starts no such code fails the capture too.** The JSON was
+    taken to start at the first `{` or `[` that was no part of a whole code, so the bracket of
+    `ESC[`, or one behind a lone ESC, was a start: a capture of the three bytes `ESC[]` read as
+    an empty array, a clean run. The capture now comes back whole and does not parse. This
+    includes a capture decorated with a sequence that is not removed (an OSC window title,
+    `ESC(B`) before its JSON, which used to parse.
+  - **A capture in another encoding is not touched.** `json.loads` reads UTF-16 and UTF-32,
+    so a SARIF capture in one of them is valid, and its bytes were scanned as UTF-8: in
+    UTF-16 the characters U+5B1B U+6D30 are the bytes of `ESC[0m`, and they were removed from
+    inside a string, which turned a package's name into the project's own. A capture with a
+    UTF-16 byte order mark or any NUL byte is now handed on as it is, with nothing removed
+    and no prefix left off. It parses as it stands or it fails; a decorated one fails.
   - **bundler-audit:** its adapter read a capture as the JSON report and, on any error, as the
     older text report. JSON that no longer parses would have been read as text, found empty
-    and counted as a clean run. The text reading now applies only to a capture with no `{` or
-    `[` in it. A capture that starts as JSON and does not parse fails, and so does JSON with
-    no `results` array, which used to read as empty. A text report with a `{` or `[` in it
-    fails too; it used to be read from that byte on, without the advisories before it. No
-    other adapter falls back to a second reading.
-  - **What does not change:** a capture with no ESC byte is read exactly as before, but for
-    the bundler-audit cases above. So is one decorated before the JSON, between tokens or
-    after it, and a string that holds a correctly escaped `\u001b`. A Semgrep primary the
-    runner cannot read as it stands is still not published without its word (#3842).
+    and counted as a clean run. The text reading now applies only to a capture that is not
+    JSON at all. These fail, and used to read as empty: JSON that does not parse; an object
+    with no `results` array; an array; `null`, `true`, a number or a JSON string. No other
+    adapter falls back to a second reading.
+  - **If you run an old bundler-audit that only writes the text report:** a text report with
+    a `{` or `[` anywhere in it (an advisory title, say) now fails that scanner, and the gate
+    is not PASS. Panopticon asks for JSON, and the ingest has always cut a capture at its
+    first bracket, so such a report used to be read from that byte on, silently without the
+    advisories before it. Upgrade bundler-audit to a version with `--format json`.
+  - **What does not change:** a UTF-8 capture with no ESC byte and no NUL byte is read exactly
+    as before, but for the bundler-audit cases above. So is one decorated with the codes
+    above before the JSON, between tokens or after it, and a string that holds a correctly
+    escaped `\u001b`. A Semgrep primary the runner cannot read as it stands is still not
+    published without its word (#3842).
 - **An advisory whose record dropped an alias is no longer confirmed as the project's own
   (#3846, follow-up to #3824).** The first-party marker confirms an advisory only when its
   record holds the rule id, package and version whole. An alias is none of those. The record's

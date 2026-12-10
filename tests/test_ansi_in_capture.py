@@ -224,6 +224,20 @@ class TestBundlerAuditsTextReadingIsForTextOnly(_Capture):
             "cut short, behind a banner": b"bundle-audit 0.9.3\n" + clean[:-2],
             "cut short, behind a code": b"\x1b[0m" + clean[:-2],
             "an array": b"[]",
+            # Gate run 2, item 3: JSON with no bracket in it is still JSON.
+            "null": b"null",
+            "true": b"true",
+            "a number": b"42",
+            "a number too long to convert": b"1" * 5000,
+            "a string": b'"No vulnerabilities found"',
+            "null behind a code": b"\x1b[0mnull\n",
+            "null in UTF-16": "null".encode("utf-16"),
+            "an object in UTF-16": clean.decode("utf-8").encode("utf-16-le"),
+            # The payload does not START at a bracket, and still is no text.
+            "an object in UTF-16, high byte first": clean.decode("utf-8").encode("utf-16-be"),
+            "ESC[]": b"\x1b[]",
+            "a lone ESC and the report": b"\x1b" + clean,
+            "ESC] and the report": b"\x1b]" + clean,
             "an object with no results": b'{"version": "0.9.3"}',
             "results that are no array": b'{"results": {}}',
             "an advisory block inside a string that never ends":
@@ -303,6 +317,141 @@ class TestBundlerAuditsTextReadingIsForTextOnly(_Capture):
         self.assertIs(raw, roslyn._rebase_sarif_uris(raw, "/tmp/roslyn-x"))
         with self.assertRaises(ValueError):
             roslyn.RoslynSecGuardAdapter().parse(raw, "g1")
+
+
+class TestAnEscapeBeforeThePayloadThatIsNoCode(_Capture):
+    """Gate run 2 on #3855, item 1. The payload started at the first `{` or `[`
+    that was no part of a whole code, so the bracket of `ESC[` or behind an ESC
+    was a start: `ESC[]` as eslint-security.json read as `[]`, an empty array,
+    and the run was a certified PASS. main removed `ESC[]` whole and failed."""
+
+    ESLINT = [{"filePath": "/src/app.js", "messages": [{
+        "ruleId": "security/detect-eval-with-expression", "severity": 2,
+        "message": "eval with expression", "line": 1, "column": 1}]}]
+
+    def captures(self):
+        array = json.dumps(self.ESLINT).encode("utf-8")
+        osv = json.dumps(_osv(CARGO, "crates.io", "/src/Cargo.lock")).encode("utf-8")
+        return {
+            "ESC[]": ("eslint-security", b"\x1b[]"),
+            "ESC[ and an array": ("eslint-security", b"\x1b[" + array),
+            "a lone ESC and an array": ("eslint-security", b"\x1b" + array),
+            "ESC] and an array": ("eslint-security", b"\x1b]" + array),
+            "ESC[] and a newline": ("eslint-security", b"\x1b[]\n"),
+            "a lone ESC and an object": ("osv-scanner", b"\x1b" + osv),
+            "ESC[ and an object": ("osv-scanner", b"\x1b[" + osv),
+            "ESC] and an object": ("osv-scanner", b"\x1b]" + osv),
+            "a banner, a code, a lone ESC and an object":
+                ("osv-scanner", b"scanning\n\x1b[0m\x1b" + osv),
+            "an OSC title and an object": ("osv-scanner", b"\x1b]0;scan\x07" + osv),
+        }
+
+    def test_each_fails_the_capture(self):
+        for name, (tool, raw) in self.captures().items():
+            with self.subTest(capture=name):
+                self.assertEqual(raw, base.json_payload(raw))
+                self.assert_capture_failed(tool, tool + ".json", raw)
+
+    def test_the_same_captures_without_the_escape_are_read(self):
+        """Controls, so the cases above fail for the ESC and nothing else."""
+        array = json.dumps(self.ESLINT).encode("utf-8")
+        osv = json.dumps(_osv(CARGO, "crates.io", "/src/Cargo.lock")).encode("utf-8")
+        for tool, raw, status, count in (
+                ("eslint-security", b"[]", "empty", 0),
+                ("eslint-security", array, "ok", 1),
+                ("eslint-security", b"\x1b[0m" + array, "ok", 1),
+                ("eslint-security", b"lint\n\x1b[?25l\x1b[2K" + array + b"\x1b[?25h", "ok", 1),
+                ("osv-scanner", b"scanning\n\x1b[0m" + osv, "ok", 1)):
+            with self.subTest(tool=tool, raw=raw[:24]):
+                findings, dispositions, _t, _m = self.ingest(tool, tool + ".json", raw)
+                self.assertEqual((status, count),
+                                 (dispositions[tool]["status"], len(findings)))
+
+
+class TestACaptureInAnotherEncodingIsNotTouched(_Capture):
+    """Gate run 2 on #3855, item 2. `json.loads` reads UTF-16, so a UTF-16 SARIF
+    capture is a valid one. Its bytes were scanned as UTF-8: U+5B1B U+6D30 are
+    the bytes ESC `[` `0` `m`, an escaped quote is `\\`, NUL, `"`, NUL and so
+    was counted as a quote, and the "code" was then outside a string and removed.
+    The id it stood in read as another, clean one, and the finding was confirmed
+    as the project's own."""
+
+    DISGUISE = "\u5b1b\u6d30"
+
+    def document(self, **tags):
+        """An advisory against a package that is the project's own but for two
+        characters in its name."""
+        text = ("Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\n"
+                % (NAME + self.DISGUISE, VERSION))
+        document = _trivy(CARGO, "Cargo.lock", text=text, **tags)
+        # Before the name, ONE escaped quote: what put the byte reading out of
+        # step, so that every string after it read as the space between tokens.
+        document["runs"][0]["tool"]["driver"]["fullName"] = 'Trivy 5" scanner'
+        return document
+
+    def encodings(self):
+        return {"UTF-16LE": lambda text: text.encode("utf-16-le"),
+                "UTF-16BE": lambda text: text.encode("utf-16-be"),
+                "UTF-16 with a byte order mark": lambda text: text.encode("utf-16"),
+                "UTF-32": lambda text: text.encode("utf-32-le")}
+
+    def test_the_id_is_read_as_written_and_is_not_the_projects_own(self):
+        for severity, tags in (("LOW", {}), ("HIGH", HIGH)):
+            document = self.document(**tags)
+            text = json.dumps(document, ensure_ascii=False)
+            root = _tree(self, "Cargo.lock")
+            expected, _d, _t, _m = self.ingest("trivy", "trivy.sarif", text.encode("utf-8"), root)
+            self.assertEqual(1, len(expected))
+            self.assertIn(NAME + self.DISGUISE, json.dumps(expected, ensure_ascii=False))
+            self.assertFalse(evidence.is_first_party_advisory(expected[0]))
+            for name, encode in self.encodings().items():
+                with self.subTest(encoding=name, severity=severity):
+                    raw = encode(text)
+                    if name.startswith("UTF-16"):
+                        self.assertIn(b"\x1b[0m" if "BE" not in name else b"[\x1b", raw)
+                    findings, dispositions, _t, _m = self.ingest("trivy", "trivy.sarif", raw, root)
+                    self.assertEqual("ok", dispositions["trivy"]["status"])
+                    self.assertEqual(expected, findings)
+                    self.assertFalse(evidence.is_first_party_advisory(findings[0]))
+                    self.assertEqual("INCONCLUSIVE", self.report(
+                        "trivy", findings, dispositions)["summary"]["gate"])
+                    self.assertIs(raw, base.json_payload(raw))
+
+    def test_the_undisguised_id_is_the_projects_own(self):
+        """Control: without the two characters this is the advisory the stripped
+        bytes read as, and it is confirmed. That is what must not be made."""
+        text = json.dumps(self.document(), ensure_ascii=False).replace(self.DISGUISE, "")
+        findings, _d, _t, _m = self.ingest("trivy", "trivy.sarif", text.encode("utf-8"))
+        self.assertTrue(evidence.is_first_party_advisory(findings[0]))
+
+    def test_one_that_does_not_parse_fails_with_nothing_removed(self):
+        text = json.dumps(self.document(), ensure_ascii=False)
+        broken = {
+            "UTF-16 cut short": text.encode("utf-16-le")[:-4],
+            "UTF-16 with a mark, cut short": text.encode("utf-16")[:-4],
+            "UTF-16 behind a UTF-16 banner": ("scan\n" + text).encode("utf-16-le"),
+            "UTF-16 behind a UTF-8 banner": b"scan\n" + text.encode("utf-16-le"),
+            "UTF-16 with a raw ESC in a string":
+                text.replace("Package:", "\x1b[0mPackage:").encode("utf-16-le"),
+            "UTF-16 with a code between tokens":
+                text.replace('", "', '",\x1b[0m "').encode("utf-16-le"),
+            "a mark and then UTF-8": b"\xff\xfe" + text.encode("utf-8"),
+            "UTF-8 with a NUL in its banner": b"scan\x00\n" + text.encode("utf-8"),
+        }
+        for name, raw in broken.items():
+            with self.subTest(capture=name):
+                self.assert_capture_failed("trivy", "trivy.sarif", raw)
+                self.assertIs(raw, base.json_payload(raw))
+
+    def test_an_adapter_that_reads_utf8_fails_it(self):
+        """`parse_json_bytes` decodes UTF-8, as it did: for these adapters a
+        UTF-16 capture never parsed, and it is not stripped into one that does."""
+        for adapter in FAILING:
+            tool, capture, document = adapter("package", NAME + self.DISGUISE, "HIGH")
+            for name, encode in self.encodings().items():
+                with self.subTest(adapter=adapter.__name__, encoding=name):
+                    self.assert_capture_failed(
+                        tool, capture, encode(json.dumps(document, ensure_ascii=False)))
 
 
 class TestADecoratedCaptureStillParses(_Capture):
@@ -418,18 +567,24 @@ def _without_codes(raw):
 
 def _read(raw):
     """(the payload, whether it holds a backslash outside a string)."""
-    start, i = None, 0
+    if 0 in raw or raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw, False                      # not UTF-8: not read at all
+    start, i, unsupported = None, 0, False
     while i < len(raw):
         end = _code_end(raw, i)
         if end is not None:
             i = end
+            continue
+        if raw[i] == 0x1B:
+            unsupported = True                 # and the byte behind it starts nothing
         elif raw[i:i + 1] in (b"{", b"["):
             start = i
             break
-        else:
-            i += 1
+        i += 1
     if start is None:
         return _without_codes(raw), False
+    if unsupported:
+        return raw, False
     out, i, inside, held, stray = bytearray(), start, False, -1, False
     while i < len(raw):
         byte = raw[i:i + 1]
@@ -498,6 +653,22 @@ class TestThePayloadFunction(unittest.TestCase):
         b'[\x1b\x1b[0m[0m1]': b'[\x1b\x1b[0m[0m1]',
         b'[\x1b[3\x1b[0m\x1b[1m1m1]': b'[\x1b[3\x1b[0m1m1]',
         b"no json \x1b[0mhere": b"no json here",
+        # Gate run 2. An ESC before the payload that starts no code: the capture
+        # comes back whole, and the bracket behind the ESC starts nothing.
+        b"\x1b[]": b"\x1b[]",
+        b"\x1b[[1]": b"\x1b[[1]",
+        b'\x1b{"a": 1}': b'\x1b{"a": 1}',
+        b"\x1b][1]": b"\x1b][1]",
+        b'banner \x1b(B\x1b[0m{"a":\x1b[0m 1}': b'banner \x1b(B\x1b[0m{"a":\x1b[0m 1}',
+        b'\x1b[0m\x1b[ {"a": 1}': b'\x1b[0m\x1b[ {"a": 1}',
+        b"text \x1b(B and \x1b[0mno json": b"text \x1b(B and no json",
+        # Not UTF-8: nothing is removed and nothing is left off.
+        '\ufeff{"a": "\u5b1b\u6d30"}'.encode("utf-16-le"):
+            '\ufeff{"a": "\u5b1b\u6d30"}'.encode("utf-16-le"),
+        'log {"a": 1, "\\"": [\u5b1b\u6d30]}'.encode("utf-16-be"):
+            'log {"a": 1, "\\"": [\u5b1b\u6d30]}'.encode("utf-16-be"),
+        b'log\x00\x1b[0m{"a":\x1b[0m 1}': b'log\x00\x1b[0m{"a":\x1b[0m 1}',
+        b"\xff\xfe\x1b[0m{}": b"\xff\xfe\x1b[0m{}",
         b"": b"",
     }
 
@@ -544,8 +715,25 @@ class TestThePayloadFunction(unittest.TestCase):
             for payload in (got, expected, base.json_payload(got)):
                 self.assertFalse(parses(payload), raw)
         self.assertGreater(agreed, 10000)
-        self.assertGreater(strays, 10000)
+        self.assertGreater(strays, 5000)
         self.assertGreater(differed, 100)
+
+    def test_a_capture_with_a_nul_or_a_utf16_mark_comes_back_itself(self):
+        rng = random.Random(38552)
+        atoms = [b'"', b"\x1b[0m", b"\x1b[", b"\x1b", b"[", b"{", b"}", b",", b"a",
+                 b"m", b" ", b"\x00", b"\xff\xfe", b"\xfe\xff", b"\xff", b"\xfe"]
+        other = touched = 0
+        for _ in range(20000):
+            raw = b"".join(rng.choice(atoms) for _ in range(rng.randrange(0, 12)))
+            got = base.json_payload(raw)
+            self.assertEqual(_reference(raw), got, raw)
+            if b"\x00" in raw or raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                other += 1
+                self.assertIs(raw, got)
+            else:
+                touched += got != raw
+        self.assertGreater(other, 5000)
+        self.assertGreater(touched, 2000)
 
     def test_a_string_of_a_capture_that_parses_is_the_raw_captures_own(self):
         """Every string the parsed payload holds stands, byte for byte and between

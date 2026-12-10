@@ -1,5 +1,6 @@
 """bundler-audit adapter for Ruby dependency CVEs."""
 from __future__ import annotations
+import json
 import os
 import re
 import sys
@@ -19,6 +20,15 @@ _BLOCK_RE = re.compile(
     r"Solution:\s*(?P<solution>[^\n]+)",
     re.VERBOSE,
 )
+
+
+_NOT_A_REPORT = "bundler-audit: expected an object with a results array"
+
+
+def _no_number(_digits: str) -> int:
+    """A JSON number is not converted: only whether the capture is JSON is asked,
+    and a long enough run of digits fails `int` with the same error as bad JSON."""
+    return 0
 
 
 #: #3773: the OSV name of the one ecosystem bundler-audit audits (an assumption its
@@ -99,17 +109,23 @@ class BundlerAuditAdapter:
             return run_tool(json_cmd, timeout=300, cwd=scratch)
 
     def parse(self, raw: bytes, group: str) -> list[dict]:
-        # #3852: the text reading is for a capture that is not JSON at all, one
-        # with no `{` or `[` for `json_payload` to start at. A capture that
-        # starts as JSON and does not parse (a raw ESC inside a string, say) is
-        # NOT handed to the text reader: that reads no advisory in it, and the
+        # #3852: the text reading is for a capture that is not JSON at all: no
+        # `{` or `[` anywhere in its payload, and no JSON scalar either. A capture
+        # that starts as JSON and does not parse (a raw ESC inside a string, say)
+        # is NOT handed to the text reader: that reads no advisory in it, and the
         # capture would count as a clean run. It fails here instead, and so does
-        # JSON that is not a report.
-        if json_payload(raw)[:1] not in (b"{", b"["):
-            return self._parse_text(raw.decode("utf-8", errors="replace"), group, raw)
+        # any JSON that is not a report: an array, `null`, `true`, a number, a
+        # string, an object with no `results` array.
+        payload = json_payload(raw)
+        if b"{" not in payload and b"[" not in payload:
+            try:
+                json.loads(payload, parse_int=_no_number, parse_float=_no_number)
+            except ValueError:
+                return self._parse_text(raw.decode("utf-8", errors="replace"), group, raw)
+            raise ValueError(_NOT_A_REPORT)
         data = parse_json_bytes(raw)
         if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-            raise ValueError("bundler-audit: expected an object with a results array")
+            raise ValueError(_NOT_A_REPORT)
         return self._parse_json(data, group)
 
     def _parse_json(self, data: dict, group: str) -> list[dict]:

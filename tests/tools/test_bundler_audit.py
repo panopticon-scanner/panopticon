@@ -206,7 +206,8 @@ class TestBundlerAuditAdapter(unittest.TestCase):
         adapter = ba.BundlerAuditAdapter()
         for raw in (b'{"results": [{"gem": {"name": "\x1b[31mrack"}}]}',
                     BUNDLE_AUDIT_JSON_SAMPLE.rstrip()[:-1], b"banner\n{", b"[]", b"{}",
-                    b'{"results": null}', b'{"results": {}}'):
+                    b'{"results": null}', b'{"results": {}}',
+                    b"null", b"true", b"42", b'"No vulnerabilities found"', b"\x1b[]"):
             with self.subTest(raw=raw[:40]):
                 with self.assertRaises(ValueError):
                     adapter.parse(raw, "g1")
