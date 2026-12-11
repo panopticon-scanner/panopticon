@@ -471,13 +471,16 @@ def end_retries(review_root, checkpoint, entries, errors):
     that cannot change: that is how an oversized advisor used all three and
     reported a launch error.
 
-    For a `review` or `verify` entry, the cell/stage's remaining dispatches are
-    spent here, in one write, so the phase reads it as exhausted
+    For a `review` or `verify` entry, its cell, stage or tool item is closed for
+    good (`budget.make_final`), in one write, so the phase reads it as exhausted
     (`review._cell_exhausted`, `verify._verify_exhausted`) and never emits it
-    again. The gap is then disclosed exactly as any exhausted cell's is. The parts
-    of a chunked verify cell share one budget, so one part that cannot fit ends
-    the cell's retries for all of them: a part is only that large when ONE claim
-    with the menu is over the budget, which no retry repairs either.
+    again. The gap is then disclosed exactly as any exhausted cell's is. The
+    dispatch counter is left as it is: it was filled to its cap here once, and a
+    sibling's refund or a pause's give-back lowered it again, and a hand-out mark a
+    killed process left overrode it. The parts of a chunked verify cell share one
+    budget, so one part that cannot fit ends the cell for all of them: a part is
+    only that large when ONE claim with the menu is over the budget, which no retry
+    repairs either.
 
     Any other checkpoint has no such budget, and nothing downstream that would
     disclose the gap; the run stops with the failure's own name. `errors` maps an
@@ -486,27 +489,22 @@ def end_retries(review_root, checkpoint, entries, errors):
     if not entries:
         return None
     if checkpoint == "verify":
-        path, cap, what = (runio._pano(review_root, verify._VERIFY_ATTEMPTS_FILE),
-                           verify._MAX_VERIFY_ATTEMPTS, verify._VERIFY_ATTEMPTS_WHAT)
-        key_of = verify._dispatch_key
+        key_of = verify._budget_key
     elif checkpoint == "review":
-        path, cap, what = (runio._pano(review_root, review._ATTEMPTS_FILE),
-                           review.MAX_CELL_ATTEMPTS, review._ATTEMPTS_WHAT)
-
-        def key_of(entry):
-            return (review._cell_key(entry["group"], entry["domain"])
-                    if entry.get("group") and entry.get("domain") else None)
+        key_of = review._budget_key
     else:
         def key_of(entry):
             return None
+
+    def why(entry):
+        return redact.redact(str((errors or {}).get(entry.get("id"))))
     unbudgeted = [e for e in entries if key_of(e) is None]
     if unbudgeted:
-        first = unbudgeted[0].get("id")
-        return PROMPT_TOO_LARGE_STOP % (first, redact.redact(str((errors or {}).get(first))))
-    keys = list(dict.fromkeys(key_of(e) for e in entries))
-    owed = [key for key in keys
-            for _ in range(max(cap - budget.count(path, key, what), 0))]
-    budget.bump_many(path, owed, what)
+        return PROMPT_TOO_LARGE_STOP % (unbudgeted[0].get("id"), why(unbudgeted[0]))
+    reasons: dict = {}
+    for entry in entries:
+        reasons.setdefault(key_of(entry), "%s: %s" % (entry.get("id"), why(entry)))
+    budget.make_final(review_root, reasons)
     return None
 
 

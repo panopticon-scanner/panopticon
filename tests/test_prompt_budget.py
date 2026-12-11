@@ -10,6 +10,8 @@ and was retried until the cell's three attempts were gone.
 Fake launchers only: no host CLI is run.
 """
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -38,7 +40,9 @@ import scripts.runners.gemini as gemini_runner
 import scripts.runners.kimi as kimi_runner
 import scripts.synth.verdict_scope as verdict_scope
 import scripts.runners.outage as outage
-from tests.orchestrate_helpers import FakeRunner, LoopCase
+import scripts.loop_setup as loop_setup
+from tests._test_helpers import dead_pid
+from tests.orchestrate_helpers import FakeRunner, LoopCase, Replies, _HeadlessLoopCase
 
 #: One argument's limit (Linux `MAX_ARG_STRLEN` less the NUL; the issue's figure).
 ONE_ARGUMENT = 131071
@@ -756,15 +760,76 @@ class TestPromptTooLargeIsFinal(_Cell):
         budget.handouts_ended(self.root, entries)             # as the loop does on landing
         self.assertIsNone(persist.end_retries(self.root, "verify", entries,
                                               {entries[0]["id"]: "prompt-too-large: x"}))
-        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+        # Its own record, and the dispatch count says what was dispatched: one.
+        self.assertEqual({"verify:app/COD/primary": "%s: prompt-too-large: x" % entries[0]["id"]},
+                         self.attempts(budget.FINAL_FILE))
+        self.assertEqual(1, self.attempts()["app/COD/primary"])
         self.assertTrue(verify._verify_cell_done(self.root, _manifest("kimi"), "app", "COD",
                                                  "primary"))
         # The phase never emits it again.
         self.assertEqual([], [e for e in self.dispatch("kimi")
                               if e.get("stage") == "primary"])
-        # Called again, it charges nothing more.
+        # Called again, it writes nothing more, and the first reason stands.
+        before = os.stat(runio._pano(self.root, budget.FINAL_FILE)).st_mtime_ns
+        persist.end_retries(self.root, "verify", entries, {entries[0]["id"]: "another"})
+        self.assertEqual(before, os.stat(runio._pano(self.root, budget.FINAL_FILE)).st_mtime_ns)
+        self.assertEqual(1, self.attempts()["app/COD/primary"])
+
+    def test_no_refund_and_no_mark_reopens_it(self):
+        """Gate run 2, item 3. The retries were ended by filling the counter to its
+        cap. A sibling's refund lowered it again, and a hand-out mark a killed
+        process left read as a dispatch that had not ended; each reopened the cell."""
+        entries = self.dispatch("kimi")
         persist.end_retries(self.root, "verify", entries, {})
-        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+        # The mark is still there: the process died before clearing it.
+        self.assertTrue(budget.outstanding(self.root, "verify:app/COD/primary"))
+        self.assertTrue(verify._verify_exhausted(self.root, "app/COD/primary"))
+        # A pause that never launched a sibling, then an outage: two give-backs.
+        persist.rollback_markers(self.root, "verify", entries)
+        persist.rollback_markers(self.root, "verify", entries)
+        self.assertEqual(0, self.attempts()["app/COD/primary"])
+        self.assertTrue(verify._verify_exhausted(self.root, "app/COD/primary"))
+        self.assertEqual([], [e for e in self.dispatch("kimi")
+                              if e.get("stage") == "primary"])
+
+    def test_a_review_cell_is_not_reopened_either(self):
+        entry = {"id": "review-app-COD", "group": "app", "domain": "COD",
+                 "out_file": os.path.join(self.root, "nowhere.json")}
+        review._record_attempts(self.root, [review._cell_key("app", "COD")])
+        budget.mark_handouts(self.root, [entry], [entry], review._budget_key)
+        self.assertTrue(budget.outstanding(self.root, "review:" + review._cell_key("app", "COD")))
+        persist.end_retries(self.root, "review", [entry], {})
+        self.assertTrue(review._cell_exhausted(self.root, "app", "COD"))
+        persist.rollback_markers(self.root, "review", [entry])
+        self.assertTrue(review._cell_exhausted(self.root, "app", "COD"))
+
+    def test_a_reset_reopens_it(self):
+        import scripts.phases.run_artifacts as run_artifacts
+        self.assertIn(budget.FINAL_FILE, run_artifacts._RESET_GLOBS)
+
+    def test_a_record_that_cannot_be_read_refuses(self):
+        for planted in ('{"verify:app/COD/primary": ""}', '{"verify:app/COD/primary": 3}',
+                        '{"verify:app/COD/primary": null}', "[]", "{"):
+            with self.subTest(planted=planted):
+                with open(runio._pano(self.root, budget.FINAL_FILE), "w", encoding="utf-8") as fh:
+                    fh.write(planted)
+                with self.assertRaises(runio.DriverError) as refused:
+                    verify._verify_exhausted(self.root, "app/COD/primary")
+                self.assertIn("--reset", str(refused.exception))
+                with self.assertRaises(runio.DriverError):
+                    review._cell_exhausted(self.root, "app", "COD")
+
+    def test_a_budget_is_closed_with_a_name_and_a_reason(self):
+        for reasons in ({"": "why"}, {"verify:x": ""}, {"verify:x": None}, {7: "why"}):
+            with self.subTest(reasons=reasons):
+                with self.assertRaises(ValueError):
+                    budget.make_final(self.root, reasons)
+        self.assertEqual({}, self.attempts(budget.FINAL_FILE))
+        self.assertEqual(["a"], budget.make_final(self.root, {"a": "first"}))
+        self.assertEqual(["b"], budget.make_final(self.root, {"a": "second", "b": "why"}))
+        self.assertEqual({"a": "first", "b": "why"}, self.attempts(budget.FINAL_FILE))
+        self.assertTrue(budget.is_final(self.root, "a"))
+        self.assertFalse(budget.is_final(self.root, "c"))
 
     def test_several_refused_parts_of_one_cell_spend_its_budget_once(self):
         """Gate run 1, item 5: the parts of a cell share one budget. Three refused
@@ -775,20 +840,26 @@ class TestPromptTooLargeIsFinal(_Cell):
         self.assertEqual(3, len(entries))
         self.assertEqual({"app/COD/primary"}, {verify._dispatch_key(e) for e in entries})
         self.assertEqual(1, self.attempts()["app/COD/primary"])
-        self.assertIsNone(persist.end_retries(self.root, "verify", entries, {}))
-        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+        self.assertIsNone(persist.end_retries(
+            self.root, "verify", entries, {e["id"]: "why " + e["id"] for e in entries}))
+        # One record for the cell, with the first part's reason.
+        self.assertEqual({"verify:app/COD/primary": "%s: why %s" % ((entries[0]["id"],) * 2)},
+                         self.attempts(budget.FINAL_FILE))
         # And as the loop calls it: once for each part as it lands.
         for entry in entries:
             self.assertIsNone(persist.end_retries(self.root, "verify", [entry], {}))
-        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+        self.assertEqual(["verify:app/COD/primary"], list(self.attempts(budget.FINAL_FILE)))
+        self.assertEqual(1, self.attempts()["app/COD/primary"])
 
     def test_a_review_cell_is_exhausted(self):
         entry = {"id": "review-app-COD", "group": "app", "domain": "COD"}
         self.assertFalse(review._cell_exhausted(self.root, "app", "COD"))
         self.assertIsNone(persist.end_retries(self.root, "review", [entry], {}))
-        self.assertEqual(review.MAX_CELL_ATTEMPTS,
-                         self.attempts(review._ATTEMPTS_FILE)[review._cell_key("app", "COD")])
+        self.assertEqual(["review:" + review._cell_key("app", "COD")],
+                         list(self.attempts(budget.FINAL_FILE)))
+        self.assertEqual({}, self.attempts(review._ATTEMPTS_FILE))
         self.assertTrue(review._cell_exhausted(self.root, "app", "COD"))
+        self.assertFalse(review._cell_exhausted(self.root, "app", "SEC"))
 
     def test_an_entry_with_no_retry_budget_stops_the_run_by_name(self):
         why = "prompt-too-large: the prompt is 9 bytes"
@@ -804,6 +875,43 @@ class TestPromptTooLargeIsFinal(_Cell):
     def test_nothing_to_end(self):
         self.assertIsNone(persist.end_retries(self.root, "verify", [], {}))
         self.assertEqual({}, self.attempts())
+        self.assertEqual({}, self.attempts(budget.FINAL_FILE))
+
+    def test_what_is_not_an_entry_is_ignored(self):
+        """Gate run 2, item 4 (E02): an item that is not an entry names no budget
+        and no id, so it neither closes anything nor stops the run."""
+        for checkpoint in ("verify", "review", "scout", None):
+            with self.subTest(checkpoint=checkpoint):
+                self.assertIsNone(persist.end_retries(
+                    self.root, checkpoint, ["not-an-entry", None, 7, ["x"]], {}))
+        self.assertEqual({}, self.attempts(budget.FINAL_FILE))
+        # Beside a real one, only the real one counts.
+        entry = {"id": "review-app-COD", "group": "app", "domain": "COD"}
+        self.assertIsNone(persist.end_retries(self.root, "review", ["not-an-entry", entry], {}))
+        self.assertEqual(["review:" + review._cell_key("app", "COD")],
+                         list(self.attempts(budget.FINAL_FILE)))
+
+    def test_an_entry_without_a_whole_cell_has_no_budget(self):
+        """Gate run 2, item 4 (E05): a null or missing group, domain or stage is not
+        a cell. Such an entry stops the run by name; it never closes a cell whose
+        name was made from `None`."""
+        cases = (("review", {"id": "r1", "group": "app", "domain": None}),
+                 ("review", {"id": "r2", "group": None, "domain": "COD"}),
+                 ("review", {"id": "r3", "group": "app"}),
+                 ("review", {"id": "r4", "group": "", "domain": "COD"}),
+                 ("verify", {"id": "v1", "group": "app", "domain": None, "stage": "primary"}),
+                 ("verify", {"id": "v2", "group": "app", "domain": "COD", "stage": None}),
+                 ("verify", {"id": "v3", "group": None, "domain": "COD", "stage": "primary"}))
+        for checkpoint, entry in cases:
+            with self.subTest(entry=entry):
+                stop = persist.end_retries(self.root, checkpoint, [entry], {entry["id"]: "why"})
+                self.assertIn("entry %s was not launched: why" % entry["id"], stop)
+        self.assertEqual({}, self.attempts(budget.FINAL_FILE))
+        self.assertEqual({}, self.attempts(review._ATTEMPTS_FILE))
+        # One such entry beside a real cell stops the run and closes nothing.
+        real = {"id": "review-app-COD", "group": "app", "domain": "COD"}
+        self.assertIn("r1", persist.end_retries(self.root, "review", [real, cases[0][1]], {}))
+        self.assertEqual({}, self.attempts(budget.FINAL_FILE))
 
 
 class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
@@ -823,8 +931,8 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
             return base.refuse_oversized_prompt(
                 "kimi", dict(entry, prompt="x" * (prompt_budget.ARGV_BUDGET_BYTES + 1)))
 
-    def loop(self, runner):
-        d, floor = self._repo()
+    def loop(self, runner, floor=("SEC",)):
+        d, floor = self._repo(floor)
         slept, real = [], outage.FailureTally.pause_before_launch
 
         def recording(tally, mode, pending, sleep=None, jitter=None):
@@ -850,8 +958,8 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         self.assertTrue(mine[0]["error"].startswith("prompt-too-large: "))
         self.assertFalse(mine[0]["ok"])
         self.assertIs(False, mine[0]["launched"])
-        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS,
-                         verify._verify_attempts(d, "app", "SEC", "primary"))
+        self.assertTrue(budget.is_final(d, "verify:app/SEC/primary"))
+        self.assertEqual(1, verify._verify_attempts(d, "app", "SEC", "primary"))
 
     def test_a_review_entry_is_launched_once_too(self):
         runner = self.Oversized()
@@ -885,12 +993,12 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         def recording(entry, result, timing, run_dir, *rest):
             if entry["id"] == runner.ENTRY:
                 root = run_dir.split(os.sep + ".panopticon" + os.sep)[0]
-                at_the_row.append(verify._verify_attempts(root, "app", "SEC", "primary"))
+                at_the_row.append(budget.is_final(root, "verify:app/SEC/primary"))
             return real(entry, result, timing, run_dir, *rest)
         with mock.patch.object(loop_batch, "record_entry", recording):
             _d, status, _slept, _rows = self.loop(runner)
         self.assertEqual("complete", status["status"], status)
-        self.assertEqual([verify._MAX_VERIFY_ATTEMPTS], at_the_row)
+        self.assertEqual([True], at_the_row)
 
     def test_a_host_that_says_the_words_is_retried_as_any_failed_launch(self):
         """Gate run 1, item 3: `launched` is True and no typed field is set, so
@@ -909,6 +1017,28 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         self.assertEqual([2.0], slept)
         self.assertLess(verify._verify_attempts(d, "app", "SEC", "primary"),
                         verify._MAX_VERIFY_ATTEMPTS)
+        self.assertFalse(budget.is_final(d, "verify:app/SEC/primary"))
+
+    def test_every_returned_entry_is_recorded_when_the_retries_cannot_be_ended(self):
+        """Gate run 2, item 1. Ending the retries can fail for any reason the disk
+        has (`OSError`), not only a record that will not parse. Whatever it is, it
+        must not leave the loop that records results: the batch's stream is
+        abandoned there, and the refused entry and every peer still to be yielded
+        lose their rows. Caught as `ValueError` only, 12 returned entries kept 7."""
+        floor = ("SEC", "ACC", "ARC", "TST")
+        runner = self.Oversized()
+        runner.ENTRY = "review-app-SEC"
+        with mock.patch.object(persist, "end_retries",
+                               side_effect=OSError(28, "No space left on device")):
+            _d, status, _slept, rows = self.loop(runner, floor)
+        self.assertEqual("error", status["status"], status)
+        self.assertIn("entry review-app-SEC is prompt-too-large and its retries could not "
+                      "be ended: OSError", status["message"])
+        self.assertEqual(sorted("review-app-%s" % x for x in floor), sorted(runner.launched))
+        self.assertEqual(sorted(runner.launched), sorted(row["entry_id"] for row in rows))
+        (mine,) = [row for row in rows if row["entry_id"] == runner.ENTRY]
+        self.assertTrue(mine["error"].startswith("prompt-too-large: "))
+        self.assertEqual(3, sum(bool(row["ok"]) for row in rows))
 
     def test_an_ordinary_failed_launch_is_still_retried(self):
         """Control: the loop ends retries for this failure's name and no other."""
@@ -924,6 +1054,175 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         self.assertEqual("complete", status["status"], status)
         self.assertEqual(2, runner.launched.count("verify-app-SEC-primary"))
         self.assertEqual([2.0], slept)
+
+
+class _ThreeClaims(Replies):
+    """A review cell of three claims, so its advisor has three parts at one claim each."""
+
+    def findings(self, entry):
+        (one,) = super().findings(entry)
+        return [dict(one, title="issue %d" % i, description="a schema-valid test finding %d" % i,
+                     location={"file": "src/app.py", "line_start": 1 + i % 2})
+                for i in range(3)]
+
+
+class _Killed(BaseException):
+    """The process is gone: no handler in the loop sees it."""
+
+
+class TestARefusedPartStaysRefused(_HeadlessLoopCase):
+    """Gate run 2, item 3, through the whole loop. An advisor cell in three parts
+    that share one budget; one part is refused as `prompt-too-large`. Whatever then
+    happens to its siblings, and whenever the process stops, that part is launched
+    once and has one row."""
+
+    PARTS = ["verify-app-SEC-primary", "verify-app-SEC-primary-part1",
+             "verify-app-SEC-primary-part2"]
+
+    class Runner(FakeRunner):
+        refused: str = ""
+        quota: str = ""
+        pause = None
+
+        def run_entry(self, entry, env):
+            eid = entry["id"]
+            if eid == self.refused:
+                self.launched.append(eid)
+                if self.pause is not None:
+                    self.pause.event.set()       # as the SIGUSR1 handler does
+                return base.refuse_oversized_prompt(
+                    "kimi", dict(entry, prompt="x" * (prompt_budget.ARGV_BUDGET_BYTES + 1)))
+            if eid == self.quota and not self.launched.count(eid):
+                self.launched.append(eid)
+                return self._fault(entry, "outage")
+            return super().run_entry(entry, env)
+
+    def setUp(self):
+        capped = mock.patch.object(verify, "_CELL_CLAIMS_CAP", 1)
+        capped.start()
+        self.addCleanup(capped.stop)
+
+    def runner(self, **fields):
+        runner = self.Runner(replies=_ThreeClaims())
+        for name, value in fields.items():
+            setattr(runner, name, value)
+        return runner
+
+    def run_loop(self, d, floor, runner, pause=None, seed=True):
+        args = self._args(d, "--concurrency", "1")
+        with mock.patch.object(orchestrate, "_after_first_run",
+                               side_effect=lambda rr: seed and self._seed_coverage(rr, floor)), \
+                mock.patch("scripts.runners.base.runner_for", return_value=runner), \
+                mock.patch.object(outage.FailureTally, "pause_before_launch",
+                                  lambda *a, **k: None), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return orchestrate.loop(args, pause=pause or loop_setup.PauseRequest())
+
+    def refusals(self, d, entry_id):
+        rows = []
+        for folder, _dirs, files in os.walk(os.path.join(d, ".panopticon")):
+            for name in files:
+                if name == "dispatch-ledger.jsonl":
+                    with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                        rows += [json.loads(line) for line in fh if line.strip()]
+        return [row for row in rows if row.get("entry_id") == entry_id
+                and str(row.get("error")).startswith("prompt-too-large: ")]
+
+    def once(self, d, runner):
+        self.assertEqual(1, runner.launched.count(runner.refused), runner.launched)
+        self.assertEqual(1, len(self.refusals(d, runner.refused)))
+        self.assertTrue(budget.is_final(d, "verify:app/SEC/primary"))
+
+    def test_the_cell_has_three_parts(self):
+        d, floor = self._repo()
+        runner = self.runner()
+        self.assertEqual("complete", self.run_loop(d, floor, runner)["status"])
+        self.assertEqual(self.PARTS, sorted(e for e in runner.launched
+                                            if e.startswith("verify-app-SEC-primary")))
+
+    def test_a_pause_that_leaves_a_sibling_unlaunched(self):
+        d, floor = self._repo()
+        pause = loop_setup.PauseRequest()
+        runner = self.runner(refused=self.PARTS[0], pause=pause)
+        status = self.run_loop(d, floor, runner, pause)
+        self.assertEqual("paused", status["status"], status)
+        self.assertEqual([self.PARTS[0]], [e for e in runner.launched if e.startswith("verify-")])
+        # The two parts never launched were given their dispatch back.
+        self.assertEqual(0, verify._verify_attempts(d, "app", "SEC", "primary"))
+        self.once(d, runner)
+        runner.pause = None
+        status = self.run_loop(d, floor, runner, seed=False)
+        self.assertEqual("complete", status["status"], status)
+        self.once(d, runner)
+
+    def test_a_sibling_whose_quota_failure_is_refunded(self):
+        d, floor = self._repo()
+        runner = self.runner(refused=self.PARTS[0], quota=self.PARTS[1])
+        first = self.run_loop(d, floor, runner)
+        self.assertIn(first["status"], ("paused", "complete"), first)
+        self.assertEqual(1, runner.launched.count(self.PARTS[1]))
+        self.assertLessEqual(verify._verify_attempts(d, "app", "SEC", "primary"), 1)
+        self.once(d, runner)
+        if first["status"] == "paused":
+            status = self.run_loop(d, floor, runner, seed=False)
+            self.assertEqual("complete", status["status"], status)
+        self.once(d, runner)
+
+    def test_a_process_killed_after_the_row(self):
+        d, floor = self._repo()
+        runner = self.runner(refused=self.PARTS[0])
+        real = budget.handouts_ended
+
+        def killed(review_root, entries):
+            if [e.get("id") for e in entries] == [runner.refused]:
+                raise _Killed()
+            return real(review_root, entries)
+        with mock.patch.object(budget, "handouts_ended", killed):
+            with self.assertRaises(_Killed):
+                self.run_loop(d, floor, runner)
+        # The row is written, and the hand-out mark was never cleared.
+        self.assertEqual(1, len(self.refusals(d, runner.refused)))
+        self.assertTrue(budget.outstanding(d, "verify:app/SEC/primary"))
+        self._stamp_crash_owner(runner.run_dir, pid=dead_pid())
+        status = self.run_loop(d, floor, runner, seed=False)
+        self.assertEqual("complete", status["status"], status)
+        self.once(d, runner)
+
+
+class TestTheBackupRoundIsBuiltWithTheGuide(_Cell):
+    """Gate run 2, item 5. `_sized_parts` sizes a cell's parts from the prompts its
+    builder returns. The backup round's builder must render the prompt that is
+    launched: the one with the guide's path in it."""
+
+    def test_the_backup_builder_passes_the_guide_path(self):
+        self.cell(_claims(2, "short"))
+        seen = []
+        real = verify._verify_entry
+
+        def recording(*args, **kwargs):
+            seen.append((args[8] if len(args) > 8 else kwargs.get("stage"),
+                         kwargs.get("guide_path")))
+            return real(*args, **kwargs)
+        with (mock.patch.object(verify, "_verify_entry", recording),
+              mock.patch.object(verify, "_cell_backup_findings",
+                                lambda root, manifest, group, domain: self.loaded()),
+              mock.patch("scripts.dispatch.registered_agent_name",
+                         return_value="panopticon-domain-advisor")):
+            guide = review._ensure_ocrdb_guide(self.root, self.bundle)
+            result = verify._verify_backup_execute(self.root, _manifest("kimi"), "kimi",
+                                                   self.bundle, guide_path=guide)
+        self.assertEqual("checkpoint", result.kind)
+        self.assertTrue(guide and os.path.isabs(guide))
+        backups = [passed for stage, passed in seen if stage == "backup"]
+        self.assertTrue(backups)
+        self.assertEqual({guide}, set(backups), seen)
+        with open(runio._pano(self.root, "dispatch-request.json"), encoding="utf-8") as fh:
+            entries = json.load(fh)["entries"]
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertEqual("backup", entry["stage"])
+            self.assertIn(guide, entry["prompt"])
 
 
 if __name__ == "__main__":

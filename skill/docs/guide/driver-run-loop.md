@@ -796,11 +796,14 @@ on Claude hooks, and always uses the return-persist path.
   that loop (#2506). **A prompt over its host's byte budget is not one of these (#3861):** it is
   refused before launch as `prompt-too-large`, with the prompt's size and the budget in the row's
   `error` and `launched: false`, and it is never retried, since the next dispatch would build the
-  same prompt. A `review` or `verify` entry's remaining dispatches are spent at once, so the cell is
-  disclosed as any exhausted cell is and the run goes on; an entry of any other checkpoint ends the
+  same prompt. A `review` or `verify` entry's cell is closed for good in a record of its own
+  (`.panopticon/dispatch-final.json`), which a sibling's refund, a pause and a resume all leave
+  alone and `--reset` clears, so the cell is disclosed as any exhausted cell is and the run goes
+  on; an entry of any other checkpoint ends the
   loop `error`, naming it. The budget is 1 MiB where the host CLI reads its prompt on stdin (claude,
-  codex, gemini) and 96 KiB where it is one command-line argument (kimi, agy; one argument holds
-  131,071 bytes). An advisor's claims are split into smaller, equal parts until each part's prompt
+  codex, gemini) and 96 KiB where it is one command-line argument (kimi, agy; on Linux one argument holds
+  131,071 bytes, `MAX_ARG_STRLEN`, and macOS takes larger ones, but the budget is the same
+  everywhere). An advisor's claims are split into smaller, equal parts until each part's prompt
   fits with about 3 KB to spare for a retry's note, so this is only reached when the menu and one
   claim are over the budget. The size counted is the text as the host is handed it, and only the
   runner's own refusal ends the retries: a host that prints `prompt-too-large` itself failed a

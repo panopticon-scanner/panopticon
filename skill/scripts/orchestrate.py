@@ -144,16 +144,19 @@ def _end_retries_if_too_large(review_root, namespace, req, entry, result):
     A host that prints the same words failed a launch, and is retried.
 
     Called BEFORE the entry's ledger row is written. The next dispatch would
-    build the same prompt, so the cell's remaining retries are spent now
-    (`persist.end_retries`). Done after the batch closed, a process killed in
-    between left the refusal in the ledger and the cell still owed its retries,
-    and the resume dispatched it to be refused a second time. In this order a
-    kill between the two leaves the retries spent and no row; the recovery then
-    refunds the one attempt it refunds any entry it cannot prove landed, and the
-    one dispatch that follows writes the row.
+    build the same prompt, so the cell is closed for good now
+    (`persist.end_retries`, `budget.make_final`). Done after the batch closed, a
+    process killed in between left the refusal in the ledger and the cell still
+    open, and the resume dispatched it to be refused a second time. In this
+    order a part has at most one such row. A kill between the two leaves the cell
+    closed and no row: it is disclosed as an exhausted cell, and the reason is in
+    the record and not in the ledger.
 
     An entry with no retry budget of its own cannot be made final, so the run
-    stops and names it. A budget that cannot be read stops it the same way."""
+    stops and names it. A record that cannot be read or written stops it the
+    same way, whatever the failure: the handler is broad on purpose, because
+    anything it lets through abandons the batch's stream, and every entry
+    still to be yielded would go unrecorded."""
     if not runners_base.is_oversized_refusal(result):
         return []
     eid = entry.get("id")

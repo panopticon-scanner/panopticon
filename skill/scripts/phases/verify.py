@@ -327,7 +327,10 @@ def _give_back_verify_dispatch(review_root, entries):
 
 def _verify_exhausted(review_root, key):
     """This cell/stage or tool item has spent every dispatch its budget allows, and the
-    last of them has ended (#3740: one still handed out has not failed)."""
+    last of them has ended (#3740: one still handed out has not failed). Or it was
+    closed for good (#3861: a prompt too large to launch), whatever those two say."""
+    if budget.is_final(review_root, _BUDGET + key):
+        return True
     return (budget.count(runio._pano(review_root, _VERIFY_ATTEMPTS_FILE), key,
                          _VERIFY_ATTEMPTS_WHAT) >= _MAX_VERIFY_ATTEMPTS
             and not budget.outstanding(review_root, _BUDGET + key))

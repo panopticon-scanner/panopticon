@@ -1,9 +1,10 @@
 """How a host CLI is handed its prompt, and how large the prompt may be (#3861).
 
 The claude, gemini, kimi and agy runners passed the whole prompt as ONE
-command-line argument. One argument holds at most 131,071 bytes (Linux
-`MAX_ARG_STRLEN` is 32 pages, and the issue measured the same figure on macOS).
-A larger one fails in `execve` with `E2BIG`, which the runners reported as a
+command-line argument. On Linux one argument holds at most 131,071 bytes
+(`MAX_ARG_STRLEN` is 32 pages). That limit is Linux's: macOS has no per-argument
+limit of that size, and a 163,840-byte argument launched there (gate run 2). On
+Linux a larger one fails in `execve` with `E2BIG`, which the runners reported as a
 failed launch ("could not launch claude: Argument list too long"). Every retry
 rebuilt the same prompt, so an advisor's three attempts were all spent on it,
 and nothing said it was a matter of size.
@@ -30,7 +31,8 @@ import re
 ARGV = "argv"
 STDIN = "stdin"
 
-# One argument's limit is 131,071 bytes. 96 KiB leaves a quarter of that as
+# One argument's limit on Linux is 131,071 bytes, and the budget is the same on
+# every platform, so a run splits its parts alike wherever it is. 96 KiB leaves a quarter of that as
 # headroom: a budget set at the limit itself would make any byte a runner adds
 # between this measurement and the launch a failed launch again.
 ARGV_BUDGET_BYTES = 96 * 1024
