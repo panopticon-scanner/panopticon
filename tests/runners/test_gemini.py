@@ -595,10 +595,15 @@ class TestRunEntry(unittest.TestCase):
                     "    json.dump({'argv': sys.argv[1:], 'stdin': text}, fh)\n"
                     "print(%r)\n" % (seen_path, ENVELOPE))
 
-            def launcher(cmd, **kw):
-                kw.pop("cwd", None)
-                return subprocess.run([sys.executable, "-c", fake] + list(cmd[-2:]), **kw)
-            res = self._run_prepared(launcher, _entry(True, prompt=prompt))
+            # Through the runner's own launcher (`children.launch`): no launcher is
+            # passed, and only the argv's head is swapped for the stand-in.
+            real_command = gemini_runner.Runner.command
+
+            def command(runner, entry, model=None):
+                return [sys.executable, "-c", fake] + real_command(runner, entry, model)[-2:]
+            with mock.patch.object(gemini_runner, "DEFAULT_RUNNER", None), \
+                    mock.patch.object(gemini_runner.Runner, "command", command):
+                res = self._run_prepared(None, _entry(True, prompt=prompt))
             self.assertTrue(res.ok, res.error)
             with open(seen_path, encoding="utf-8") as fh:
                 seen = json.load(fh)
