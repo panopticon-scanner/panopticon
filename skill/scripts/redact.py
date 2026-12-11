@@ -320,25 +320,35 @@ def masked(text):
     return MASK in text or redact(text) != text
 
 
-# Operator excerpts may discard the remainder of a capture; structured/general
-# redaction above must preserve it. Bound work before scanning, never start at
-# the tail: a key's opening delimiter may be far before the displayed suffix.
-_DIAGNOSTIC_SCAN_LIMIT = 4 * 1024 * 1024
+# What is about to be CUT may discard the remainder of a capture; structured/general
+# redaction above must preserve it. Never start at the tail: a key's opening
+# delimiter may be far before the displayed suffix.
 _DIAGNOSTIC_PEM = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----")
 _DIAGNOSTIC_PARTIAL_PEM = re.compile(r"-----BEGIN[A-Z -]*$")
 
 
-def redact_diagnostic(text, limit: int, *, tail: bool = False) -> str:
-    """Redact a bounded operator excerpt, then select its head or tail.
+def redact_before_cut(text) -> str:
+    """`text` as it has to be BEFORE anything cuts it: redacted whole, with nothing
+    kept from a private-key header that has no end.
 
-    Scan at most the first 4 MiB of characters, even for tail excerpts. A
-    private-key header surviving complete-token redaction denotes an incomplete
-    or overlong key: discard everything from it onward. Partial headers at the
-    scan horizon are discarded too; no unscanned suffix is ever published.
+    NOTHING IS CUT BEFORE IT HAS BEEN REDACTED WHOLE (#3864). Every pattern knows a
+    credential by all of it: a key by its length, a JWT by its third segment, a URL's
+    password by the `@` after it, a private key by its END line. A cut through one
+    leaves a prefix no pattern recognises, so no later pass can mask it. This read
+    only the first 4 MiB, and that slice was such a cut: a key that straddled it was
+    published up to it, at the end of a tail excerpt or, behind a key block the
+    redactor shortens to a mask, at the front of a head. So there is no horizon: for
+    any one, there is a token `redact` would mask whole and the horizon would cut.
+
+    The cost is one pass of the redactor over the text, which is linear in it: about
+    a second for 16 MiB, the most a findings file holds, and two and a half for
+    50 MiB, the most that is kept of a scanner's output.
+
+    A private-key header surviving complete-token redaction denotes an incomplete
+    or overlong key: everything from it onward is discarded, and so is a partial
+    header at the very end. `redact` itself keeps both, for a caller that cuts nothing.
     """
-    if limit <= 0 or not text:
-        return ""
-    out = redact(str(text)[:_DIAGNOSTIC_SCAN_LIMIT])
+    out = redact(text)
     dangling = _DIAGNOSTIC_PEM.search(out)
     if dangling is None:
         # Search once for the last candidate, then validate only that suffix.
@@ -349,6 +359,18 @@ def redact_diagnostic(text, limit: int, *, tail: bool = False) -> str:
             dangling = _DIAGNOSTIC_PARTIAL_PEM.match(out, last_begin)
     if dangling:
         out = out[:dangling.start()] + "[REDACTED_PRIVATE_KEY]"
+    return out
+
+
+def redact_diagnostic(text, limit: int, *, tail: bool = False) -> str:
+    """Redact a bounded operator excerpt, then select its head or tail.
+
+    The whole text is redacted before either is selected (`redact_before_cut`), so
+    a tail excerpt is the end of the text and not of a slice of it.
+    """
+    if limit <= 0 or not text:
+        return ""
+    out = redact_before_cut(text)
     return out[-limit:] if tail else out[:limit]
 
 

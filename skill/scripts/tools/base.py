@@ -2,6 +2,7 @@
 from __future__ import annotations
 import contextlib
 import contextvars
+import functools
 import json
 import math
 import os
@@ -355,14 +356,16 @@ def inert_escape(text: str, keep: str = INERT_KEEP) -> str:
     tests/tools/test_base.py pins the two equal rather than letting a second
     spelling appear.
     """
-    out = []
-    for ch in text:
-        o = ord(ch)
-        if o in INERT_ESCAPE_CODE_POINTS and ch not in keep:
-            out.append(spelled(o))
-        else:
-            out.append(ch)
-    return "".join(out)
+    return text.translate(_inert_table(keep))
+
+
+@functools.lru_cache(maxsize=8)
+def _inert_table(keep: str) -> dict[int, str]:
+    """`str.translate`'s table for `inert_escape`: each code point it spells, to its
+    spelling. One pass in C where there was a Python loop over every character
+    (#3864): `inert_whole` reads a value of any length, and the loop took nine
+    seconds over 16 MiB of control characters."""
+    return {cp: spelled(cp) for cp in INERT_ESCAPE_CODE_POINTS if chr(cp) not in keep}
 
 
 def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
@@ -408,8 +411,9 @@ def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
 
     A value that FITS is returned as it always was, and whoever redacts the caller's
     text redacts it whole: nothing was cut, so every token in it is still whole.
-    Callers rely on that. The doc-tree policy reads a `category` and resolves a
-    `location.file` on disk before the findings are redacted. "Fits" means ALL of it
+    Callers rely on that. The doc-tree policy resolves a `location.file` on disk
+    before the findings are redacted. (What it must know of a value that did NOT fit
+    it is told apart from the text: `as_written_facts`.) "Fits" means ALL of it
     comes back: it is within the window read here (eight times the limit) and, inert,
     within the limit. Past that window a label could come back within the limit and
     unmarked, its whitespace collapsed, with a key cut by the window's slice.
@@ -420,34 +424,116 @@ def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
        segment, a URL's password by the `@` after it and a quoted key by its closing
        quote, each as far along as the value cares to put it, so for any fixed window
        there is a token `redact` would mask whole and the window would cut. The cost
-       is one pass of the redactor over a value that is cut, and no more than two over
-       its first 4 MiB (`redact_diagnostic`'s own pass); a value that fits costs
+       is one pass of the redactor over a value that is cut; a value that fits costs
        nothing new;
-    2. cleared of everything from a private-key header that has no end
-       (`redact_diagnostic`), which `redact` leaves alone and the cut would publish
-       the top of;
+    2. cleared of everything from a private-key header that has no end, which
+       `redact` leaves alone and the cut would publish the top of (both steps are
+       `redact.redact_before_cut`);
     3. made inert and cut, as before;
     4. and redacted again, because a cut can also MAKE a match: a pattern that ends
        on "no more of these characters follow" starts to match where the cut removed
        them. That pass can only write a mask.
     """
-    try:
-        keep, collapse = INERT_MODES[mode]
-    except KeyError:
-        raise ValueError("inert_text: unknown mode %r (have %s)"
-                         % (mode, ", ".join(sorted(INERT_MODES)))) from None
+    keep, collapse = _inert_mode(mode)
     cap = max(int(limit), 1)
     text = str(value)
     if len(text) <= 8 * cap:
         whole = _inert(text, keep, collapse)
         if len(whole) <= cap:
             return whole
-    text = redact.redact(text)
-    text = redact.redact_diagnostic(text, len(text))
+    text = redact.redact_before_cut(text)
     text = _inert(text[:8 * cap], keep, collapse)
     if len(text) > cap:
         text = _INERT_PARTIAL_TAIL.sub("", text[:cap]) + INERT_CUT
     return redact.redact(text)
+
+
+def inert_whole(value: Any, *, mode: str = "label") -> str:
+    """`value` as `inert_text` reads it, WHOLE: inert, and neither cut nor redacted.
+
+    FOR A DECISION ABOUT THE VALUE, NEVER FOR A REPORT (#3864). What `inert_text`
+    returns for a value it had to cut is text for a person to read: part of the
+    value, with a mask where a credential was. A rule that reads that text decides
+    by the bound and by the redactor, not by what was written (`as_written_facts`
+    is the caller, and says what went wrong). This is the same reading for a value
+    of any length: for one that fits, it IS what `inert_text` returns.
+
+    What comes back may hold a credential and has no bound. It is not to be kept on
+    a finding, printed, or written anywhere: take the answer from it and drop it.
+    """
+    keep, collapse = _inert_mode(mode)
+    return _inert(str(value), keep, collapse)
+
+
+#: #3864: what a finding's own text can no longer tell a rule (`as_written_facts`), on
+#: a scanner finding between its builder and `synth.findings.normalize_finding`,
+#: which takes it off again. `_`-prefixed: a reviewer's copy is stripped at the door
+#: (`synth.findings.agent_finding`) and the verify queue leaves every such key out.
+AS_WRITTEN = "_as_written"
+
+# #487: the words by which a finding's text says it is about a credential. The
+# doc-tree policy (`synth.findings.apply_doc_severity_policy`) asks; the words are
+# here because the answer has to be taken where the text is last whole, and for a
+# scanner finding that is in the builders below.
+_CREDENTIAL_WORDS = re.compile(
+    r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
+
+
+def about_a_credential(category: Any, title: Any, source: Any) -> bool:
+    """The doc-tree policy's test of a finding's text (#487): do its category, its
+    title and its source, read as one line, name a credential, or gitleaks?"""
+    blob = " ".join([str(category), str(title), str(source)])
+    return bool(_CREDENTIAL_WORDS.search(blob)) or "gitleaks" in blob
+
+
+def as_written_facts(finding: dict, *, title: Any, category: Any, file: Any = None) -> dict:
+    """What `finding`'s own text can no longer tell a rule about the `title`, the
+    `category` and the path (`file`) it was built from (#3864).
+
+    A finding holds those three as a report may show them: cut to a bound, with a
+    mask where a credential was. A rule that reads that text decides by the bound
+    and by the redactor. The doc-tree policy did. A category whose word `password`
+    had been masked lost its exemption, and a CRITICAL passed as INFO; a mask's own
+    name (`[REDACTED_TOKEN]`) read as a credential word; and a path that named no
+    file came out, masked, as the name of another file that was there.
+
+    So whoever bounds the three calls this with them AS THEY WERE WRITTEN, once the
+    finding holds what it will show, and the rule is given the answer. The answer is
+    taken from the whole text (`inert_whole`) and is not text: nothing that may
+    hold a credential is kept. It is sparse. A fact is here only when the finding's
+    own text would say otherwise:
+
+    - `credential`: `about_a_credential` of the category and the title as written.
+      The title is asked a second time as the redactor leaves it, whole: a title has
+      been redacted before the policy read it since #2971, so one that quotes a
+      token and uses no credential word has been exempt by its mask's name
+      (`[REDACTED_TOKEN]`) ever since, and still is. Neither is asked after a cut,
+      which can end a word where the writer did not.
+    - `file`: False. The path the finding holds is not, character for character, the
+      path written: it was cut, or masked, or a control character in it was spelled
+      out. What it holds can be the name of another file, so it is not looked up:
+      it names no file.
+    """
+    source = finding.get("source", "")
+    facts: dict[str, bool] = {}
+    whole_category = inert_whole(category)
+    written = (about_a_credential(whole_category, inert_whole(title), source)
+               or about_a_credential(
+                   whole_category, inert_whole(redact.redact_before_cut(str(title))), source))
+    if written != about_a_credential(finding.get("category", ""), finding.get("title", ""),
+                                     source):
+        facts["credential"] = written
+    if isinstance(file, str) and file != (finding.get("location") or {}).get("file"):
+        facts["file"] = False
+    return facts
+
+
+def _inert_mode(mode: str) -> tuple[str, bool]:
+    try:
+        return INERT_MODES[mode]
+    except KeyError:
+        raise ValueError("inert_text: unknown mode %r (have %s)"
+                         % (mode, ", ".join(sorted(INERT_MODES)))) from None
 
 
 def _inert(text: str, keep: str, collapse: bool) -> str:
@@ -563,8 +649,9 @@ def make_finding(adapter: Any, n: int, group: str, *, title: str, severity: str,
     # covers the rest of what a target or its scanner wrote. A COPY of the
     # location and the tool evidence: the adapter may keep and reuse its own dict
     # (osv/eslint build one per hit), and neutralizing is not ours to do to it.
-    if isinstance(location, dict) and isinstance(location.get("file"), str):
-        location = dict(location, file=inert_text(location["file"], mode="path"))
+    file_given = location.get("file") if isinstance(location, dict) else None
+    if isinstance(file_given, str):
+        location = dict(location, file=inert_text(file_given, mode="path"))
     tool_evidence = dict(tool_evidence or {})
     if isinstance(tool_evidence.get("rule_id"), str):
         tool_evidence["rule_id"] = inert_text(tool_evidence["rule_id"])
@@ -589,6 +676,13 @@ def make_finding(adapter: Any, n: int, group: str, *, title: str, severity: str,
     citations = {k: v for k, v in (citations or {}).items() if v}
     if citations:
         finding["citations"] = citations
+    # #3864: the title, the category and the path as the adapter gave them are gone
+    # after this. (An adapter may have bounded the path already, with `norm_uri`:
+    # `synth.findings.normalize_finding` reads what such a path shows.)
+    facts = as_written_facts(finding, title="" if title is None else title,
+                             category="" if category is None else category, file=file_given)
+    if facts:
+        finding[AS_WRITTEN] = facts
     return attach_tool_provenance(finding, adapter.name,
                                   reasoning=finding["tool_evidence"].get("rule_id"))
 

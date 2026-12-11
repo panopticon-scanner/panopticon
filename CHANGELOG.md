@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Security: nothing is cut before it is redacted (#3864).** An older fault, in 5.2.0 to 5.4.0.
+- **Security: text on its way into a report is redacted before it is cut (#3864).** An older
+  fault, in 5.2.0 to 5.4.0.
   `inert_text` bounds text on its way into a report, and most of that text has not been redacted
   when it arrives. A cut through a credential leaves a prefix no pattern recognises, so every
   later redaction pass let it through. A key that straddled a bound was published up to the cut,
@@ -11,27 +12,50 @@
   terminal summary too. Two kinds of text were affected:
   - **What a reviewer writes.** A severity nobody could read (bound 100, #2990), `category` and
     `location.file` (2,000), and `impact` and `remediation` (20,000, #1829). The title was
-    already redacted first (#2971).
+    redacted first (#2971), by a helper that did not read all of a very long one: reviewer
+    titles are now redacted whole before any cut.
   - **What a scanner writes, in a capture the driver did not write.** The driver redacts a
     capture before it writes it. A capture put in the tools directory by hand was never
     redacted, and neither is one a target repo commits (`.panopticon/tools/*.sarif`). Its
     titles, rule ids, paths, descriptions, impact and remediation text were bounded the same
     way, and so were the shorter lists built from it, such as the paths a scanner could not
-    parse (239).
+    parse (239). The osv-scanner adapter also kept two bounds of its own, on an advisory's
+    `details` (500) and on an ecosystem name (64), which now redact first too.
 
   A second way led to the same leak in single-line text: the value was sliced at eight times its
   bound and its whitespace collapsed afterwards, which could bring a key cut by that slice to the
   front, with no cut mark.
   - **Now** `inert_text` itself keeps the order, so every caller has it. A value that has to be
     cut is redacted whole, then cut, then redacted again. A private-key block with no end is
-    dropped from its header on.
+    dropped from its header on. `redact_diagnostic`, which bounds a title and the excerpts in
+    operator messages, reads all of its text too, so a tail excerpt is the end of the text.
   - **Unchanged.** A value that fits its bound comes back exactly as before and is redacted with
-    the rest, as before. The doc-tree policy still reads a category and a path as they were
-    written.
-  - **Cost.** A value that is cut is read whole by the redactor once, and its first 4 MiB once
-    more: about one to two seconds for a 16 MiB value. It is the whole value and not a window of
-    it because the redactor knows several tokens only by how they end (a JWT's third segment,
-    the `@` after a URL's password), and that can be any distance along.
+    the rest, as before.
+  - **No rule decides by what was cut or masked.** The doc-tree policy (#487) keeps a finding's
+    severity when its category or title names a credential, and downgrades only at a path that
+    names a file. It is answered from what was written, whole, and not from the text a report
+    shows:
+    - A credential word counts at any length of category or title, and when the redactor masks
+      it. A mask's own name in a category (`[REDACTED_TOKEN]`) is not such a word, and a cut
+      never ends one.
+    - A path that is not, character for character, the path that was written names no file. That
+      is a path that had to be cut or masked, as a cut path named none before, and a path with
+      a control character in it, which a report spells out (`\x0a`): the spelling could be the
+      name of another file, and was looked up. So does a scanner finding's path that shows a
+      mask or the cut mark, whoever left it so. The finding keeps its severity and is counted
+      in `not_a_doc_file`.
+    - Two older faults go with this. A title has been redacted before the policy read it since
+      #2971, so a title whose only credential word was inside something the redactor masks
+      (the password in a connection string) lost its exemption, and the finding was INFO under
+      a doc tree. And a title was read after its cut, so a word past 2,000 characters did not
+      count. Both keep their severity now. A title that quotes a token and uses no such word
+      is still exempt by its mask's name, as it has been, and now wherever in the title the
+      token is.
+  - **Cost.** A value that is cut is read whole by the redactor once: about a second for a
+    16 MiB value. A category that long takes two to four seconds in all, and a title four to
+    six, because each is also read whole for the answers above. It is the whole value and not a
+    window of it because the redactor knows several tokens only by how they end (a JWT's third
+    segment, the `@` after a URL's password), and that can be any distance along.
 - **A severity nobody could read stays CRITICAL (#3860).** A reviewer finding whose severity is
   not one of the five words, or is missing, is read as CRITICAL, so that it fails the gate as a
   CRITICAL claim does (#2990, #3210). Four later rules lowered that CRITICAL again and the gate
