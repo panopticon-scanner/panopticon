@@ -152,6 +152,26 @@ and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
 - Scanner findings are never touched.
 - The terminal summary has one line for each list, and the finding's card on the page says it.
 
+**A severity nobody could read is CRITICAL, and stays CRITICAL (#2990, #3210, #3860).** A
+reviewer finding whose severity is not one of the five words, or is missing, is read as CRITICAL.
+The finding keeps what was written in `severity_as_written` (null when nothing was; redacted, and
+cut at 100 characters), and `meta.integrity.unknown_severity_findings` lists it.
+- No rule that judges a reviewer's claim lowers it: not its code's default or range, not the
+  domain ceiling above, not the coverage-absence cap below.
+- A `severity_override` beside it is dropped, with a line on stderr. It explains a severity that
+  was never read.
+- It gates as a CRITICAL claim does, no more. Once it counts for the gate (an advisor CONFIRMED
+  it, or the run passes `--gate-unverified`) it fails at every `--fail-on` but `off`. Otherwise it
+  is CRITICAL in the report and does not fail the gate: on a NEEDS_MORE_INFO verdict the gate can
+  PASS, and with no answer from the advisor it is INCONCLUSIVE.
+- An advisor still decides whether the finding stands: REJECTED removes it, as for any claim.
+- So a reviewer can hold a CRITICAL on any code by writing a severity nobody can read. That fails
+  a gate and never passes one.
+- One exception: under a doc tree the finding is INFO, as every severity is there (#487). That
+  policy applies in `--security standard`, to a path that names a regular file in the tree, and
+  not to a finding whose title or category names a credential. Under `--security redteam`, at a
+  path that is no such file, or named as a credential, the finding stays CRITICAL.
+
 **The advisor's view of a severity is recorded (#3754).** The domain advisor judges whether a
 CRITICAL or HIGH claim's severity fits what the code does, and when it does not, says which it
 would assign and why (`severity_assessed`). The finding carries it, the page shows it beside the

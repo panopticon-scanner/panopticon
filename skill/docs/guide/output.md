@@ -516,3 +516,32 @@ anchored to well-formed secret formats, so ids, codes, grades, hashes, file path
 `meta.host_capabilities` posture come back identical. Prose is a different matter — a sentence that
 happens to contain a token-shaped substring is masked, exactly as it already was inside
 `findings[]`; widening or tightening *which* shapes count is #1572's question, not this one's.
+
+**Text on its way into a report is redacted before it is cut (#2971, #3864).** It is bounded
+there by `tools.base.inert_text`: a reviewer's title, `category` and `location.file` at 2,000
+characters, `impact` and `remediation` at 20,000, a severity nobody could read at 100
+(`severity_as_written`), and a scanner's text at the same bounds and some shorter ones. Most of it
+has not been redacted when it is bounded. A reviewer's is redacted by the input pass above, after
+it is loaded. A scanner's is redacted when the driver writes its capture, so a capture put in the
+tools directory by hand, or committed there by a target repo, arrives as it was written. A cut
+through a credential leaves a prefix no pattern recognises, which every later
+pass can only let through. So `inert_text` redacts a value whole before it cuts it, cuts it, and
+redacts it again; a private-key block with no end is dropped from its header on. A value that fits
+its bound is not cut and comes back as it was written, for the passes above to redact whole. Until
+#3864 only the reviewer's title was handled this way (#2971), and a key that straddled any other
+bound was published up to the cut in `report.json`, the HTML report and `verify-queue.json`. A
+title is redacted whole at any length, and so is the text an operator message quotes.
+
+**No rule decides by what was cut or masked (#3864).** What a finding holds of its title, category
+and path after that is text for a report. The doc-tree policy runs before the input pass and has
+two questions for it: does the category or the title name a credential, and does the path name a
+file. Both are answered from what was written, whole. A credential word counts at any length and
+when the redactor masks it; a mask's own name in a category is not one, and a cut never ends one.
+A path that is not, character for character, the path written names no file: one that had to be
+cut or masked, or that holds a control character, which a report spells out. Neither does a
+scanner finding's path that shows a mask or the cut mark. The finding keeps its severity and is
+counted in `meta.coverage.doc_policy`. The title is also asked as the redactor leaves it, whole:
+it has been redacted before the policy since #2971, so a title that quotes a token is still
+exempt by its mask's name. The answers are taken where the text is last whole
+(`tools.base.as_written_facts`: the scanner builders and `normalize_finding`), are two booleans at
+most, and are never a field of a published finding.
