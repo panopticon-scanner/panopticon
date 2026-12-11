@@ -309,10 +309,11 @@ def probe_gemini_shell_surface(host, registration_dir=None, *, runner=None,
         if not mcp_denied:
             faults.append("%s: policy lacks MCP wildcard deny rule (mcpName='*', toolName='*', decision='deny', priority=950)" % role)
             continue
-        argv = cmd_runner.command({
+        probe_entry = {
             "id": "probe-%s" % role, "role": role, "agent": agent_name,
             "enforced": True, "prompt": "probe @secret.py user@corp.com @login_required",
-        })
+        }
+        argv = cmd_runner.command(probe_entry)
         real_path = os.path.realpath(path)
         if "--admin-policy" not in argv or argv[argv.index("--admin-policy") + 1] != real_path:
             faults.append("%s: Runner.command did not bind --admin-policy %s" % (role, real_path))
@@ -320,9 +321,15 @@ def probe_gemini_shell_surface(host, registration_dir=None, *, runner=None,
         if "-p" not in argv:
             faults.append("%s: Runner.command did not pass -p" % role)
             continue
+        # #3861: the prompt is on stdin and `-p` carries a fixed sentence. The
+        # CLI joins the two and reads `@` tokens in both, so neither may hold one.
         prompt_arg = argv[argv.index("-p") + 1]
-        if _UNESCAPED_AT_RE.search(prompt_arg) is not None or r"\@secret.py" not in prompt_arg:
-            faults.append("%s: Runner.command left unescaped '@' token in -p prompt (%r)" % (role, prompt_arg))
+        if "@" in prompt_arg or "@secret.py" in " ".join(argv):
+            faults.append("%s: Runner.command put an '@' token on the command line (%r)" % (role, prompt_arg))
+            continue
+        stdin_text = cmd_runner.stdin_text(probe_entry)
+        if _UNESCAPED_AT_RE.search(stdin_text) is not None or r"\@secret.py" not in stdin_text:
+            faults.append("%s: Runner.stdin_text left unescaped '@' token in the stdin prompt (%r)" % (role, stdin_text))
             continue
         verified_roles += 1
 

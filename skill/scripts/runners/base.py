@@ -14,6 +14,7 @@ import traceback
 
 import scripts.dispatch as dispatch
 import scripts.guard_rules as guard_rules
+import scripts.prompt_budget as prompt_budget
 import scripts.read_guard_hook as read_guard_hook
 import scripts.write_guard_hook as write_guard_hook
 import scripts.runners.children as children
@@ -175,6 +176,10 @@ class RunResult:
                                    # that route does not list); None when it launched as asked
     model_substitution: object = None  # #3582: the fallback record when a ladder rung was
                                        # bound in place of the requested model, else None
+    refusal: object = None         # #3861: the NAME of a refusal this runner made before
+                                   # launch, when it has one the loop acts on
+                                   # (`prompt_budget.TOO_LARGE`). Set only by `refused`, so
+                                   # no text a host prints can set it.
     launched: bool = True          # #3764: False only on a refusal the runner made before it
                                    # launched anything (`refused`). Such an entry spent nothing,
                                    # so its empty usage is exact; every other empty usage is
@@ -213,7 +218,7 @@ class RunResult:
                     host_error=host_error, failure_class=failure_class, stderr=stderr)
 
     @classmethod
-    def refused(cls, entry_id, error, host_error=None, failure_class=None):
+    def refused(cls, entry_id, error, host_error=None, failure_class=None, kind=None):
         """A failed entry the runner refused BEFORE it launched anything (#3764).
 
         The ledger counts a row with no usage as a launch whose usage went
@@ -223,10 +228,40 @@ class RunResult:
         launch by construction. A timeout, a crash, a launch that raised: those
         are `failed`, and are counted as unmeasured, because nobody can say
         what they spent. This is the one place that clears `launched`: `failed`
-        takes no such argument, and a test reads every runner to hold that."""
+        takes no such argument, and a test reads every runner to hold that.
+
+        `kind` names the refusal for the loop (`refusal`), and this is the one
+        place that sets it too (#3861)."""
         return dataclasses.replace(
             cls.failed(entry_id, error, host_error=host_error, failure_class=failure_class),
-            launched=False)
+            launched=False, refusal=kind)
+
+
+def refuse_oversized_prompt(host, entry):
+    """The refusal for an entry whose prompt is over this host's budget, or None
+    (#3861). Every family calls it first in `run_entry`. The bytes measured are
+    the ones the runner will hand its CLI (`prompt_budget.launched`), the same
+    measure the phases split by.
+
+    A refusal and not a failure: nothing is launched, so nothing was spent
+    (`RunResult.refused`). It carries `refusal = prompt_budget.TOO_LARGE`, which
+    is how the loop knows to end the entry's retries (`is_oversized_refusal`):
+    the next attempt would build the same prompt."""
+    text = entry.get("prompt") if isinstance(entry, dict) else None
+    why = prompt_budget.problem(host, text if isinstance(text, str) else "")
+    if why is None:
+        return None
+    return RunResult.refused(entry.get("id") if isinstance(entry, dict) else None, why,
+                             kind=prompt_budget.TOO_LARGE)
+
+
+def is_oversized_refusal(result):
+    """True only for the result `refuse_oversized_prompt` made (#3861): the typed
+    field AND nothing launched. Never the message. A host's own error can say
+    `prompt-too-large:` (codex's envelope carries the host's text into `error`
+    with `launched` True), and that is a failed launch like any other: retried."""
+    return (getattr(result, "refusal", None) == prompt_budget.TOO_LARGE
+            and getattr(result, "launched", True) is False)
 
 
 class HostRunner(children.ChildProcesses):

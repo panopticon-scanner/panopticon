@@ -145,6 +145,10 @@ def _cell_exhausted(review_root, group, domain):
     #1767: a value that is not a count used to read as "not exhausted", which
     is the same refund the torn-document read refuses -- a planted tally made
     an exhausted cell dispatchable again, silently. It refuses now."""
+    # #3861: closed for good (a prompt too large to launch), whatever the count and
+    # whatever is still marked as handed out.
+    if budget.is_final(review_root, _BUDGET + _cell_key(group, domain)):
+        return True
     return (budget.count(_attempts_path(review_root), _cell_key(group, domain),
                          _ATTEMPTS_WHAT)
             >= MAX_CELL_ATTEMPTS

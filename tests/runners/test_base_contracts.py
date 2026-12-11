@@ -464,7 +464,7 @@ class TestTheRegisteredAgentAllowlist(unittest.TestCase):
                 with open(os.path.join(runners, name), encoding="utf-8") as fh:
                     callers[name] = refusal_callers(fh.read())
         self.assertEqual(
-            dict({"base.py": ["refuse_unregistered_agent"]},
+            dict({"base.py": ["refuse_oversized_prompt", "refuse_unregistered_agent"]},
                  **{relative: ["run_entry"] for relative, function, _launches in REFUSAL_SITES
                     if function == "run_entry"}),
             {name: where for name, where in callers.items() if where})
