@@ -63,7 +63,11 @@ though under redteam the prune is disclosed and the gate counts it anyway, #1740
 non-fixture paths), `--doc-paths GLOB` (doc-tree globs for the planning-doc severity policy; in
 standard mode, non-secret code findings under doc trees are soft-downgraded to INFO -- secrets keep
 severity, redteam bypasses entirely, and every downgrade is disclosed at
-`meta.coverage.doc_policy`). Only a path that names an existing regular file under `--root` (else
+`meta.coverage.doc_policy`). A finding is about a secret when a word in its title, category or
+source ends with secret, credential, token, password, API key or private key (`auth_token` and
+`authToken` do, `tokenizer` does not), or when the catalogue's name for its code, or for the
+category it files the code under, holds one of those words (`SEC-B3A`, the `secrets-handling`
+codes; #3863). Only a path that names an existing regular file under `--root` (else
 `--target`), spelled with no `.`, `..` or empty component and reached through no symlink, is
 downgraded; a doc-glob match that names no such file keeps its severity and is counted in
 `doc_policy.not_a_doc_file` (#3207). `--files` is a normal whole-file review of the files it names.

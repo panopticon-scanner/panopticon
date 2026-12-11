@@ -458,6 +458,16 @@ def domain_ceiling(bundle, code):
     return (domain, ceiling) if ceiling else None
 
 
+def code_name(bundle, code):
+    """The catalog's name for a real entry ('SEC-B3A' ->
+    'embedded-credential-or-api-key-in-repo'), or None: a fallback code, or one the
+    bundle has no entry for, has no name."""
+    if not validate_code(bundle, code):
+        return None
+    name = _safe_get_dict(_entries_for(bundle, domain_of(code)), code).get("name")
+    return name if isinstance(name, str) and name else None
+
+
 def default_severity(bundle, code):
     """The default_severity for a code ('SEC-A1A' -> 'MEDIUM'), or None when the
     bundle is absent/malformed or the code is unknown."""

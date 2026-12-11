@@ -512,8 +512,57 @@ ID_RE = re.compile(r"\A[A-Z]{2,8}-\d{3,}\Z")  # {2,8}: real agents emit e.g. STR
 # mode-gated, severity-only soft downgrade with a secrets carve-out.
 DOC_PATH_GLOBS = ["docs/*", "specs/*", "*/specs/*", "plans/*", "*/plans/*"]
 
+# The words that name a credential (#487). A word has to END with one: `token`,
+# `tokens`, `auth_token`, `authToken`, `authtoken` and `PGPASSWORD` do, and a word that
+# goes on is another word: `tokenizer`, `passwordless`, `secretary`. Matched anywhere
+# in a word (#3863 gate run 1), a finding about a tokenizer was read as one about a
+# credential and kept out of the doc-tree policy.
 _SECRET_FINDING_RE = re.compile(
-    r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
+    r"(?:secrets?|credentials?|tokens?|passwords?|api[-_ ]?keys?|private[-_ ]keys?)"
+    r"(?![A-Za-z0-9])", re.I)
+# `authToken` is two words to this rule: a capital after a lower-case letter or a digit
+# starts one.
+_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def names_a_credential(text):
+    """Does `text` hold a word that ends with one of the credential words?"""
+    return bool(_SECRET_FINDING_RE.search(_CAMEL_HUMP.sub(" ", str(text))))
+
+
+def credential_code(bundle, code):
+    """Is `code` one the catalogue files as being about a credential?
+
+    #3863 gate run 1: the doc-tree policy's secret exemption read a finding's title,
+    category and source, and not its code. `SEC-B3A`
+    (embedded-credential-or-api-key-in-repo) titled "Live AWS access key in deployment
+    guide" holds none of the words, so it was downgraded to INFO and passed the gate.
+
+    The set is DERIVED from the catalogue, by the words above, and listed nowhere: a
+    code is in it when its catalogue NAME holds one of the words
+    (`hardcoded-secret-heuristic-flag`), or the name of the CATEGORY the catalogue
+    files it under does (`secrets-handling`). So a code a later catalogue adds under
+    either is in the set without a change here. The words are the title's words, so
+    the set is as wide as they are: it holds `csrf-missing-token-protection` too, which
+    a title would have matched anyway. Too wide keeps a severity; too narrow passes a
+    gate. A code the catalogue does not hold, a fallback code and no code at all are
+    not in it."""
+    return any(names_a_credential(text)
+               for text in (ocrdb.code_name(bundle, code), ocrdb.category_of(bundle, code))
+               if text)
+
+
+LOAD = object()        # `bundle=LOAD`: read the vendored catalogue (None is "no catalogue")
+
+
+def _catalogue():
+    """The catalogue for `credential_code`, or None when there is none to read. A
+    run with no catalogue is refused where it is reported (`synthesize.main`)."""
+    try:
+        return ocrdb.load_bundle()
+    except ValueError:
+        return None
+
 
 def _regular_file_in_tree(root, path):
     """Does `path` name an existing regular file under `root`, by exactly that
@@ -602,13 +651,17 @@ def above_severity_floor(findings, severity):
     return [f for f in findings if _sev_rank(f) <= threshold]
 
 
-def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None):
+def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None,
+                              bundle=LOAD):
     """Soft-downgrade code findings under doc-classified paths to INFO (#487).
 
     Standard mode only -- redteam scans docs for planted content at full
     severity, so the policy is a no-op there (returns None = not applied).
     Secret/credential findings keep their severity (a real credential pasted
-    into a plan is the one finding you most want OUT of a doc). Severity is
+    into a plan is the one finding you most want OUT of a doc): one whose title,
+    category or source holds a credential word (`names_a_credential`), and one whose
+    code the catalogue files as being about a credential (`credential_code`), whatever
+    its title says. `bundle` is that catalogue; by default the vendored one. Severity is
     never rewritten upward; the downgrade is recorded on the finding
     (doc_policy.downgraded_from) and disclosed in the returned summary, never
     silent. Mutates findings in place.
@@ -622,6 +675,7 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
     globs = doc_globs or DOC_PATH_GLOBS
     downgraded = not_a_doc_file = 0
     examples: list[dict[str, str]] = []
+    catalogue = LOAD
     for f in findings:
         if not isinstance(f, dict):
             continue
@@ -634,13 +688,25 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
             continue
         blob = " ".join([str(f.get("category", "")), str(f.get("title", "")),
                          str(f.get("source", ""))])
-        if _SECRET_FINDING_RE.search(blob) or "gitleaks" in blob:
+        if names_a_credential(blob) or "gitleaks" in blob:
             continue
+        if f.get("code"):
+            # #3863 gate run 1: and by its CODE, whatever its title says. Read once, and
+            # only when a coded finding under a doc tree is still to be decided.
+            if catalogue is LOAD:
+                catalogue = _catalogue() if bundle is LOAD else bundle
+            if credential_code(catalogue, f.get("code")):
+                continue
         if sev == "INFO":
             # #3863: nothing to downgrade and nothing to disclose, but the policy
             # governs this finding all the same, and `governed_by_doc_policy` must say so.
             if _regular_file_in_tree(root, path):
                 f[DOC_TREE_FIELD] = True
+            else:
+                # Gate run 1: counted as the branch below counts it. An INFO at a doc
+                # path that names no file is then held to its code's default, and the
+                # report said nothing of why the policy had not answered.
+                not_a_doc_file += 1
             continue
         if not _regular_file_in_tree(root, path):
             not_a_doc_file += 1

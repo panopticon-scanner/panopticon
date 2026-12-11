@@ -11,12 +11,38 @@
   - **On the shipped catalog (0.6.0)** this took a `severity_override` object with no reason
     beside the finding: `{}` was enough.
   - **On a catalog whose codes have a `severity_range`** it took nothing. Every coded reviewer
-    finding under a doc tree came back at its default, unless its override gave a controlled
-    modifier as its reason.
+    finding under a doc tree came back at its default, with two exceptions. An override whose
+    reason is a controlled modifier left it at INFO. One that cites a rung that lowers the code
+    brought it back at that rung's severity: `SEC-A1A` at MEDIUM.
   - A finding its reviewer wrote at INFO was raised the same way.
 
   The policy's INFO now stands, whatever severity and override were written. The stderr line
   for a no-reason override no longer says such a finding was "reverted to code default".
+
+  **A credential keeps its severity by its code, too.** The policy leaves a finding about a
+  credential alone. It told one by a word in the finding's title, category or source, and never
+  by its code. `SEC-B3A` (embedded-credential-or-api-key-in-repo) under `docs/`, titled "Live
+  AWS access key in deployment guide", holds none of the words, so it was published INFO and
+  passed the gate. That is so on main today, on the shipped catalog, with no override or with
+  one that gives a reason. Where the INFO was reset (an empty override, or any catalog with
+  ranges) the reset hid it, and making the policy's INFO stand would have taken that cover away.
+  - **By its code.** A finding whose code the catalogue files as being about a credential is
+    exempt whatever its title says. The set is read off the catalogue and listed nowhere: a code
+    whose name, or whose category's name, holds one of the credential words. On 0.6.0 that is 12
+    of the 398 codes: `SEC-B3A`, `SEC-B3B`, `SEC-B3C`, `SEC-B2A`, `SEC-B2B`, `AGT-D1B`,
+    `SEC-C2B`, `SEC-C3A`, `SEC-H2A`, `SEC-H3A`, `SEC-H3B` and `SEC-H3C`. The last six are there
+    by the word (`csrf-missing-token-protection`, the `token-and-federation` category) and are
+    not about a secret someone pasted. They keep their severity under a doc tree, which can
+    fail a gate and cannot pass one.
+  - **By a word, not by part of one.** The words (secret, credential, token, password, API key,
+    private key) were matched anywhere in a word, so a finding about a tokenizer was read as one
+    about a credential, kept its HIGH under `docs/` and failed the gate. A word now has to end
+    with one: `token`, `tokens`, `auth_token`, `authToken`, `authtoken` and `PGPASSWORD` do;
+    `tokenizer`, `passwordless` and `secretary` do not. A title that held only such a longer
+    word is now downgraded like any other.
+  - **A doc path that names no file is counted whatever was written there.** An INFO at such a
+    path was left out of `doc_policy.not_a_doc_file` (#3207). It is held to its code's default
+    like any finding the policy does not govern, and the report did not say why.
   - **Unchanged.** A secret under a doc tree keeps its severity and is held to its code's
     default and range like any finding. So is a finding whose doc path names no real file under
     the root (#3207), and every finding in redteam mode, where the policy does not apply.
