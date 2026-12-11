@@ -14,6 +14,7 @@ import tempfile
 from collections.abc import Iterator
 from typing import Any, Protocol
 
+from scripts import redact
 from scripts.inert import INERT_ESCAPE_CODE_POINTS, spelled, surrogate_free
 from scripts.provenance import tool_provenance
 from scripts.tolerant_json import depth_checked
@@ -397,6 +398,38 @@ def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
     change the answer (`phases/review._hit_text`'s measurement). The cut itself
     never splits an escape: a marker after `\\x1` would read as text the target
     wrote rather than as the six bytes this function replaced.
+
+    NOTHING IS CUT BEFORE IT HAS BEEN REDACTED WHOLE (#3864). Most of what comes here
+    has not been redacted yet: a reviewer's text is, as a list, after it is loaded,
+    and a scanner's only when the driver wrote its capture (one can be put in the
+    tools directory by hand, and a target repo can commit one). A cut through a
+    credential leaves a prefix no pattern recognises, so every later pass could only
+    let it through, and a key that straddled a bound was published up to the cut.
+
+    A value that FITS is returned as it always was, and whoever redacts the caller's
+    text redacts it whole: nothing was cut, so every token in it is still whole.
+    Callers rely on that. The doc-tree policy reads a `category` and resolves a
+    `location.file` on disk before the findings are redacted. "Fits" means ALL of it
+    comes back: it is within the window read here (eight times the limit) and, inert,
+    within the limit. Past that window a label could come back within the limit and
+    unmarked, its whitespace collapsed, with a key cut by the window's slice.
+
+    A value that does NOT fit is:
+
+    1. redacted WHOLE. Not a window of it: the redactor knows a JWT by its third
+       segment, a URL's password by the `@` after it and a quoted key by its closing
+       quote, each as far along as the value cares to put it, so for any fixed window
+       there is a token `redact` would mask whole and the window would cut. The cost
+       is one pass of the redactor over a value that is cut, and no more than two over
+       its first 4 MiB (`redact_diagnostic`'s own pass); a value that fits costs
+       nothing new;
+    2. cleared of everything from a private-key header that has no end
+       (`redact_diagnostic`), which `redact` leaves alone and the cut would publish
+       the top of;
+    3. made inert and cut, as before;
+    4. and redacted again, because a cut can also MAKE a match: a pattern that ends
+       on "no more of these characters follow" starts to match where the cut removed
+       them. That pass can only write a mask.
     """
     try:
         keep, collapse = INERT_MODES[mode]
@@ -404,12 +437,23 @@ def inert_text(value: Any, *, limit: int = INERT_TEXT_MAX,
         raise ValueError("inert_text: unknown mode %r (have %s)"
                          % (mode, ", ".join(sorted(INERT_MODES)))) from None
     cap = max(int(limit), 1)
-    text = inert_escape(str(value)[:8 * cap], keep=keep)
-    if collapse:
-        text = " ".join(text.split())
-    if len(text) <= cap:
-        return text
-    return _INERT_PARTIAL_TAIL.sub("", text[:cap]) + INERT_CUT
+    text = str(value)
+    if len(text) <= 8 * cap:
+        whole = _inert(text, keep, collapse)
+        if len(whole) <= cap:
+            return whole
+    text = redact.redact(text)
+    text = redact.redact_diagnostic(text, len(text))
+    text = _inert(text[:8 * cap], keep, collapse)
+    if len(text) > cap:
+        text = _INERT_PARTIAL_TAIL.sub("", text[:cap]) + INERT_CUT
+    return redact.redact(text)
+
+
+def _inert(text: str, keep: str, collapse: bool) -> str:
+    """`text` escaped and, for a label, its whitespace collapsed. Not bounded."""
+    text = inert_escape(text, keep=keep)
+    return " ".join(text.split()) if collapse else text
 
 
 #: #3773: what an advisory record IS, as its scanner wrote it. This module's

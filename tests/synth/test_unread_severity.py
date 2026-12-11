@@ -1,7 +1,8 @@
 """#3860: a severity nobody could read stays CRITICAL.
 
 `normalize_finding` reads a severity it does not know (#2990), or a missing one
-(#3210), as CRITICAL: the one reading that fails the gate at every `--fail-on`.
+(#3210), as CRITICAL, so that it fails the gate as a CRITICAL claim does: at every
+`--fail-on` but `off`, once it counts for the gate (`TestWhenItFailsTheGate`).
 Four later rules lowered that CRITICAL again, and the gate passed:
 
 * an override object with no reason reset it to its code's default (#3330);
@@ -26,11 +27,14 @@ from unittest import mock
 
 import scripts.evidence as evidence_mod
 import scripts.ocrdb as ocrdb
+import scripts.runners.base as runners_base
 import scripts.synth.codes as codes_mod
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 import scripts.synth.report as report_mod
 import scripts.synth.severity_cap as severity_cap_mod
+from tests._test_helpers import record_verify_scope
+from tests.synth.helpers import _chdir
 
 ABSENT = object()
 # What a reviewer can leave where a severity belongs: a word that is not one of the
@@ -341,6 +345,124 @@ class TestTheGateFails(unittest.TestCase):
                         self.assertEqual([finding["id"]],
                                          report["meta"]["integrity"]["unknown_severity_findings"])
                         self.assertEqual(("PASS", 0), (report["summary"]["gate"], code_))
+
+
+class TestWhenItFailsTheGate(unittest.TestCase):
+    """Both passes of `synthesize.main`, with an advisor's verdict: the finding gates as a
+    CRITICAL claim does, no more and no less. `{}` stands beside the severity throughout,
+    so before #3860 it was MEDIUM here and failed no gate at `high` or `critical`."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tree = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tree.cleanup)
+        cls.root = cls._tree.name
+        for rel in ("src/app.py", "docs/guide.md"):
+            os.makedirs(os.path.dirname(os.path.join(cls.root, rel)), exist_ok=True)
+            with open(os.path.join(cls.root, rel), "w", encoding="utf-8") as fh:
+                fh.write("x = 1\n")
+
+    def judged(self, bundle, verdict, *extra, verify=True, **claim):
+        """`(exit code, gate, [(severity, evidence status)])` for one `SEVERE` finding with
+        `{}` beside it, which the advisor answers `verdict` (None: it does not answer).
+        `verify=False`: the run has no verify phase at all."""
+        import scripts.synthesize as syn
+        raw = _raw("COD-A1A", "SEVERE", {}, **claim)
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)
+            run, verdicts, source = (os.path.join(d, name) for name in ("run", "v", "src"))
+            for path in (run, verdicts, source):
+                os.mkdir(path)
+            findings = os.path.join(source, "findings-app-COD.json")
+            with open(findings, "w", encoding="utf-8") as fh:
+                json.dump({"findings": [raw]}, fh)
+            groups = os.path.join(run, "groups.json")
+            with open(groups, "w", encoding="utf-8") as fh:
+                json.dump({"mode": "repo", "groups": [
+                    {"name": "app", "files": ["src/app.py", "docs/guide.md"]}]}, fh)
+            with open(os.path.join(run, runners_base.LEDGER_FILE), "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"entry_id": "review-app-COD", "model": "measured"}) + "\n")
+            out = os.path.join(d, "report.json")
+            common = ["--target", "app", "--root", self.root, "--run-dir", run,
+                      "--groups", groups, *extra]
+            with _chdir(d), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch("scripts.ocrdb.load_bundle", return_value=bundle):
+                if verify:
+                    self.assertEqual(0, syn.main(common + ["--emit-verify-queue", findings]))
+                    with open(os.path.join(run, "verify-queue.json"), encoding="utf-8") as fh:
+                        queue_run_id = json.load(fh)["run_id"]
+                    claim_id, = (f["id"] for f in findings_mod.load_findings([findings]))
+                    answers = [] if verdict is None else [
+                        {"finding_id": claim_id, "verdict": verdict, "reasoning": "r"}]
+                    with open(os.path.join(verdicts, "verdicts-app-COD.json"), "w",
+                              encoding="utf-8") as fh:
+                        json.dump({"verdicts": answers, "_panopticon": {
+                            "run_id": queue_run_id, "role": "domain_advisor", "domain": "COD",
+                            "group": "app", "stage": "primary"}}, fh)
+                    record_verify_scope(run, "app", "COD", [claim_id])
+                    common = common + ["--verdicts-dir", verdicts]
+                code = syn.main(common + ["--out", out, findings])
+            with open(out, encoding="utf-8") as fh:
+                report = json.load(fh)
+        self.assertEqual(1, len(report["meta"]["integrity"]["unknown_severity_findings"]))
+        return code, report["summary"]["gate"], [
+            (f["severity"], f["evidence"]["status"]) for f in report["findings"]]
+
+    def test_confirmed_it_fails_at_every_threshold_but_off(self):
+        confirmed = [("CRITICAL", "advisor_confirmed")]
+        for name, bundle in _catalogs():
+            for fail_on in (("--fail-on", "low"), ("--fail-on", "medium"), ("--fail-on", "high"),
+                            ("--fail-on", "critical"), ()):
+                with self.subTest(catalog=name, fail_on=fail_on):
+                    self.assertEqual((1, "FAIL", confirmed),
+                                     self.judged(bundle, "CONFIRMED", *fail_on))
+            with self.subTest(catalog=name, fail_on="off"):
+                self.assertEqual((0, "OFF", confirmed),
+                                 self.judged(bundle, "CONFIRMED", "--fail-on", "off"))
+
+    def test_without_a_confirmation_it_is_critical_and_fails_no_gate(self):
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                self.assertEqual((0, "PASS", [("CRITICAL", "needs_more_info")]),
+                                 self.judged(bundle, "NEEDS_MORE_INFO", "--fail-on", "high"))
+                self.assertEqual((2, "INCONCLUSIVE", [("CRITICAL", "unverified")]),
+                                 self.judged(bundle, None, "--fail-on", "high"))
+                self.assertEqual((0, "PASS", [("CRITICAL", "unverified")]),
+                                 self.judged(bundle, None, "--fail-on", "high", verify=False))
+
+    def test_gate_unverified_counts_it_whatever_the_advisor_said(self):
+        strict = ("--fail-on", "high", "--gate-unverified")
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                self.assertEqual((1, "FAIL", [("CRITICAL", "needs_more_info")]),
+                                 self.judged(bundle, "NEEDS_MORE_INFO", *strict))
+                self.assertEqual((1, "FAIL", [("CRITICAL", "unverified")]),
+                                 self.judged(bundle, None, *strict))
+                self.assertEqual((1, "FAIL", [("CRITICAL", "unverified")]),
+                                 self.judged(bundle, None, *strict, verify=False))
+
+    def test_rejected_removes_it(self):
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                self.assertEqual((0, "PASS", []),
+                                 self.judged(bundle, "REJECTED", "--fail-on", "high"))
+
+    def test_the_doc_tree_exception_is_the_policy_s_own_and_no_wider(self):
+        # #487 applies in standard mode, to a path that names a regular file in the tree,
+        # and not to a finding named as a credential. Anywhere else it is CRITICAL.
+        fails = (1, "FAIL", [("CRITICAL", "advisor_confirmed")])
+        high = ("--fail-on", "high")
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                self.assertEqual((0, "PASS", [("INFO", "advisor_confirmed")]),
+                                 self.judged(bundle, "CONFIRMED", *high, path="docs/guide.md"))
+                self.assertEqual(fails, self.judged(bundle, "CONFIRMED", *high, "--security",
+                                                    "redteam", path="docs/guide.md"))
+                self.assertEqual(fails, self.judged(bundle, "CONFIRMED", *high, path="docs/guide.md",
+                                                    title="Hardcoded password in the guide"))
+                self.assertEqual(fails, self.judged(bundle, "CONFIRMED", *high,
+                                                    path="docs/missing.md"))
 
 
 if __name__ == "__main__":

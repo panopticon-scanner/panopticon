@@ -2,10 +2,40 @@
 
 ## Unreleased
 
+- **Security: nothing is cut before it is redacted (#3864).** An older fault, in 5.2.0 to 5.4.0.
+  `inert_text` bounds text on its way into a report, and most of that text has not been redacted
+  when it arrives. A cut through a credential leaves a prefix no pattern recognises, so every
+  later redaction pass let it through. A key that straddled a bound was published up to the cut,
+  all but one character of it at worst: in `report.json`, in the HTML report and in
+  `verify-queue.json`, which the advisor's prompt is built from, and for a title or a path in the
+  terminal summary too. Two kinds of text were affected:
+  - **What a reviewer writes.** A severity nobody could read (bound 100, #2990), `category` and
+    `location.file` (2,000), and `impact` and `remediation` (20,000, #1829). The title was
+    already redacted first (#2971).
+  - **What a scanner writes, in a capture the driver did not write.** The driver redacts a
+    capture before it writes it. A capture put in the tools directory by hand was never
+    redacted, and neither is one a target repo commits (`.panopticon/tools/*.sarif`). Its
+    titles, rule ids, paths, descriptions, impact and remediation text were bounded the same
+    way, and so were the shorter lists built from it, such as the paths a scanner could not
+    parse (239).
+
+  A second way led to the same leak in single-line text: the value was sliced at eight times its
+  bound and its whitespace collapsed afterwards, which could bring a key cut by that slice to the
+  front, with no cut mark.
+  - **Now** `inert_text` itself keeps the order, so every caller has it. A value that has to be
+    cut is redacted whole, then cut, then redacted again. A private-key block with no end is
+    dropped from its header on.
+  - **Unchanged.** A value that fits its bound comes back exactly as before and is redacted with
+    the rest, as before. The doc-tree policy still reads a category and a path as they were
+    written.
+  - **Cost.** A value that is cut is read whole by the redactor once, and its first 4 MiB once
+    more: about one to two seconds for a 16 MiB value. It is the whole value and not a window of
+    it because the redactor knows several tokens only by how they end (a JWT's third segment,
+    the `@` after a URL's password), and that can be any distance along.
 - **A severity nobody could read stays CRITICAL (#3860).** A reviewer finding whose severity is
-  not one of the five words, or is missing, is read as CRITICAL, so that the gate fails at every
-  `--fail-on` (#2990, #3210). Four later rules lowered that CRITICAL again and the gate passed,
-  with the finding still named in `meta.integrity.unknown_severity_findings`:
+  not one of the five words, or is missing, is read as CRITICAL, so that it fails the gate as a
+  CRITICAL claim does (#2990, #3210). Four later rules lowered that CRITICAL again and the gate
+  passed, with the finding still named in `meta.integrity.unknown_severity_findings`:
   - **An override object with no reason.** `"severity_override": {}` beside the unreadable
     severity reset it to its code's default. `COD-A1A` came out MEDIUM and passed at
     `--fail-on high` and `critical`.
@@ -20,12 +50,21 @@
   when the findings at one line are merged. A `severity_override` beside it is dropped, with a
   line on stderr: it explains a severity that was never read. Nothing is counted for it in
   `meta.coverage.ocrdb.overrides`.
+  - **When it fails the gate.** When it counts for the gate, as for any CRITICAL claim: an
+    advisor CONFIRMED it, or the run passes `--gate-unverified`. It then fails at every
+    `--fail-on` but `off`. Otherwise it is CRITICAL in the report and does not fail the gate: on
+    a NEEDS_MORE_INFO verdict the gate can PASS, and with no answer from the advisor it is
+    INCONCLUSIVE. None of that is new.
   - **What this costs.** A reviewer can hold a CRITICAL on any code by writing a severity nobody
     can read: its code's range and its domain's ceiling no longer bring it down. That fails a
     gate and never passes one, and the report names the finding.
   - **Unchanged.** An advisor's REJECTED still removes the finding. A finding with no code, or a
     code the catalog does not know, already kept its CRITICAL. Under a doc tree (`docs/*`,
     `specs/*`, `plans/*`, `--doc-paths`) the finding is INFO, as every severity is there (#487).
+    That policy applies in `--security standard`, to a path that names a regular file in the
+    tree, and not to a finding whose title or category names a credential. Under
+    `--security redteam`, at a path that is no such file, or named as a credential, the finding
+    stays CRITICAL and fails the gate as above.
 - **A scanner capture's strings are never changed before they are parsed (#3852).** Some
   scanners decorate their output with terminal codes (a spinner, colours, a banner line), and
   the ingest removes those so the JSON still parses. It removed them anywhere in the capture,
