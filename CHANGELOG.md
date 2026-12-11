@@ -20,17 +20,23 @@
   - The help captures these rest on are in `tests/fixtures/host-help/`. The gemini and agy
     captures were taken without their version lines and are named `-help-unversioned`.
   - **Every prompt has a byte budget:** 1 MiB on stdin, a stated bound and not a measured limit
-    of either CLI; 96 KiB as an argument. Sizes are counted in encoded bytes.
+    of any CLI; 96 KiB as an argument. Sizes are counted in encoded bytes, of the text as the
+    runner hands it over (gemini's has every `@` escaped).
   - **An advisor's claims are split by bytes as well as by count.** A cell's parts were 25
     claims each. They are now the largest equal size, at most 25, at which every part's prompt
     fits the host's budget. The size is chosen when the cell is first dispatched, recorded as
     its `part_size`, and kept on every re-dispatch, so synthesis reads the parts as before.
+    Each part keeps about 3 KB spare (the largest note a retry can add to a prompt after a
+    refused reply), so a part that fits on its first dispatch fits on its retries.
     On kimi and agy this means more, smaller advisor dispatches for a large cell.
   - **Output change: `prompt-too-large`.** A prompt over its budget is refused before launch.
     Its ledger row has `launched: false` and an `error` that starts `prompt-too-large:` and
     gives the prompt's size, the excess and the budget. It is never retried: a `review` or
     `verify` cell's remaining dispatches are spent at once and the cell is disclosed as any
     exhausted cell is; an entry of any other checkpoint ends the loop `error`, naming it.
+    Only the runner's own refusal counts, recognised by a typed field on its result and never
+    by the message: a host that prints the same words failed a launch and is retried. The
+    retries are spent before the refusal's ledger row is written.
   - **Not split:** a reviewer's prompt (not an advisor's) has no claims to split, so one over
     its budget is `prompt-too-large`. With the 0.7.0 development bundle the largest menu and
     criteria are about 54 KB, under the argument budget.

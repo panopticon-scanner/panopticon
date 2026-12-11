@@ -18,9 +18,14 @@ Three rules, and this module is their one home:
 - A prompt over its budget is never launched. It is a refusal with a name of
   its own, `prompt-too-large`, and it is final: nothing retries it.
 
+What is measured is the text AS LAUNCHED (`launched`), which for one host is
+not the entry's prompt: gemini escapes every `@`. The splitter and the runner's
+refusal both go through `fits`/`problem`, so they cannot measure differently.
+
 Pure data and arithmetic: the phases read it as the runners do, and the
 runners package may not be imported by a phase.
 """
+import re
 
 ARGV = "argv"
 STDIN = "stdin"
@@ -62,9 +67,34 @@ CHANNELS = {
 
 _BUDGETS = {ARGV: ARGV_BUDGET_BYTES, STDIN: STDIN_BUDGET_BYTES}
 
-#: The failure's name: the first token of the refusal's message, and what the
-#: loop looks for to end the entry's retries.
+#: The failure's name: the first token of the refusal's message, and the value
+#: of the result's typed `refusal` field (`runners.base.RunResult.refused`). The
+#: loop ends an entry's retries on that field, never on the message: a host can
+#: print any text it likes.
 TOO_LARGE = "prompt-too-large"
+
+_UNESCAPED_AT_RE = re.compile(r"(?<!\\)@")
+
+
+def escape_at(prompt):
+    """Every unescaped `@` as `\\@`: what the gemini runner does to a prompt on
+    its way to the CLI (`runners.gemini.escape_prompt_at_tokens`). One more byte
+    for each."""
+    return _UNESCAPED_AT_RE.sub(r"\\@", prompt)
+
+
+#: What a runner does to the entry's prompt before it hands it to the CLI, for
+#: the hosts that change it. Here and not in the runners because a phase sizes
+#: its parts by it and may not import them; `tests/test_prompt_budget.py` holds
+#: every runner to handing its launcher exactly `launched(host, prompt)`.
+_AS_LAUNCHED = {"gemini": escape_at}
+
+
+def launched(host, prompt):
+    """The text this host's runner hands its CLI for this prompt."""
+    text = str(prompt or "")
+    change = _AS_LAUNCHED.get(host)
+    return change(text) if change else text
 
 
 def channel(host):
@@ -86,8 +116,16 @@ def size(prompt):
     return len(str(prompt or "").encode("utf-8", "surrogatepass"))
 
 
-def fits(host, prompt):
-    return size(prompt) <= budget(host)
+def launch_size(host, prompt):
+    """The bytes this host's CLI is handed for this prompt."""
+    return size(launched(host, prompt))
+
+
+def fits(host, prompt, reserve=0):
+    """Whether this prompt, as launched, is within the host's budget with
+    `reserve` bytes to spare. The reserve is for text a later dispatch of the
+    same entry appends (`phases.verify.retry_feedback_reserve`)."""
+    return launch_size(host, prompt) + reserve <= budget(host)
 
 
 def problem(host, prompt):
@@ -96,15 +134,9 @@ def problem(host, prompt):
     The message starts with `TOO_LARGE` and states the three numbers an operator
     needs: how large, how much over, and which budget."""
     limit = budget(host)
-    measured = size(prompt)
+    measured = launch_size(host, prompt)
     if measured <= limit:
         return None
     return ("%s: the prompt is %d bytes, %d over the %d-byte %s budget of the %s host; "
             "not launched and not retried (#3861)"
             % (TOO_LARGE, measured, measured - limit, limit, channel(host), host))
-
-
-def is_too_large(error):
-    """True for the message `problem` writes, wherever it has been carried to (a
-    runner's result, a ledger row)."""
-    return isinstance(error, str) and error.startswith(TOO_LARGE + ":")

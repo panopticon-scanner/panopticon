@@ -218,6 +218,18 @@ def _part_sizes_to_try(count):
         return [_CELL_CLAIMS_CAP] + list(range(count - 1, 0, -1))
     return list(range(_CELL_CLAIMS_CAP, 0, -1))
 
+def retry_feedback_reserve():
+    """#3861: bytes kept spare in every part's prompt for the note a retry appends.
+
+    A reply the controller refuses is dispatched again with
+    `rejected_replies.retry_block` added to its prompt, after the part was sized.
+    Sized to the budget exactly, a part that fit became one that did not on its
+    first retry, and the cell's attempts went on a prompt no retry could shrink.
+    The figure is the block's own upper bound (about 3 KB), not a guess."""
+    from . import rejected_replies   # it imports persist, which imports this module
+    return rejected_replies.retry_block_max_bytes()
+
+
 def _sized_parts(review_root, group, domain, stage, scope, host, build):
     """(part size, {part: entry already built}) for a cell/stage about to be
     dispatched (#3861).
@@ -227,6 +239,11 @@ def _sized_parts(review_root, group, domain, stage, scope, host, build):
     which every part's prompt fits the host's byte budget
     (`prompt_budget.budget`); `build(chunk, part)` is the entry for one part,
     and the entries of the size chosen are handed back so they are built once.
+
+    "Fits" is measured as the runner will measure it: the bytes the host is
+    handed (`prompt_budget.launched`; gemini escapes every `@`), with
+    `retry_feedback_reserve()` bytes to spare, so a retry's note cannot push a
+    part over. The size is still chosen once and never again.
 
     The split is by bytes as well as by count because the prompt is: the menu
     and criteria are in every part, and with OCRDb 0.7.0 they are most of a
@@ -240,10 +257,12 @@ def _sized_parts(review_root, group, domain, stage, scope, host, build):
     if recorded:
         return recorded, {}
     built: dict[int, Any] = {}
+    reserve = retry_feedback_reserve()
     for size in _part_sizes_to_try(len(scope)):
         built = {part: build(chunk, part)
                  for part, chunk in enumerate(_cell_chunks(scope, size))}
-        if all(prompt_budget.fits(host, entry["prompt"]) for entry in built.values()):
+        if all(prompt_budget.fits(host, entry["prompt"], reserve)
+               for entry in built.values()):
             return size, built
     return 1, built
 

@@ -16,6 +16,7 @@ import scripts.dispatch as dispatch
 import scripts.gemini_guard_hook as gemini_guard_hook
 import scripts.hosts as hosts
 import scripts.ledger as ledger
+import scripts.prompt_budget as prompt_budget
 import scripts.runners.base as base
 import scripts.runners.gemini as gemini_runner
 import scripts.runners.gemini_home as gemini_home
@@ -570,6 +571,8 @@ class TestRunEntry(unittest.TestCase):
         self.assertTrue(res.ok, res.error)
         handed = seen["kw"]["input"]
         self.assertEqual(gemini_runner.escape_prompt_at_tokens(prompt), handed)
+        # What the budget measures and the phases split by (gate run 1, item 1).
+        self.assertEqual(prompt_budget.launched("gemini", prompt), handed)
         self.assertIn(r"\@src/auth.py", handed)
         self.assertIsNone(re.search(r"(?<!\\)@", handed))
         self.assertTrue(seen["kw"]["text"])

@@ -801,7 +801,10 @@ on Claude hooks, and always uses the return-persist path.
   loop `error`, naming it. The budget is 1 MiB where the host CLI reads its prompt on stdin (claude,
   codex, gemini) and 96 KiB where it is one command-line argument (kimi, agy; one argument holds
   131,071 bytes). An advisor's claims are split into smaller, equal parts until each part's prompt
-  fits, so this is only reached when the menu and one claim are over the budget.
+  fits with about 3 KB to spare for a retry's note, so this is only reached when the menu and one
+  claim are over the budget. The size counted is the text as the host is handed it, and only the
+  runner's own refusal ends the retries: a host that prints `prompt-too-large` itself failed a
+  launch, and is retried like any other.
   The per-entry cap is not a flag — re-run to resume from disk, which starts every
   streak at zero. In session mode the streak is per-invocation, since nothing there advances except
   a human persisting a reply that passes the phase's done predicate. A failure the **host** caused —

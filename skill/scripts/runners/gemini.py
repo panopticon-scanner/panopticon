@@ -31,6 +31,7 @@ import tempfile
 
 import scripts.gemini_guard_hook as gemini_guard_hook
 import scripts.hosts as hosts
+import scripts.prompt_budget as prompt_budget
 import scripts.redact as redact
 import scripts.runners.base as base
 import scripts.runners.gemini_home as gemini_home
@@ -40,7 +41,6 @@ import scripts.runners.outage as outage
 DEFAULT_RUNNER = None
 
 _SAFE_TOKEN_RE = re.compile(r"\A[A-Za-z0-9._:-]+\Z")
-_UNESCAPED_AT_RE = re.compile(r"(?<!\\)@")
 _NOISY_STDERR_LINE_RE = re.compile(
     r"^\s*(?:YOLO mode is enabled\b|Loaded cached credentials\b|"
     r"Ripgrep is not available\b|at\s+)",
@@ -108,8 +108,11 @@ def escape_prompt_at_tokens(prompt):
     """Escape every unescaped `@` as `\\@` so `@google/gemini-cli`'s
     `parseAllAtCommands` (`(?<!\\\\)@${AT_COMMAND_PATH_REGEX_SOURCE}` in
     `chunk-3PF5QBBI.js`) treats all `@` tokens in the prompt as literal text and never
-    invokes `ReadManyFilesTool` before `PolicyEngine` / `BeforeTool`."""
-    return _UNESCAPED_AT_RE.sub(r"\\@", prompt)
+    invokes `ReadManyFilesTool` before `PolicyEngine` / `BeforeTool`.
+
+    The rule itself is `prompt_budget.escape_at` (#3861), where the phases that
+    size a prompt can read it."""
+    return prompt_budget.escape_at(prompt)
 
 
 def _validate_flag_value(value, label):
@@ -524,10 +527,8 @@ class Runner(base.HostRunner):
 
     def run_entry(self, entry, env):
         entry_id = entry.get("id")
-        # #3861: the stdin text as it will be handed over, every `@` escaped.
-        too_large = base.refuse_oversized_prompt(
-            self.host, entry, escape_prompt_at_tokens(entry.get("prompt"))
-            if isinstance(entry.get("prompt"), str) else None)
+        # #3861: measured as the stdin text it will be handed, every `@` escaped.
+        too_large = base.refuse_oversized_prompt(self.host, entry)
         if too_large is not None:
             return too_large
         if self.gemini_home is None:

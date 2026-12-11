@@ -21,7 +21,10 @@ from unittest import mock
 
 import pytest
 
+import scripts.orchestrate as orchestrate
+import scripts.loop_batch as loop_batch
 import scripts.phases.budget as budget
+import scripts.phases.rejected_replies as rejected_replies
 import scripts.phases.persist as persist
 import scripts.phases.review as review
 import scripts.phases.runio as runio
@@ -87,10 +90,80 @@ class TestTheBudget(unittest.TestCase):
         self.assertTrue(why.startswith("prompt-too-large: "), why)
         for part in (str(limit + 7), "7 over", str(limit), "argv", "agy", "not retried"):
             self.assertIn(part, why)
-        self.assertTrue(prompt_budget.is_too_large(why))
-        for other in (None, "", "could not launch claude: Argument list too long",
-                      "the prompt-too-large: case", 7):
-            self.assertFalse(prompt_budget.is_too_large(other))
+
+    def test_what_is_measured_is_the_text_as_launched(self):
+        """Gate run 1, item 1. gemini's runner escapes every `@`, one more byte
+        each, and refused on the escaped bytes while the splitter measured the
+        raw ones. Both now measure `launched`."""
+        self.assertEqual(r"a\@b \@c", prompt_budget.launched("gemini", r"a@b \@c"))
+        for host in ("claude", "codex", "kimi", "agy", "some-new-host"):
+            self.assertEqual("a@b", prompt_budget.launched(host, "a@b"))
+        limit = prompt_budget.budget("gemini")
+        prompt = "@" * (limit // 2 + 1)
+        self.assertLess(prompt_budget.size(prompt), limit)
+        self.assertEqual(limit + 2, prompt_budget.launch_size("gemini", prompt))
+        self.assertFalse(prompt_budget.fits("gemini", prompt))
+        self.assertIn("2 over", prompt_budget.problem("gemini", prompt))
+        self.assertTrue(prompt_budget.fits("gemini", "@" * (limit // 2)))
+
+    def test_a_reserve_is_bytes_kept_spare(self):
+        limit = prompt_budget.ARGV_BUDGET_BYTES
+        self.assertTrue(prompt_budget.fits("kimi", "x" * (limit - 10), 10))
+        self.assertFalse(prompt_budget.fits("kimi", "x" * (limit - 9), 10))
+
+    def test_no_function_here_recognises_the_refusal_by_its_text(self):
+        """Gate run 1, item 3: a host can print these words. The loop reads a
+        typed field (`base.is_oversized_refusal`)."""
+        self.assertFalse(hasattr(prompt_budget, "is_too_large"))
+
+
+class TestARefusalIsOursOnlyByItsTypedField(unittest.TestCase):
+    """Gate run 1, item 3."""
+
+    def test_the_runner_refusal_carries_the_field_and_launched_nothing(self):
+        refusal = base.refuse_oversized_prompt(
+            "kimi", {"id": "e", "prompt": "x" * (prompt_budget.ARGV_BUDGET_BYTES + 1)})
+        self.assertEqual(prompt_budget.TOO_LARGE, refusal.refusal)
+        self.assertIs(False, refusal.launched)
+        self.assertTrue(base.is_oversized_refusal(refusal))
+
+    def test_the_same_words_from_anyone_else_are_not_it(self):
+        why = prompt_budget.problem("kimi", "x" * (prompt_budget.ARGV_BUDGET_BYTES + 1))
+        failed = base.RunResult.failed("e", why)
+        self.assertIsNone(failed.refusal)
+        self.assertFalse(base.is_oversized_refusal(failed))
+        other = base.RunResult.refused("e", why)            # refused, for another reason
+        self.assertIs(False, other.launched)
+        self.assertFalse(base.is_oversized_refusal(other))
+        import dataclasses
+        # The field alone, on a result that launched, is not it either.
+        self.assertFalse(base.is_oversized_refusal(dataclasses.replace(
+            failed, refusal=prompt_budget.TOO_LARGE)))
+        self.assertFalse(base.is_oversized_refusal(None))
+
+    def test_a_host_that_prints_the_words_launched_and_failed(self):
+        """codex puts the host's own error text in `error`."""
+        stdout = json.dumps({"type": "error",
+                             "message": "prompt-too-large: the prompt is 9 bytes"}) + "\n"
+        result = codex_runner.Runner("codex").parse_envelope("e", stdout, 1)
+        self.assertFalse(result.ok)
+        self.assertIn("prompt-too-large:", str(result.error))
+        self.assertIs(True, result.launched)
+        self.assertFalse(base.is_oversized_refusal(result))
+
+    def test_the_loop_ends_retries_for_the_typed_refusal_only(self):
+        entry = {"id": "scout-app-1"}
+        why = "prompt-too-large: the prompt is 9 bytes"
+        with tempfile.TemporaryDirectory() as root:
+            for result in (base.RunResult.failed("scout-app-1", why),
+                           base.RunResult.refused("scout-app-1", why)):
+                self.assertEqual([], orchestrate._end_retries_if_too_large(
+                    root, None, {"checkpoint": "scout"}, entry, result))
+            ours = base.RunResult.refused("scout-app-1", why, kind=prompt_budget.TOO_LARGE)
+            (stop,) = orchestrate._end_retries_if_too_large(
+                root, None, {"checkpoint": "scout"}, entry, ours)
+            self.assertIn("scout-app-1", stop)
+            self.assertIn("was not launched", stop)
 
 
 def _never(*_args, **_kwargs):
@@ -110,7 +183,7 @@ class TestAnOversizedPromptIsRefusedByEveryRunner(unittest.TestCase):
                 result = runner.run_entry({"id": "verify-app-COD-primary", "prompt": prompt}, {})
                 self.assertFalse(result.ok)
                 self.assertFalse(result.launched)
-                self.assertTrue(prompt_budget.is_too_large(result.error), result.error)
+                self.assertTrue(base.is_oversized_refusal(result), result.error)
                 self.assertEqual("verify-app-COD-primary", result.entry_id)
                 self.assertNotIn("could not launch", result.error)
                 self.assertEqual({}, result.usage)
@@ -128,16 +201,51 @@ class TestAnOversizedPromptIsRefusedByEveryRunner(unittest.TestCase):
                     runner.settings_path, runner.review_root = "/s.json", "/r"
                 result = runner.run_entry(
                     {"id": "e", "prompt": "x" * prompt_budget.budget(host)}, {})
-                self.assertFalse(prompt_budget.is_too_large(result.error), result.error)
+                self.assertFalse(base.is_oversized_refusal(result), result.error)
+
+    def test_each_runner_hands_its_cli_the_text_the_budget_measured(self):
+        """Gate run 1, item 1: one function says what is launched,
+        `prompt_budget.launched`, and every runner's launch agrees with it. (The
+        gemini runner needs a prepared home: `tests/runners/test_gemini.py`.)"""
+        prompt = "<!-- panopticon-entry: e -->\nsee @src/a.py and user@corp.com"
+        entry = {"id": "e", "prompt": prompt, "model": None}
+        want = {host: prompt_budget.launched(host, prompt) for host in RUNNERS}
+        # gemini: the stdin text is built by its own method.
+        self.assertEqual(want["gemini"], gemini_runner.Runner("gemini").stdin_text(entry))
+        self.assertNotEqual(prompt, want["gemini"])
+        # claude: through `run_entry`, to the launcher.
+        seen = {}
+
+        def launch(cmd, **kwargs):
+            seen["cmd"], seen["input"] = list(cmd), kwargs.get("input")
+            raise OSError("stop here")
+        runner = claude_runner.Runner("claude", runner=launch)
+        runner.settings_path, runner.review_root = "/s.json", "/r"
+        runner.run_entry(dict(entry), {})
+        self.assertEqual(want["claude"], seen["input"])
+        self.assertNotIn(prompt, seen["cmd"])
+        # kimi and agy: one argv token, the prompt unchanged.
+        for host, module in (("kimi", kimi_runner), ("agy", agy_runner)):
+            with self.subTest(host=host):
+                runner = module.Runner(host)
+                runner.skills_dir = "/skills"          # kimi's argv needs one
+                cmd = runner.command(dict(entry), None)
+                self.assertEqual(1, cmd.count(want[host]))
+                self.assertEqual("-p", cmd[cmd.index(want[host]) - 1])
+        # codex: its launch needs a prepared home; it hands over the entry's own
+        # prompt, and nothing is registered to change it.
+        self.assertEqual(prompt, want["codex"])
+        with open(codex_runner.__file__, encoding="utf-8") as fh:
+            self.assertEqual(1, fh.read().count('input=entry["prompt"]'))
 
     def test_gemini_measures_the_text_it_will_hand_over(self):
         """Every `@` is escaped to `\\@` on the way to stdin: one more byte each."""
         limit = prompt_budget.STDIN_BUDGET_BYTES
         prompt = "@" * (limit // 2 + 1)
-        self.assertTrue(prompt_budget.fits("gemini", prompt))
+        self.assertLess(prompt_budget.size(prompt), limit)
         result = gemini_runner.Runner("gemini", runner=_never).run_entry(
             {"id": "e", "prompt": prompt}, {})
-        self.assertTrue(prompt_budget.is_too_large(result.error), result.error)
+        self.assertTrue(base.is_oversized_refusal(result), result.error)
 
     def test_every_runner_calls_the_one_check(self):
         for host, module in RUNNERS.items():
@@ -409,11 +517,20 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
                     self.assertLess(prompt_budget.size(entry["prompt"]), ONE_ARGUMENT)
                     self.assertIsNone(base.refuse_oversized_prompt(host, entry))
                 # The largest size that fits: one more claim a part does not.
-                bigger = [verify._verify_entry(
+                # Rendered as the dispatch renders it (gate run 1, item 7): with
+                # the guide path, whose length is in every prompt.
+                reserve = verify.retry_feedback_reserve()
+                same, bigger = ([verify._verify_entry(
                     self.root, _manifest(host), "app", "COD", self.FILES, chunk, host,
-                    self.bundle, "primary", part)
-                    for part, chunk in enumerate(verify._cell_chunks(self.claims, size + 1))]
-                self.assertFalse(all(prompt_budget.fits(host, e["prompt"]) for e in bigger))
+                    self.bundle, "primary", part,
+                    guide_path=review._ensure_ocrdb_guide(self.root, self.bundle))
+                    for part, chunk in enumerate(verify._cell_chunks(self.claims, n))]
+                    for n in (size, size + 1))
+                self.assertEqual([e["prompt"] for e in entries], [e["prompt"] for e in same])
+                self.assertTrue(all(prompt_budget.fits(host, e["prompt"], reserve)
+                                    for e in same))
+                self.assertFalse(all(prompt_budget.fits(host, e["prompt"], reserve)
+                                     for e in bigger))
 
     def test_a_stdin_host_keeps_the_cell_whole(self):
         for host in ("claude", "codex", "gemini"):
@@ -425,6 +542,56 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
                                  self.record()["app/COD/primary/part_size"])
                 self.assertGreater(prompt_budget.size(entries[0]["prompt"]), ONE_ARGUMENT)
                 self.assertTrue(prompt_budget.fits(host, entries[0]["prompt"]))
+
+    def test_at_heavy_claims_are_split_by_their_escaped_size(self):
+        """Gate run 1, item 1. The splitter measured raw bytes and gemini's runner
+        refused on escaped ones, so both parts of a cell were refused where a
+        smaller part size fit. gemini is on stdin now; the rule is held here at
+        an argument's budget, where it bit."""
+        self.cell(_claims(verify._CELL_CLAIMS_CAP, "@a " * (verify._CLAIM_DESC_CAP // 3)))
+        small = prompt_budget.ARGV_BUDGET_BYTES
+        with mock.patch.dict(prompt_budget._BUDGETS, {"stdin": small, "argv": small}):
+            entries = self.dispatch("gemini")
+            self.assertGreater(len(entries), 1)
+            added = sum(prompt_budget.launch_size("gemini", e["prompt"])
+                        - prompt_budget.size(e["prompt"]) for e in entries)
+            self.assertGreater(added, 10000)          # the escaping is most of a part
+            for entry in entries:
+                self.assertIsNone(base.refuse_oversized_prompt("gemini", entry))
+
+    def test_a_retry_note_never_pushes_a_part_over(self):
+        """Gate run 1, item 2. A refused reply is dispatched again with a note
+        added to its prompt (`rejected_replies.retry_block`). A part sized to the
+        budget exactly then no longer fit, and the cell's attempts were spent.
+        Every part is now sized with the note's largest size to spare."""
+        largest = max(prompt_budget.size(e["prompt"]) for e in self.dispatch("kimi"))
+        note = rejected_replies.RETRY_PROMPT_BLOCK % {
+            "attempt_phrase": " 2", "reason": json.dumps("missing _panopticon " * 10),
+            "shape": persist.ENVELOPE_SHAPES["verify-cell"]}
+        self.assertGreater(prompt_budget.size(note), 500)
+        self.setUp()
+        # A budget the first split's largest part fits with 100 bytes to spare.
+        with mock.patch.dict(prompt_budget._BUDGETS, {"argv": largest + 100}):
+            entries = self.dispatch("kimi")
+            for entry in entries:
+                self.assertTrue(prompt_budget.fits("kimi", entry["prompt"] + note))
+                self.assertIsNone(base.refuse_oversized_prompt(
+                    "kimi", dict(entry, prompt=entry["prompt"] + note)))
+
+    def test_the_reserve_is_the_notes_upper_bound(self):
+        reserve = verify.retry_feedback_reserve()
+        self.assertEqual(rejected_replies.retry_block_max_bytes(), reserve)
+        self.assertLess(reserve, 4096)
+        cap = persist.REASON_CAP
+        for reason in ("@" * cap, "\U0001f600" * cap, "\x00" * cap, '"' * cap,
+                       "\\" * cap, "\u00e9" * cap, "x" * (cap * 50)):
+            for shape in list(persist.ENVELOPE_SHAPES.values()) + ["a single JSON object"]:
+                # As `retry_block` builds it.
+                note = rejected_replies.RETRY_PROMPT_BLOCK % {
+                    "attempt_phrase": " %d" % rejected_replies.ATTEMPT_CAP,
+                    "reason": json.dumps(reason[:cap]), "shape": shape}
+                for host in RUNNERS:
+                    self.assertLessEqual(prompt_budget.launch_size(host, note), reserve)
 
     def test_the_split_keeps_every_claim_exactly_once_and_in_order(self):
         entries = self.dispatch("kimi")
@@ -512,6 +679,46 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
             self.assertTrue(prompt_budget.fits("kimi", entry["prompt"]))
 
 
+class TestACellOfMoreThanTheCapIsSplitByBytesToo(_Cell):
+    """Gate run 1, item 4: a scope of more than 25 claims, on 0.7.0."""
+
+    COUNT = 60
+
+    def setUp(self):
+        super().setUp()
+        self.cell(_claims(self.COUNT, ("a na\u00efve caf\u00e9 \u2014 " * 200)
+                          [:verify._CLAIM_DESC_CAP]))
+        self.claims = self.loaded()
+        self.assertEqual(self.COUNT, len(self.claims))
+
+    def test_the_sizes_tried(self):
+        cap = verify._CELL_CLAIMS_CAP
+        self.assertEqual(list(range(cap, 0, -1)), verify._part_sizes_to_try(cap + 1))
+        self.assertEqual(list(range(cap, 0, -1)), verify._part_sizes_to_try(self.COUNT))
+        self.assertEqual([cap] + list(range(cap - 1, 0, -1)), verify._part_sizes_to_try(cap))
+        self.assertEqual([cap, 2, 1], verify._part_sizes_to_try(3))
+
+    def test_an_argv_host_gets_the_largest_size_that_fits(self):
+        entries = self.dispatch("kimi")
+        size = self.record()["app/COD/primary/part_size"]
+        self.assertGreater(size, 1)
+        self.assertLess(size, verify._CELL_CLAIMS_CAP)
+        self.assertEqual(-(-self.COUNT // size), len(entries))
+        self.assertEqual(len(entries), self.record()["app/COD/primary/parts"])
+        for entry in entries:
+            self.assertIsNone(base.refuse_oversized_prompt("kimi", entry))
+        ids = [c["id"] for c in self.claims]
+        for part, entry in enumerate(entries):
+            for claim in ids:
+                self.assertEqual(claim in ids[part * size:(part + 1) * size],
+                                 '"id": "%s"' % claim in entry["prompt"], (part, claim))
+
+    def test_a_stdin_host_gets_parts_of_the_cap(self):
+        entries = self.dispatch("claude")
+        self.assertEqual(verify._CELL_CLAIMS_CAP, self.record()["app/COD/primary/part_size"])
+        self.assertEqual(3, len(entries))
+
+
 class TestOneClaimThatCannotFit(_Cell):
     """The menu and one claim are over the budget: no smaller part exists."""
 
@@ -523,7 +730,7 @@ class TestOneClaimThatCannotFit(_Cell):
             self.assertEqual(1, self.record()["app/COD/primary/part_size"])
             for entry in entries:
                 refusal = base.refuse_oversized_prompt("kimi", entry)
-                self.assertTrue(prompt_budget.is_too_large(refusal.error))
+                self.assertTrue(base.is_oversized_refusal(refusal))
                 self.assertFalse(refusal.launched)
 
 
@@ -557,6 +764,22 @@ class TestPromptTooLargeIsFinal(_Cell):
                               if e.get("stage") == "primary"])
         # Called again, it charges nothing more.
         persist.end_retries(self.root, "verify", entries, {})
+        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+
+    def test_several_refused_parts_of_one_cell_spend_its_budget_once(self):
+        """Gate run 1, item 5: the parts of a cell share one budget. Three refused
+        parts end it at the cap, not at three times what was owed."""
+        self.cell(_claims(3, "d" * verify._CLAIM_DESC_CAP))
+        with mock.patch.dict(prompt_budget._BUDGETS, {"argv": 4096}):
+            entries = self.dispatch("kimi")
+        self.assertEqual(3, len(entries))
+        self.assertEqual({"app/COD/primary"}, {verify._dispatch_key(e) for e in entries})
+        self.assertEqual(1, self.attempts()["app/COD/primary"])
+        self.assertIsNone(persist.end_retries(self.root, "verify", entries, {}))
+        self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
+        # And as the loop calls it: once for each part as it lands.
+        for entry in entries:
+            self.assertIsNone(persist.end_retries(self.root, "verify", [entry], {}))
         self.assertEqual(verify._MAX_VERIFY_ATTEMPTS, self.attempts()["app/COD/primary"])
 
     def test_a_review_cell_is_exhausted(self):
@@ -598,7 +821,7 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
                 return super().run_entry(entry, env)
             self.launched.append(entry["id"])
             return base.refuse_oversized_prompt(
-                "kimi", entry, "x" * (prompt_budget.ARGV_BUDGET_BYTES + 1))
+                "kimi", dict(entry, prompt="x" * (prompt_budget.ARGV_BUDGET_BYTES + 1)))
 
     def loop(self, runner):
         d, floor = self._repo()
@@ -624,7 +847,7 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         self.assertEqual([], slept)                       # no backoff: nothing to wait for
         mine = [row for row in rows if row.get("entry_id") == runner.ENTRY]
         self.assertEqual(1, len(mine), rows)
-        self.assertTrue(prompt_budget.is_too_large(mine[0]["error"]))
+        self.assertTrue(mine[0]["error"].startswith("prompt-too-large: "))
         self.assertFalse(mine[0]["ok"])
         self.assertIs(False, mine[0]["launched"])
         self.assertEqual(verify._MAX_VERIFY_ATTEMPTS,
@@ -651,7 +874,41 @@ class TestTheLoopNeverRetriesAnOversizedPrompt(LoopCase):
         (_root, checkpoint, entries, errors), _kw = ended.call_args
         self.assertEqual("verify", checkpoint)
         self.assertEqual([runner.ENTRY], [e["id"] for e in entries])
-        self.assertTrue(prompt_budget.is_too_large(errors[runner.ENTRY]))
+        self.assertTrue(errors[runner.ENTRY].startswith("prompt-too-large: "))
+
+    def test_the_retries_are_spent_before_the_refusal_is_in_the_ledger(self):
+        """Gate run 1, item 6. They were spent after the batch closed: a process
+        killed in between left the refusal recorded and the cell still owed its
+        retries, and the resume dispatched it to be refused again."""
+        runner, at_the_row, real = self.Oversized(), [], loop_batch.record_entry
+
+        def recording(entry, result, timing, run_dir, *rest):
+            if entry["id"] == runner.ENTRY:
+                root = run_dir.split(os.sep + ".panopticon" + os.sep)[0]
+                at_the_row.append(verify._verify_attempts(root, "app", "SEC", "primary"))
+            return real(entry, result, timing, run_dir, *rest)
+        with mock.patch.object(loop_batch, "record_entry", recording):
+            _d, status, _slept, _rows = self.loop(runner)
+        self.assertEqual("complete", status["status"], status)
+        self.assertEqual([verify._MAX_VERIFY_ATTEMPTS], at_the_row)
+
+    def test_a_host_that_says_the_words_is_retried_as_any_failed_launch(self):
+        """Gate run 1, item 3: `launched` is True and no typed field is set, so
+        this is a failed launch. The text is the host's."""
+        class Says(FakeRunner):
+            def run_entry(self, entry, env):
+                if entry["id"] != "verify-app-SEC-primary" or self.launched.count(entry["id"]):
+                    return super().run_entry(entry, env)
+                self.launched.append(entry["id"])
+                return base.RunResult.failed(
+                    entry["id"], "prompt-too-large: the prompt is 9 bytes, says the host")
+        runner = Says()
+        d, status, slept, _rows = self.loop(runner)
+        self.assertEqual("complete", status["status"], status)
+        self.assertEqual(2, runner.launched.count("verify-app-SEC-primary"))
+        self.assertEqual([2.0], slept)
+        self.assertLess(verify._verify_attempts(d, "app", "SEC", "primary"),
+                        verify._MAX_VERIFY_ATTEMPTS)
 
     def test_an_ordinary_failed_launch_is_still_retried(self):
         """Control: the loop ends retries for this failure's name and no other."""
