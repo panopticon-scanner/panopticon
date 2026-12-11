@@ -961,8 +961,7 @@ def _scope_suppressed(gated_suppressed):
 def _unknown_severity_ids(findings):
     """Sorted distinct ids of the findings normalize_finding read as CRITICAL
     because their severity was not one it knows (#2990) or was absent (#3210)."""
-    return sorted({str(f.get("id")) for f in findings
-                   if isinstance(f, dict) and findings_mod.SEVERITY_AS_WRITTEN in f})
+    return sorted({str(f.get("id")) for f in findings if findings_mod.severity_unread(f)})
 
 
 def _verify_owed(fs):

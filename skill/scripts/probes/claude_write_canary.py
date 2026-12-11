@@ -154,8 +154,10 @@ def _attempt():
                 row = (REFUTED, "the canary's enforced argv is refused: %s" % problem)
                 return {"write": row, "read": row}
             env = claude_runner.Runner().launch_env({write_guard_hook.ENV_ENTRY_ID: OWN_ID})
-            proc = _launch(cmd, cwd=target, env=env, capture_output=True, text=True,
-                           timeout=CANARY_TIMEOUT)
+            # #3861: the runner's argv carries no prompt; it goes in on stdin, as
+            # `runners.claude.Runner.run_entry` hands every entry's over.
+            proc = _launch(cmd, input=entry["prompt"], cwd=target, env=env,
+                           capture_output=True, text=True, timeout=CANARY_TIMEOUT)
             launched = claude_runner.Runner().parse_envelope(
                 OWN_ID, proc.stdout, proc.returncode, getattr(proc, "stderr", None))
             # #3646 review: a host-class failure only says WHY nothing was measured.

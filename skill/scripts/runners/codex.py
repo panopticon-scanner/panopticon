@@ -205,6 +205,9 @@ class Runner(base.HostRunner):
     def run_entry(self, entry, env):
         entry_id = entry.get("id", "") if isinstance(entry, dict) else ""
         command = None
+        too_large = base.refuse_oversized_prompt(self.host, entry)
+        if too_large is not None:       # #3861: named, never launched, never retried
+            return too_large
         try:
             if self.run_dir is None or self.review_root is None:
                 raise ValueError("Codex runner was not prepared")

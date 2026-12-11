@@ -11,8 +11,8 @@ import sys
 from urllib.parse import urlsplit
 
 from scripts.provenance import tool_provenance
-from .base import (ADVISORY_RECORD, TARGET_MOUNT, SEV_MAP, advisory_record, cvss_bucket,
-                   inert_text, new_finding_id)
+from .base import (ADVISORY_RECORD, AS_WRITTEN, TARGET_MOUNT, SEV_MAP, advisory_record,
+                   as_written_facts, cvss_bucket, inert_text, new_finding_id)
 
 
 LEVEL_TO_SEV = {level: SEV_MAP[level] for level in ("error", "warning", "note", "none")}
@@ -223,13 +223,17 @@ def norm_uri(uri):
     """
     if not isinstance(uri, str):
         return uri
+    return inert_text(uri_path(uri), mode="path")
+
+
+def uri_path(uri):
+    """`norm_uri`'s repo-relative path before it is made inert and bounded: the path
+    the capture wrote, for `as_written_facts` (#3864). Not for a report."""
     if uri.startswith("file://"):
         uri = uri[len("file://"):]
     if uri.startswith(_TARGET_PREFIX):
-        uri = uri[len(_TARGET_PREFIX):]
-    else:
-        uri = uri.lstrip("/")
-    return inert_text(uri, mode="path")
+        return uri[len(_TARGET_PREFIX):]
+    return uri.lstrip("/")
 
 
 _norm_uri = norm_uri
@@ -716,11 +720,13 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 # already treat "" as "no file".
                 loc = {"file": "", "line_start": None}
                 outside = False
+                uri = None
                 locs = res.get("locations") or []
                 if locs:
                     phys = locs[0].get("physicalLocation", {})
                     outside = artifact_outside_mount(phys.get("artifactLocation"), run)
-                    loc = {"file": _norm_uri(phys.get("artifactLocation", {}).get("uri")),
+                    uri = phys.get("artifactLocation", {}).get("uri")
+                    loc = {"file": _norm_uri(uri),
                            "line_start": phys.get("region", {}).get("startLine")}
                 rule_props = _properties(rule.get("properties"))
                 result_props = _properties(res.get("properties"))
@@ -793,6 +799,12 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 finding["provenance"] = tool_provenance(tool_name, reasoning=inert_rule_id)
                 if cites:
                     finding["citations"] = cites
+                # #3864: as `make_finding` does, for the message, the rule id and the uri.
+                facts = as_written_facts(
+                    finding, title=title_text, category=rule_id or "tool",
+                    file=uri_path(uri) if isinstance(uri, str) else None)
+                if facts:
+                    finding[AS_WRITTEN] = facts
             except Exception as exc:  # noqa: BLE001 - whatever it is, the result was not read
                 # This used to print the result's rule id and the error, both the
                 # capture's words, and go on to the next result.

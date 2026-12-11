@@ -270,6 +270,7 @@ groups:
       - tests/tools/__init__.py
       - tests/tools/git_repo.py
       - tests/tools/test_base.py
+      - tests/tools/test_redact_before_cut.py
       - tests/tools/test_sarif_utils.py
       - tests/tools/test_legacy_sarif.py
       - tests/tools/test_legacy_sarif_integration.py
@@ -461,6 +462,8 @@ groups:
       - tests/test_orchestrate_evidence.py
       - tests/test_orchestrate_interrupt_settled.py
       - tests/test_orchestrate_launch.py
+      - tests/test_prompt_budget.py
+      - skill/scripts/prompt_budget.py
       - tests/test_guard_denials.py
       - tests/test_orchestrate_outage.py
       - tests/test_orchestrate_pause.py
@@ -732,6 +735,9 @@ groups:
       - tests/test_model_disclosure.py
       - tests/test_report_redaction_e2e.py
       - tests/test_lone_surrogates.py
+      # #3863: what a report publishes, and gates, for a finding under a doc tree.
+      # `Reporting:Synth` reached its 48-file cap when #3864 merged.
+      - tests/synth/test_doc_tree_downgrade.py
     Synth:
       # Includes synth/artifacts.py and tests/synth/test_artifacts.py (bounded run reads).
       match:

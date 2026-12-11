@@ -146,8 +146,56 @@ class FindingSet:
 
 SHORT_TITLE_MAX = 100
 
-def normalize_finding(f):
-    """Normalize and validate finding fields with sensible defaults."""
+
+class AsWritten:
+    """What findings said BEFORE the bound and the redactor, as far as a rule has to
+    know it: `tools.base.as_written_facts` for each finding, which says why (#3864).
+
+    `prepared_list` makes one, `normalize_finding` records into it, and the doc-tree
+    policy reads it. It is not a field of the finding, so no finding carries the
+    facts into a report, a queue or a prompt, whoever normalized it. What is here is
+    two booleans a finding at most, and no text. Each record holds its finding, so a
+    finding's `id()` cannot be reused by another while the record is here.
+    """
+
+    def __init__(self):
+        self._records = {}
+
+    def record(self, finding, facts):
+        if facts:
+            self._records[id(finding)] = (finding, dict(facts))
+
+    def of(self, finding):
+        """The facts recorded for `finding`; `{}` when its own text says it all."""
+        held = self._records.get(id(finding))
+        return held[1] if held is not None and held[0] is finding else {}
+
+
+def severity_unread(finding):
+    """Did `normalize_finding` read this finding's severity as CRITICAL because its
+    reviewer wrote one it does not know (#2990) or none at all (#3210)?
+
+    #3860: that CRITICAL is the controller's reading, not a reviewer's claim, so no
+    rule that judges a claim lowers it: the override and range discipline and the
+    domain ceiling (`codes`), and the coverage-absence cap (`severity_cap`). Each
+    did, and the gate passed on a finding whose severity nobody could read. A
+    reviewer cannot set the field: `normalize_finding` drops it from every arriving
+    finding before it decides (#2990 r1)."""
+    return isinstance(finding, dict) and SEVERITY_AS_WRITTEN in finding
+
+
+def normalize_finding(f, as_written=None):
+    """Normalize and validate finding fields with sensible defaults.
+
+    `as_written` (an `AsWritten`) is told what the title, the category and the path
+    said before they were bounded and redacted here, for the caller that goes on to
+    decide something by them (`prepared_list`). The finding comes back the same
+    with or without it, and never holds those facts itself."""
+    # #3864: a scanner finding's builder saw the capture's own text and may have left
+    # what it learned. It comes off here whoever the caller is. A reviewer cannot
+    # write one (`agent_finding` strips every `_` key), and only a scanner finding's
+    # is read: `source` is not a reviewer's to set either.
+    built = f.pop(tool_base.AS_WRITTEN, None)
     # #2992 M3: `line` is the legacy spelling of schema-owned `line_start`.
     # Bridge it BEFORE repair so a numeric spelling is coerced and one bad
     # value is dropped with disclosure, instead of being copied afterwards
@@ -206,6 +254,7 @@ def normalize_finding(f):
     # #1829 SEC-798292895: the path is TARGET-authored and the terminal summary
     # prints it. Inert before the emptiness rule below, which is unchanged: an
     # inert "" is still "".
+    file_written = loc.get("file")
     if isinstance(loc.get("file"), str):
         loc["file"] = tool_base.inert_text(loc["file"], mode="path")
     # #1522 (COD-D1B): a location, if present, must identify a FILE -- the old
@@ -251,6 +300,9 @@ def normalize_finding(f):
     # only pass. `redact_diagnostic` is the tree's redact-then-bound helper: the
     # whole title is redacted (an unterminated private-key header discards its
     # tail), so every bounded form below is cut from text that holds no secret.
+    # #3864: the WHOLE title, of any length. The helper read its first 4 MiB only, and
+    # that slice was a cut like the others.
+    title_written = title
     title = redact.redact_diagnostic(title, len(str(title)))
     # The collapse this replaced was `" ".join(title.split())`, which splits on
     # whitespace ONLY: an ESC/NUL/BEL in a tool message or an agent's quotation
@@ -263,8 +315,37 @@ def normalize_finding(f):
         f["short_title"] = f["title"][:SHORT_TITLE_MAX - 1].rstrip() + "\u2026"
     else:
         f["short_title"] = f["title"]
-    f["category"] = tool_base.inert_text(f.get("category") or "general")
+    category_written = f.get("category") or "general"
+    f["category"] = tool_base.inert_text(category_written)
+    if as_written is not None:
+        as_written.record(f, _as_written_facts(f, built, title_written, category_written,
+                                               file_written))
     return f
+
+
+def _as_written_facts(f, built, title, category, file):
+    """`tools.base.as_written_facts` for a finding `normalize_finding` has just
+    bounded, from the `title`, `category` and `file` it was given.
+
+    For a scanner finding those three are what its BUILDER kept, so two things are
+    added. What the builder recorded (`built`) stands: it saw the capture's own
+    text. And a path that shows a mask or the cut mark is not the path the scanner
+    wrote, whichever step left it so: a builder, `norm_uri` in an adapter, or the
+    driver, which redacts a capture before it writes it. Such a path names no file.
+    A reviewer's path is known exactly, so one that happens to be spelled that way
+    is read as it is written."""
+    facts = tool_base.as_written_facts(f, title=title, category=category, file=file)
+    if evidence_mod.is_tool_sourced(f):
+        if isinstance(built, dict):
+            if isinstance(built.get("credential"), bool):
+                facts["credential"] = built["credential"]
+            if built.get("file") is False:
+                facts["file"] = False
+        shown = (f.get("location") or {}).get("file")
+        if isinstance(shown, str) and (redact.MASK in shown
+                                       or shown.endswith(tool_base.INERT_CUT)):
+            facts["file"] = False
+    return facts
 
 # Fields that confer trust and must NEVER come from an agent-authored payload
 # (SEC-102, found by our own self-scan). P2 did NOT weaken this guard; it
@@ -374,15 +455,16 @@ def agent_finding(raw, path="<agent payload>"):
                 clean["provenance"].pop(key)
     return clean
 
-def load_findings(paths):
+def load_findings(paths, as_written=None):
     """Load and normalize findings from agent-authored JSON files.
 
     Agent-settable trust fields are stripped here — see AGENT_FORBIDDEN_FIELDS.
+    `as_written` is `normalize_finding`'s.
     """
-    return load_findings_detailed(paths)[0]
+    return load_findings_detailed(paths, as_written)[0]
 
 
-def load_findings_detailed(paths):
+def load_findings_detailed(paths, as_written=None):
     """``(findings, diagnostics)`` — the same load, plus what it had to drop.
 
     #1513: dropped source evidence used to exist only as a line on stderr, so a
@@ -437,7 +519,7 @@ def load_findings_detailed(paths):
         for f in findings:
             if not isinstance(f, dict):
                 continue
-            nf = normalize_finding(agent_finding(f, path))
+            nf = normalize_finding(agent_finding(f, path), as_written)
             nf["panel"] = cell_panel(cell[1] if cell else None)
             # #1109: never trust an agent-supplied `id`. A well-formed but crafted
             # or colliding id would otherwise be kept verbatim and could inherit an
@@ -512,22 +594,9 @@ ID_RE = re.compile(r"\A[A-Z]{2,8}-\d{3,}\Z")  # {2,8}: real agents emit e.g. STR
 # mode-gated, severity-only soft downgrade with a secrets carve-out.
 DOC_PATH_GLOBS = ["docs/*", "specs/*", "*/specs/*", "plans/*", "*/plans/*"]
 
-# The words that name a credential (#487). A word has to END with one: `token`,
-# `tokens`, `auth_token`, `authToken`, `authtoken` and `PGPASSWORD` do, and a word that
-# goes on is another word: `tokenizer`, `passwordless`, `secretary`. Matched anywhere
-# in a word (#3863 gate run 1), a finding about a tokenizer was read as one about a
-# credential and kept out of the doc-tree policy.
-_SECRET_FINDING_RE = re.compile(
-    r"(?:secrets?|credentials?|tokens?|passwords?|api[-_ ]?keys?|private[-_ ]keys?)"
-    r"(?![A-Za-z0-9])", re.I)
-# `authToken` is two words to this rule: a capital after a lower-case letter or a digit
-# starts one.
-_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-
-
-def names_a_credential(text):
-    """Does `text` hold a word that ends with one of the credential words?"""
-    return bool(_SECRET_FINDING_RE.search(_CAMEL_HUMP.sub(" ", str(text))))
+# The words that name a credential (#487) are `tools.base`'s: the scanner builders ask
+# them of a capture's text before they cut it (#3864), so there is one list.
+names_a_credential = tool_base.names_a_credential
 
 
 def credential_code(bundle, code):
@@ -628,14 +697,19 @@ def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None,
     policy reads a finding as it was written. The driver redacts the reviewers'
     findings at the same point and leaves the scanner findings as ingested: its tool
     advisor is scoped to the path it is handed (`_tool_verify_queue` says what that
-    leaves open)."""
-    findings = load_findings(files)
+    leaves open).
+
+    #3864: "as it was written" is `AsWritten`'s record, which lives for this call. A
+    value that had to be cut is redacted before it is cut, and a title always was,
+    so a finding's own text is no longer what was written of either."""
+    as_written = AsWritten()
+    findings = load_findings(files, as_written)
     for tool_finding in tool_findings:
-        findings.append(normalize_finding(tool_finding))
+        findings.append(normalize_finding(tool_finding, as_written))
     catalog = citations.load_cwe_catalog()
     citations.enrich_citations(findings, catalog, epss_enabled=epss)
     doc_policy = apply_doc_severity_policy(findings, security_mode, doc_globs=doc_globs,
-                                           root=root)
+                                           root=root, as_written=as_written)
     return above_severity_floor(findings, severity), doc_policy, catalog
 
 
@@ -652,7 +726,7 @@ def above_severity_floor(findings, severity):
 
 
 def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None,
-                              bundle=LOAD):
+                              as_written=None, bundle=LOAD):
     """Soft-downgrade code findings under doc-classified paths to INFO (#487).
 
     Standard mode only -- redteam scans docs for planted content at full
@@ -669,6 +743,25 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
     #3207: only for a path that names a real regular file under `root`
     (`_regular_file_in_tree`); one that matches a doc glob and names none keeps
     its severity, counted in `not_a_doc_file` so a declined downgrade is seen.
+
+    #3864: NEITHER THE BOUND NOR THE REDACTOR DECIDES ANYTHING HERE. A finding's
+    text is what a report may show: cut, and masked. `as_written` (`AsWritten`)
+    holds what that text can no longer say, and with no record of a finding its own
+    text is what was written.
+
+    - Whether it is about a credential is asked of the category and the title as
+      they were written, whole. A word the redactor masked, or one past the cut,
+      still counts; a mask's own name in a category does not, and no word is one
+      because a cut ended it.
+    - A path that is not, character for character, the path written names no file.
+      Shown, it can be the name of another file that is there
+      (`docs/[REDACTED_TOKEN]/guide.md`, or a control character's spelling), and it
+      is not looked up. It is under a doc tree if what is shown of it is.
+    - The title is ALSO asked as the redactor leaves it, whole. It has been redacted
+      before this policy since #2971, so a title that quoted a token and used no
+      credential word has been exempt by its mask's name ever since. Asking only
+      what was written would take that away, and a finding about a live token in a
+      doc would pass as INFO where it failed.
     """
     if security_mode == "redteam":
         return None
@@ -686,9 +779,10 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
         sev = str(f.get("severity", "")).upper()
         if not sev:
             continue
-        blob = " ".join([str(f.get("category", "")), str(f.get("title", "")),
-                         str(f.get("source", ""))])
-        if names_a_credential(blob) or "gitleaks" in blob:
+        written = as_written.of(f) if as_written is not None else {}
+        title, source = f.get("title", ""), f.get("source", "")
+        if written.get("credential", tool_base.about_a_credential(
+                f.get("category", ""), title, source)):
             continue
         if f.get("code"):
             # #3863 gate run 1: and by its CODE, whatever its title says. Read once, and
@@ -697,10 +791,12 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
                 catalogue = _catalogue() if bundle is LOAD else bundle
             if credential_code(catalogue, f.get("code")):
                 continue
+        names_a_file = (written.get("file") is not False
+                        and _regular_file_in_tree(root, path))
         if sev == "INFO":
             # #3863: nothing to downgrade and nothing to disclose, but the policy
             # governs this finding all the same, and `governed_by_doc_policy` must say so.
-            if _regular_file_in_tree(root, path):
+            if names_a_file:
                 f[DOC_TREE_FIELD] = True
             else:
                 # Gate run 1: counted as the branch below counts it. An INFO at a doc
@@ -708,7 +804,7 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
                 # report said nothing of why the policy had not answered.
                 not_a_doc_file += 1
             continue
-        if not _regular_file_in_tree(root, path):
+        if not names_a_file:
             not_a_doc_file += 1
             continue
         f["severity"] = "INFO"

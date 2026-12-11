@@ -3,8 +3,9 @@ from __future__ import annotations
 import re
 import math
 import os
+from scripts import redact
 from .base import (ADVISORY_RECORD, advisory_record, cve_ids, cvss_bucket,
-                   has_any_file, make_finding, omit_none, parse_json_bytes,
+                   has_any_file, inert_text, make_finding, omit_none, parse_json_bytes,
                    scratch_cwd, _cvss_v3_score)
 from .exec import run_tool
 from .sarif_utils import URI_BASE_OUTSIDE, CaptureCoverage, _norm_uri, path_outside_mount
@@ -30,12 +31,15 @@ def no_source_path(ecosystem):
     finding and lost an advisor entry. The ecosystem is rendered inertly -- ASCII
     letters, digits and ``._:-`` only, anything else ``_``, bounded -- and wrapped in
     the parentheses, so the result holds no ``/`` and ends in ``)``: it is no lock's
-    name whatever the ecosystem says. No usable ecosystem gives bare ``manifest``."""
+    name whatever the ecosystem says. No usable ecosystem gives bare ``manifest``.
+
+    #3864: redacted before it is bounded. The bound was a cut through whatever the
+    capture put here, and what is left of a key is letters and digits."""
     if not isinstance(ecosystem, str) or not ecosystem:
         return NO_SOURCE_PATH
     rendered = "".join(
         ch if ch.isascii() and (ch.isalnum() or ch in "._:-") else "_"
-        for ch in ecosystem[:NO_SOURCE_ECOSYSTEM_CHARS])
+        for ch in redact.redact_before_cut(ecosystem)[:NO_SOURCE_ECOSYSTEM_CHARS])
     return "%s (%s)" % (NO_SOURCE_PATH, rendered)
 
 # The config osv-scanner is pinned to, generated per scan into the adapter's own
@@ -300,7 +304,10 @@ class OsvScannerAdapter:
                         category="dependency_vulnerability",
                         location={"file": src_path or no_source_path(pkg.get("ecosystem")),
                                   "line_start": 1},
-                        description=description if vuln.get("summary") else description[:500],
+                        # #3864: `details` is bounded by the one neutralizer, which
+                        # redacts before it cuts. It was sliced here, unredacted.
+                        description=(description if vuln.get("summary")
+                                     else inert_text(description, limit=500, mode="body")),
                         impact=f"Vulnerable dependency {pkg.get('name')}=={pkg.get('version')} is used.",
                         remediation="Upgrade to a patched version or see the OSV advisory.",
                         citations={"cve": cve_ids(aliases if isinstance(aliases, list) else None)},

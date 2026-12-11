@@ -227,7 +227,7 @@ class TestCommand(unittest.TestCase):
                      "--no-session-persistence", "--max-turns", "40", "--agent", "panopticon-domain-panel"):
             self.assertIn(flag, cmd)
         self.assertNotIn("--model", cmd)
-        self.assertEqual(cmd[-1], _entry(True)["prompt"])         # the prompt is the last argv, inline
+        self.assertNotIn(_entry(True)["prompt"], cmd)   # #3861: the prompt goes in on stdin
 
     def test_unenforced_entry_passes_model_and_no_agent(self):
         cmd = self.r.command(_entry(False), "/run/host-settings.json", max_turns=40)
@@ -306,8 +306,7 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(flags, [claude_runner.DENY_FLAG % ",".join(
             claude_runner.UNENFORCED_DENIED_TOOLS)])
         self.assertTrue(claude_runner.UNENFORCED_DENIED_TOOLS)
-        self.assertLess(cmd.index(flags[0]), len(cmd) - 1)   # before the prompt, never after it
-        self.assertEqual(cmd[-1], _entry(False)["prompt"])
+        self.assertNotIn(_entry(False)["prompt"], cmd)    # #3861: the prompt goes in on stdin
 
     def test_the_deny_list_is_one_argv_token_because_the_flag_is_variadic(self):
         # MEASURED on claude 2.1.276, and the whole reason for the `=` form:
@@ -350,8 +349,7 @@ class TestCommand(unittest.TestCase):
                                "--disable-slash-commands", "--output-format", "json",
                                "--no-session-persistence", "--max-turns", "40",
                                "--agent", "panopticon-domain-panel",
-                               "--allowedTools=Edit(//r/.panopticon/runs/t/findings-app-SEC.json)",
-                               _entry(True)["prompt"]])
+                               "--allowedTools=Edit(//r/.panopticon/runs/t/findings-app-SEC.json)"])
 
     def test_the_deny_list_never_takes_the_reviewers_own_tools(self):
         # A guard against a well-meant edit: `Read`/`Grep`/`Glob` ARE the
@@ -708,13 +706,13 @@ class TestOutputSchema(unittest.TestCase):
         self.assertEqual(("--json-schema",), claude_runner.Runner.OUTPUT_SCHEMA_FLAG)
         entry = dict(_entry(True), output_schema=self.schema)
         cmd = self.r.command(entry, "/s.json", max_turns=40)
-        self.assertEqual(cmd[-3], "--json-schema")
-        self.assertEqual(cmd[-1], entry["prompt"])
+        self.assertEqual(cmd[-2], "--json-schema")
+        self.assertNotIn(entry["prompt"], cmd)            # #3861: the prompt goes in on stdin
         # The token is the published file's JSON, one line, never its path.
-        self.assertNotEqual(self.schema, cmd[-2])
+        self.assertNotEqual(self.schema, cmd[-1])
         with open(self.schema, encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), json.loads(cmd[-2]))
-        self.assertNotIn("\n", cmd[-2])
+            self.assertEqual(json.load(fh), json.loads(cmd[-1]))
+        self.assertNotIn("\n", cmd[-1])
 
     def test_an_entry_with_no_schema_carries_no_flag(self):
         cmd = self.r.command(_entry(True), "/s.json", max_turns=40)

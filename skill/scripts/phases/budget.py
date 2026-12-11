@@ -317,3 +317,59 @@ def handouts_reemitted(review_root, entries):
     marks = _marks(review_root)
     return {entry["id"]: marks[entry["id"]]["reemitted"]
             for entry in _entries(entries) if entry["id"] in marks}
+
+
+# ---------------------------------------------------------------------------
+# #3861: which budgets are closed for good.
+#
+# A dispatch refused before launch as `prompt-too-large` would be refused again: the
+# next one builds the same prompt. Its cell, verify stage or tool item is done being
+# dispatched. That was first said by filling the counter above to its cap, and a
+# counter is something other code lowers: a sibling's outage refund, the give-back of
+# a part a pause never launched (`give_back`), and a hand-out mark left by a process
+# killed before it was cleared, which reads as "the last dispatch has not ended"
+# (`outstanding`). Each reopened the budget, and the resume was refused a second time.
+#
+# So it is its own record. A budget named here is spent whatever its count and
+# whatever is marked as handed out. Nothing lowers it; `--reset` clears it with the
+# counters. The phases ask `is_final` first (`review._cell_exhausted`,
+# `verify._verify_exhausted`), and those run before anything is handed out.
+#
+# A key is the budget's name in the hand-out marks (`review:<cell>`, `verify:<key>`),
+# so one file serves both phases. The value is why, for whoever opens the file.
+# Present but unreadable refuses, as the counters do: read as empty it would reopen
+# every budget in it.
+
+FINAL_FILE = "dispatch-final.json"
+FINAL_WHAT = "the record of dispatches that are final"
+
+
+def _final_path(review_root):
+    return runio._pano(review_root, FINAL_FILE)
+
+
+def _finals(review_root):
+    data = runio._load_state_json(_final_path(review_root), FINAL_WHAT)
+    for key, why in data.items():
+        if not (isinstance(why, str) and why):
+            _refuse(_final_path(review_root), key, FINAL_WHAT, "a reason")
+    return data
+
+
+def make_final(review_root, reasons):
+    """Close each budget of `reasons` ({key: why}) for good, in one write; returns the
+    keys newly closed. One already closed keeps its first reason and is not rewritten."""
+    for key, why in reasons.items():
+        if not (isinstance(key, str) and key and isinstance(why, str) and why):
+            raise ValueError("a final budget is a name and a reason: %r" % ((key, why),))
+    data = _finals(review_root)
+    new = [key for key in reasons if key not in data]
+    if new:
+        data.update((key, reasons[key]) for key in new)
+        runio._write_json(_final_path(review_root), data)
+    return new
+
+
+def is_final(review_root, key):
+    """Whether budget `key` was closed for good (`make_final`)."""
+    return key in _finals(review_root)

@@ -135,6 +135,41 @@ def _status(kind, message, **extra):
     return st
 
 
+def _end_retries_if_too_large(review_root, namespace, req, entry, result):
+    """Make a `prompt-too-large` refusal FINAL as its entry lands (#3861); returns
+    the messages that stop the run (none, or one).
+
+    Only for the refusal OUR runner made before launch
+    (`runners_base.is_oversized_refusal`: the typed field, and nothing launched).
+    A host that prints the same words failed a launch, and is retried.
+
+    Called BEFORE the entry's ledger row is written. The next dispatch would
+    build the same prompt, so the cell is closed for good now
+    (`persist.end_retries`, `budget.make_final`). Done after the batch closed, a
+    process killed in between left the refusal in the ledger and the cell still
+    open, and the resume dispatched it to be refused a second time. In this
+    order a part has at most one such row. A kill between the two leaves the cell
+    closed and no row: it is disclosed as an exhausted cell, and the reason is in
+    the record and not in the ledger.
+
+    An entry with no retry budget of its own cannot be made final, so the run
+    stops and names it. A record that cannot be read or written stops it the
+    same way, whatever the failure: the handler is broad on purpose, because
+    anything it lets through abandons the batch's stream, and every entry
+    still to be yielded would go unrecorded."""
+    if not runners_base.is_oversized_refusal(result):
+        return []
+    eid = entry.get("id")
+    try:
+        stop = persist.end_retries(
+            review_root, None if namespace is not None else req.get("checkpoint"),
+            [entry], {eid: getattr(result, "error", None)})
+    except Exception as exc:    # noqa: BLE001 -- the row below must still be written
+        stop = "driver loop: entry %s is prompt-too-large and its retries could not " \
+               "be ended: %s: %s" % (eid, type(exc).__name__, exc)
+    return [stop] if stop else []
+
+
 def loop(args, pause=None):
     """spec 4.3. Returns the final status dict; never exits (the CLI owns exit).
 
@@ -317,6 +352,7 @@ def _loop(args, pause, held):
                 return _finish(_status("error", loop_batch.BATCH_IN_USE % batch_mod.manifest_path(
                     run_dir, iterations)), review_root, guards, ledger, namespace, mode, runner)
             done, total, handled, landed = 0, len(pending), [], []
+            too_large_stops: list[str] = []
             with opened.before_launch(teardown=lambda: guards.disarm(pending)):
                 guards.arm(pending)
                 tally.pause_before_launch(mode, pending)   # #2506, before any launch
@@ -350,6 +386,9 @@ def _loop(args, pause, held):
                 for entry, result, timing in stream:
                     eid = entry.get("id")
                     try:
+                        # #3861: BEFORE the row. See `_end_retries_if_too_large`.
+                        too_large_stops += _end_retries_if_too_large(
+                            review_root, namespace, req, entry, result)
                         refusal = loop_batch.record_entry(
                             entry, result, timing, run_dir, batch, ledger, req,
                             mode, runner)
@@ -432,6 +471,11 @@ def _loop(args, pause, held):
             give_back = unlaunched + [e for e in pending if e.get("id") in tally.uncharged]
             if give_back:
                 persist.rollback_markers(review_root, req.get("checkpoint"), give_back)
+            # #3861: an entry with no retry budget that was refused as `prompt-too-large`
+            # stops the run (a budgeted one was made final as it landed).
+            if too_large_stops:
+                return _finish(_status("error", too_large_stops[0]), review_root, guards,
+                               ledger, namespace, mode, runner)
             if paused:
                 return _finish(_status("paused", paused), review_root, guards, ledger,
                                namespace, mode, runner)

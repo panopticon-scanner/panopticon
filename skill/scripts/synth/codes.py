@@ -157,6 +157,12 @@ def severity_after_discipline(finding, bundle):
 def _within_range(finding, bundle):
     """The default/override/range discipline alone (#3330), before the ceiling."""
     severity = finding.get("severity")
+    if findings_mod.severity_unread(finding):
+        # #3860: nobody wrote this severity, so there is no claim to hold to a default
+        # or a range. Reset, a coded finding whose severity was `SEVERE`, or missing,
+        # was published at its code's default and the gate passed: with an override
+        # object that has no reason on any catalog, and with none on one that has ranges.
+        return severity
     if findings_mod.governed_by_doc_policy(finding):
         # #3863: the doc-tree policy has answered (#487), and its INFO is not a
         # severity the reviewer claimed. Held to the code's default here, a finding
@@ -182,8 +188,12 @@ def _ceiling(finding, bundle):
     the catalog knows decides it, never the cell that wrote the claim up: with
     `--fail-on critical`, the default, a clamp from CRITICAL to HIGH turns a FAIL
     into a PASS, and a real defect an OPS or TST cell filed without a code must not
-    be silenced by which cell found it (`outside_range` flags that one instead)."""
-    if evidence_mod.is_tool_sourced(finding):
+    be silenced by which cell found it (`outside_range` flags that one instead).
+
+    #3860: nor a finding whose severity nobody could read. The ceiling says no
+    test-quality claim is CRITICAL; a CRITICAL read from `SEVERE` is not that claim,
+    and lowered to HIGH it passed the default gate."""
+    if evidence_mod.is_tool_sourced(finding) or findings_mod.severity_unread(finding):
         return None
     return ocrdb.domain_ceiling(bundle, finding.get("code"))
 
@@ -233,6 +243,14 @@ def apply_verdict_quality(findings, matched, bundle):
                 # absent case ("no backup was summoned") is a different fact.
                 f["backup_confirmed"] = False
         _record_assessment(f, v)
+        if findings_mod.severity_unread(f) and "severity_override" in f:
+            # #3860: an override explains the severity a reviewer wrote, and this one
+            # wrote none that could be read. Kept, the report showed the CRITICAL
+            # beside the override's own `to`, and `overrides.up` counted a raise
+            # nobody made. `meta.integrity.unknown_severity_findings` names the finding.
+            del f["severity_override"]
+            print("synthesize: %s: severity_override dropped; it explains a severity "
+                  "nobody could read" % (f.get("id") or "?"), file=sys.stderr)
         ov = f.get("severity_override")
         default = ocrdb.default_severity(bundle, f.get("code"))
         # The one decision (#3727); what follows applies and discloses it.
