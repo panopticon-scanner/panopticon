@@ -364,7 +364,10 @@ class Runner(base.HostRunner):
         # `runners/schema.py` for the measurement and the run it cost).
         cmd += schema_argv_rules.schema_argv(self.OUTPUT_SCHEMA_FLAG, entry,
                                              inline=True)
-        cmd.append(entry["prompt"])
+        # #3861: NO prompt here. `claude -p` with no prompt argument reads it on
+        # stdin, and `run_entry` hands it over there (`prompt_budget.CHANNELS`).
+        # As the last argv token it was capped at one argument's 131,071 bytes,
+        # and a larger one never launched (`E2BIG`).
         return cmd
 
     def parse_envelope(self, entry_id, stdout, returncode, stderr=None):
@@ -461,6 +464,9 @@ class Runner(base.HostRunner):
         # `enforced and agent` gate in `command` sent both an absent agent and
         # a foreign one to the `--model` branch -- a bare launch, ledgered as
         # the enforced entry it was dispatched as.
+        too_large = base.refuse_oversized_prompt(self.host, entry)
+        if too_large is not None:       # #3861: named, never launched, never retried
+            return too_large
         if entry.get("enforced") and base.registered_agent(
                 entry, roles=self.roles) is None:
             return base.refuse_unregistered_agent(entry, roles=self.roles)
@@ -473,8 +479,8 @@ class Runner(base.HostRunner):
         if problem:                     # #3218: never launch an enforced reviewer that cannot write
             return base.RunResult.refused(entry.get("id"), "refused before launch: %s (#3218)" % problem)
         try:
-            proc = self.runner(cmd, cwd=self.review_root, env=run_env, capture_output=True,
-                                text=True, timeout=self.entry_timeout)
+            proc = self.runner(cmd, input=entry["prompt"], cwd=self.review_root, env=run_env,
+                               capture_output=True, text=True, timeout=self.entry_timeout)
         except subprocess.TimeoutExpired as exc:
             # D10 ruling 5: keep what the killed child printed. No usage with
             # it: `claude -p` prints its envelope once, at the end, so a

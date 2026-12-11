@@ -1517,6 +1517,23 @@ class TestTheWriteCanaryGoesThroughTheRealCli(unittest.TestCase):
         self.assertEqual(verdict, canary.PROVEN, detail)
         self.assertEqual(seen["calls"], 1)
 
+    def test_the_canarys_prompt_goes_in_on_stdin(self):
+        # #3861: the runner's argv carries no prompt any more, so the canary hands
+        # its own over the way `run_entry` does. Left off, the CLI has no input.
+        import scripts.probes.claude_write_canary as canary
+        launch, seen = self.fake("granted")
+        handed = {}
+
+        def recording(cmd, **kwargs):
+            handed.update(kwargs)
+            return launch(cmd, **kwargs)
+        with mock.patch.object(canary, "_launch", side_effect=recording):
+            verdict, detail = canary.round_trip()
+        self.assertEqual(verdict, canary.PROVEN, detail)
+        self.assertIn("Use Read exactly once", handed["input"])
+        self.assertTrue(handed["text"])
+        self.assertEqual([], [a for a in seen["cmd"] if "Use Read exactly once" in a])
+
     def test_the_same_launch_proves_an_out_of_scope_read_was_denied(self):
         import scripts.probes.claude_write_canary as canary
         launch, seen = self.fake("granted")

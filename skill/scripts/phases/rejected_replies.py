@@ -40,6 +40,30 @@ RETRY_PROMPT_BLOCK = (
     "Return the SAME findings/verdicts you returned then; fix only the FORMAT.\n"
     "The required envelope is exactly: %(shape)s\n")
 
+
+def retry_block_max_bytes():
+    """The most bytes `retry_block` can append to a prompt (#3861).
+
+    Everything in the block is fixed or capped: the attempt number at
+    `ATTEMPT_CAP`, the reason at `persist.REASON_CAP` characters, the shape at the
+    longest of `persist.ENVELOPE_SHAPES`. The reason is quoted with `json.dumps`,
+    which writes a character outside ASCII as `\\uXXXX`, and one outside the BMP
+    as two of those: twelve bytes at most for one character. An ASCII character
+    is one byte, or two when `json.dumps` or a runner escapes it, or six as a
+    control character, so twelve covers every case.
+
+    A phase that sizes a prompt to a byte budget keeps this much spare
+    (`verify.retry_feedback_reserve`): the block is appended AFTER the
+    phase built the prompt, on the dispatch that follows a refused reply
+    (`requests._materialize_prompts`)."""
+    shapes = list(persist.ENVELOPE_SHAPES.values()) + ["a single JSON object"]
+    widest = max(shapes, key=lambda shape: len(shape.encode("utf-8")))
+    return len((RETRY_PROMPT_BLOCK % {
+        "attempt_phrase": " %d" % ATTEMPT_CAP,
+        "reason": "x" * (12 * persist.REASON_CAP + 2),
+        "shape": widest + widest}).encode("utf-8"))
+
+
 # The highest attempt number the retry prompt will quote (#1752 AGT-1863884584).
 # Per-invocation failures are capped, but `rejected/` records survive resumes;
 # a run that climbs past this loses only the number, never the reason.

@@ -1,0 +1,144 @@
+"""How a host CLI is handed its prompt, and how large the prompt may be (#3861).
+
+The claude, gemini, kimi and agy runners passed the whole prompt as ONE
+command-line argument. On Linux one argument holds at most 131,071 bytes
+(`MAX_ARG_STRLEN` is 32 pages). That limit is Linux's: macOS has no per-argument
+limit of that size, and a 163,840-byte argument launched there (gate run 2). On
+Linux a larger one fails in `execve` with `E2BIG`, which the runners reported as a
+failed launch ("could not launch claude: Argument list too long"). Every retry
+rebuilt the same prompt, so an advisor's three attempts were all spent on it,
+and nothing said it was a matter of size.
+
+Three rules, and this module is their one home:
+
+- A host whose CLI is KNOWN to read the prompt on stdin is handed it there.
+  "Known" means a `--help` capture of that CLI in `tests/fixtures/host-help/`
+  advertises it, or the runner already did it (codex). Docs alone move no host.
+- Every prompt has a byte budget, by channel. The phases that can split a
+  prompt (the advisor's parts, `phases/verify.py`) split it to fit.
+- A prompt over its budget is never launched. It is a refusal with a name of
+  its own, `prompt-too-large`, and it is final: nothing retries it.
+
+What is measured is the text AS LAUNCHED (`launched`), which for one host is
+not the entry's prompt: gemini escapes every `@`. The splitter and the runner's
+refusal both go through `fits`/`problem`, so they cannot measure differently.
+
+Pure data and arithmetic: the phases read it as the runners do, and the
+runners package may not be imported by a phase.
+"""
+import re
+
+ARGV = "argv"
+STDIN = "stdin"
+
+# One argument's limit on Linux is 131,071 bytes, and the budget is the same on
+# every platform, so a run splits its parts alike wherever it is. 96 KiB leaves a quarter of that as
+# headroom: a budget set at the limit itself would make any byte a runner adds
+# between this measurement and the launch a failed launch again.
+ARGV_BUDGET_BYTES = 96 * 1024
+
+# A STATED bound, not a measured limit of any CLI: none documents one. It is
+# here so that "on stdin" does not mean "of any size": a prompt this large is a
+# defect upstream (a menu, a file list or a claim nobody capped), and it should
+# fail by name before it is paid for.
+STDIN_BUDGET_BYTES = 1024 * 1024
+
+#: The channel each headless family uses. A host that is not named is handed
+#: its prompt as an argument, the narrower budget.
+#:
+#: - claude: stdin. `claude -p` with no prompt argument reads it there
+#:   (`tests/fixtures/host-help/`; the CLI's own error on 2.1.276 names both:
+#:   "Input must be provided either through stdin or as a prompt argument when
+#:   using --print").
+#: - codex: stdin, as it always was (`codex exec` reads `-`).
+#: - gemini: stdin. Its help says of `-p`: "Appended to input on stdin (if
+#:   any)", so the prompt is the stdin text and `-p` carries a fixed sentence
+#:   (`runners.gemini.STDIN_PROMPT_ARG`). The CLI itself stops reading stdin at
+#:   8 MiB (`readStdin.ts`, read 2026-12-11), eight times this budget.
+#: - agy: argument. Its help gives stdin one use, `--input-format stream-json`,
+#:   which also changes the envelope; the default `text` format documents none.
+#: - kimi: argument. The owner no longer runs it; it keeps the byte split and
+#:   gets no capture.
+CHANNELS = {
+    "claude": STDIN,
+    "codex": STDIN,
+    "gemini": STDIN,
+    "kimi": ARGV,
+    "agy": ARGV,
+}
+
+_BUDGETS = {ARGV: ARGV_BUDGET_BYTES, STDIN: STDIN_BUDGET_BYTES}
+
+#: The failure's name: the first token of the refusal's message, and the value
+#: of the result's typed `refusal` field (`runners.base.RunResult.refused`). The
+#: loop ends an entry's retries on that field, never on the message: a host can
+#: print any text it likes.
+TOO_LARGE = "prompt-too-large"
+
+_UNESCAPED_AT_RE = re.compile(r"(?<!\\)@")
+
+
+def escape_at(prompt):
+    """Every unescaped `@` as `\\@`: what the gemini runner does to a prompt on
+    its way to the CLI (`runners.gemini.escape_prompt_at_tokens`). One more byte
+    for each."""
+    return _UNESCAPED_AT_RE.sub(r"\\@", prompt)
+
+
+#: What a runner does to the entry's prompt before it hands it to the CLI, for
+#: the hosts that change it. Here and not in the runners because a phase sizes
+#: its parts by it and may not import them; `tests/test_prompt_budget.py` holds
+#: every runner to handing its launcher exactly `launched(host, prompt)`.
+_AS_LAUNCHED = {"gemini": escape_at}
+
+
+def launched(host, prompt):
+    """The text this host's runner hands its CLI for this prompt."""
+    text = str(prompt or "")
+    change = _AS_LAUNCHED.get(host)
+    return change(text) if change else text
+
+
+def channel(host):
+    """`STDIN` or `ARGV` for this host family."""
+    return CHANNELS.get(host, ARGV)
+
+
+def budget(host):
+    """The most bytes one prompt for this host may be."""
+    return _BUDGETS[channel(host)]
+
+
+def size(prompt):
+    """A prompt's size in encoded bytes, which is what both limits count.
+
+    `surrogatepass`, so a lone surrogate is counted (three bytes) and never
+    raises: this is a measurement, and what the launch does with such a prompt
+    is the launch's business."""
+    return len(str(prompt or "").encode("utf-8", "surrogatepass"))
+
+
+def launch_size(host, prompt):
+    """The bytes this host's CLI is handed for this prompt."""
+    return size(launched(host, prompt))
+
+
+def fits(host, prompt, reserve=0):
+    """Whether this prompt, as launched, is within the host's budget with
+    `reserve` bytes to spare. The reserve is for text a later dispatch of the
+    same entry appends (`phases.verify.retry_feedback_reserve`)."""
+    return launch_size(host, prompt) + reserve <= budget(host)
+
+
+def problem(host, prompt):
+    """Why this prompt may not be launched on this host, or None.
+
+    The message starts with `TOO_LARGE` and states the three numbers an operator
+    needs: how large, how much over, and which budget."""
+    limit = budget(host)
+    measured = launch_size(host, prompt)
+    if measured <= limit:
+        return None
+    return ("%s: the prompt is %d bytes, %d over the %d-byte %s budget of the %s host; "
+            "not launched and not retried (#3861)"
+            % (TOO_LARGE, measured, measured - limit, limit, channel(host), host))

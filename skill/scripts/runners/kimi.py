@@ -529,6 +529,9 @@ class Runner(base.HostRunner):
         # goes ON TOP (C1: an overlay-only child has no PATH and cannot start).
         # `launch_env` above is where that merge and this family's own go, once.
         entry_id = entry.get("id")
+        too_large = base.refuse_oversized_prompt(self.host, entry)
+        if too_large is not None:       # #3861: named, never launched, never retried
+            return too_large
         if entry.get("enforced"):
             # #1720, in order: is the NAME one of ours, does the path it
             # resolves to stay inside the registration directory, and only

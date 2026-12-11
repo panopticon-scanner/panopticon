@@ -232,6 +232,20 @@ class TestGeminiShellSurfaceProbe(unittest.TestCase):
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("unescaped '@'", detail)
 
+    def test_an_at_token_on_the_command_line_refutes(self):
+        """#3861: the prompt is on stdin, and the CLI joins `-p`'s value to it and
+        reads `@` tokens in both. A `-p` value that holds one is not proven."""
+        runner, _ = self._runner()
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as sys_dir:
+            _emit_gemini_shells(d)
+            with mock.patch.object(gemini_runner, "STDIN_PROMPT_ARG", "do @secret.py"):
+                state, _by, detail = gemini_probes.probe_gemini_shell_surface(
+                    "gemini", registration_dir=d, runner=runner,
+                    env={}, system_config_dir=sys_dir)
+        self.assertEqual(hosts.REFUTED, state)
+        self.assertIn("'@' token on the command line", detail)
+
     def test_narrowed_tool_vocabulary_refutes(self):
         runner, _ = self._runner()
         with tempfile.TemporaryDirectory() as d, \

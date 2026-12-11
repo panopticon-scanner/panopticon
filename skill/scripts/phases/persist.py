@@ -351,7 +351,8 @@ def _verify_accepts(entry, data):
     # #3695: a backup reply too. `_verify_claims` gives the backup round's own
     # scope, so this asks for exactly the claims that advisor was handed.
     chunks = verify._cell_chunks(
-        _verify_claims(review_root, manifest, group, domain, stage))
+        _verify_claims(review_root, manifest, group, domain, stage),
+        verify._part_size(review_root, group, domain, stage))    # #3861
     if part >= len(chunks):
         return False, ("bundle is part %d of a cell with %d chunk(s)"
                        % (part, len(chunks)))
@@ -408,7 +409,8 @@ def is_done(entry):
             return False
         review_root, manifest, group, domain, stage, part = placed
         chunks = verify._cell_chunks(
-            _verify_claims(review_root, manifest, group, domain, stage))
+            _verify_claims(review_root, manifest, group, domain, stage),
+            verify._part_size(review_root, group, domain, stage))    # #3861
         if part >= len(chunks):
             return False
         return verify._part_done(review_root, manifest, group, domain, stage,
@@ -451,6 +453,59 @@ def rollback_markers(review_root, checkpoint, entries):
             and e.get("group") and e.get("domain")]
     budget.handouts_ended(review_root, entries)   # #3740: the next emission charges again
     return _give_back_attempts(runio._pano(review_root, review._ATTEMPTS_FILE), keys)
+
+
+#: #3861: what the loop reports when an entry that has no retry budget of its own
+#: (a scout, a tool advisor's sibling checkpoints, setup) is too large to launch.
+PROMPT_TOO_LARGE_STOP = ("driver loop: entry %s was not launched: %s. No part of this "
+                         "checkpoint can make its prompt smaller, so the run stops here")
+
+
+def end_retries(review_root, checkpoint, entries, errors):
+    """Make `prompt-too-large` FINAL for these entries (#3861); returns the error
+    that stops the run, or None when the run goes on.
+
+    A prompt over its host's budget is refused before launch
+    (`runners.base.refuse_oversized_prompt`). The next dispatch would build the
+    same prompt, so retrying it only spends the cell's attempts on a failure
+    that cannot change: that is how an oversized advisor used all three and
+    reported a launch error.
+
+    For a `review` or `verify` entry, its cell, stage or tool item is closed for
+    good (`budget.make_final`), in one write, so the phase reads it as exhausted
+    (`review._cell_exhausted`, `verify._verify_exhausted`) and never emits it
+    again. The gap is then disclosed exactly as any exhausted cell's is. The
+    dispatch counter is left as it is: it was filled to its cap here once, and a
+    sibling's refund or a pause's give-back lowered it again, and a hand-out mark a
+    killed process left overrode it. The parts of a chunked verify cell share one
+    budget, so one part that cannot fit ends the cell for all of them: a part is
+    only that large when ONE claim with the menu is over the budget, which no retry
+    repairs either.
+
+    Any other checkpoint has no such budget, and nothing downstream that would
+    disclose the gap; the run stops with the failure's own name. `errors` maps an
+    entry id to the runner's message."""
+    entries = [e for e in entries or [] if isinstance(e, dict)]
+    if not entries:
+        return None
+    if checkpoint == "verify":
+        key_of = verify._budget_key
+    elif checkpoint == "review":
+        key_of = review._budget_key
+    else:
+        def key_of(entry):
+            return None
+
+    def why(entry):
+        return redact.redact(str((errors or {}).get(entry.get("id"))))
+    unbudgeted = [e for e in entries if key_of(e) is None]
+    if unbudgeted:
+        return PROMPT_TOO_LARGE_STOP % (unbudgeted[0].get("id"), why(unbudgeted[0]))
+    reasons: dict = {}
+    for entry in entries:
+        reasons.setdefault(key_of(entry), "%s: %s" % (entry.get("id"), why(entry)))
+    budget.make_final(review_root, reasons)
+    return None
 
 
 def dispatch_budget(review_root, checkpoint, entries):
