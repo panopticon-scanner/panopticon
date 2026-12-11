@@ -799,7 +799,7 @@ on Claude hooks, and always uses the return-persist path.
   same prompt. A `review` or `verify` entry's remaining dispatches are spent at once, so the cell is
   disclosed as any exhausted cell is and the run goes on; an entry of any other checkpoint ends the
   loop `error`, naming it. The budget is 1 MiB where the host CLI reads its prompt on stdin (claude,
-  codex) and 96 KiB where it is one command-line argument (gemini, kimi, agy; one argument holds
+  codex, gemini) and 96 KiB where it is one command-line argument (kimi, agy; one argument holds
   131,071 bytes). An advisor's claims are split into smaller, equal parts until each part's prompt
   fits, so this is only reached when the menu and one claim are over the budget.
   The per-entry cap is not a flag — re-run to resume from disk, which starts every

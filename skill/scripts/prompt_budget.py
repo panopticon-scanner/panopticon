@@ -26,9 +26,8 @@ ARGV = "argv"
 STDIN = "stdin"
 
 # One argument's limit is 131,071 bytes. 96 KiB leaves a quarter of that as
-# headroom. A runner may still change the text between this measurement and the
-# launch (gemini escapes every `@`, one byte each), and a budget set at the
-# limit itself would make each such byte a failed launch again.
+# headroom: a budget set at the limit itself would make any byte a runner adds
+# between this measurement and the launch a failed launch again.
 ARGV_BUDGET_BYTES = 96 * 1024
 
 # A STATED bound, not a measured limit of any CLI: none documents one. It is
@@ -45,12 +44,18 @@ STDIN_BUDGET_BYTES = 1024 * 1024
 #:   "Input must be provided either through stdin or as a prompt argument when
 #:   using --print").
 #: - codex: stdin, as it always was (`codex exec` reads `-`).
-#: - gemini, kimi, agy: argument, until a `--help` capture at the pinned
-#:   version shows a stdin mode.
+#: - gemini: stdin. Its help says of `-p`: "Appended to input on stdin (if
+#:   any)", so the prompt is the stdin text and `-p` carries a fixed sentence
+#:   (`runners.gemini.STDIN_PROMPT_ARG`). The CLI itself stops reading stdin at
+#:   8 MiB (`readStdin.ts`, read 2026-12-11), eight times this budget.
+#: - agy: argument. Its help gives stdin one use, `--input-format stream-json`,
+#:   which also changes the envelope; the default `text` format documents none.
+#: - kimi: argument. The owner no longer runs it; it keeps the byte split and
+#:   gets no capture.
 CHANNELS = {
     "claude": STDIN,
     "codex": STDIN,
-    "gemini": ARGV,
+    "gemini": STDIN,
     "kimi": ARGV,
     "agy": ARGV,
 }

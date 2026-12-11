@@ -48,7 +48,7 @@ RUNNERS = {"claude": claude_runner, "codex": codex_runner, "gemini": gemini_runn
 class TestTheBudget(unittest.TestCase):
 
     def test_each_family_has_a_channel_and_an_unknown_host_gets_the_narrow_one(self):
-        self.assertEqual({"claude": "stdin", "codex": "stdin", "gemini": "argv",
+        self.assertEqual({"claude": "stdin", "codex": "stdin", "gemini": "stdin",
                           "kimi": "argv", "agy": "argv"}, prompt_budget.CHANNELS)
         self.assertEqual(set(RUNNERS), set(prompt_budget.CHANNELS))
         self.assertEqual("argv", prompt_budget.channel("some-new-host"))
@@ -58,9 +58,9 @@ class TestTheBudget(unittest.TestCase):
         self.assertEqual(96 * 1024, prompt_budget.ARGV_BUDGET_BYTES)
         self.assertEqual(1024 * 1024, prompt_budget.STDIN_BUDGET_BYTES)
         self.assertLess(prompt_budget.ARGV_BUDGET_BYTES, ONE_ARGUMENT)
-        for host in ("gemini", "kimi", "agy"):
+        for host in ("kimi", "agy"):
             self.assertEqual(prompt_budget.ARGV_BUDGET_BYTES, prompt_budget.budget(host))
-        for host in ("claude", "codex"):
+        for host in ("claude", "codex", "gemini"):
             self.assertEqual(prompt_budget.STDIN_BUDGET_BYTES, prompt_budget.budget(host))
 
     def test_size_is_encoded_bytes_and_not_characters(self):
@@ -130,9 +130,9 @@ class TestAnOversizedPromptIsRefusedByEveryRunner(unittest.TestCase):
                     {"id": "e", "prompt": "x" * prompt_budget.budget(host)}, {})
                 self.assertFalse(prompt_budget.is_too_large(result.error), result.error)
 
-    def test_gemini_measures_the_argument_it_will_launch(self):
-        """Every `@` is escaped to `\\@` on the way to the argv: one more byte each."""
-        limit = prompt_budget.ARGV_BUDGET_BYTES
+    def test_gemini_measures_the_text_it_will_hand_over(self):
+        """Every `@` is escaped to `\\@` on the way to stdin: one more byte each."""
+        limit = prompt_budget.STDIN_BUDGET_BYTES
         prompt = "@" * (limit // 2 + 1)
         self.assertTrue(prompt_budget.fits("gemini", prompt))
         result = gemini_runner.Runner("gemini", runner=_never).run_entry(
@@ -251,7 +251,8 @@ class TestTheChannelIsOneTheClisHelpShows(unittest.TestCase):
     """A host is handed its prompt on stdin only when a `--help` capture of its
     CLI is in `tests/fixtures/host-help/` and shows it. The file's first line is
     `--version`'s; its name carries that version, which need not be the runner's
-    pin."""
+    pin. A capture taken without its version is named `<cli>-help-unversioned.txt`
+    and starts with the help's own first line."""
 
     def captures(self):
         return {path.name.split("-", 1)[0]: path for path in sorted(HELP.glob("*.txt"))}
@@ -268,7 +269,40 @@ class TestTheChannelIsOneTheClisHelpShows(unittest.TestCase):
             with self.subTest(host=host):
                 first = path.read_text(encoding="utf-8").splitlines()[0]
                 version = path.stem.split("-", 1)[1]
-                self.assertIn(version, first)
+                if version == "help-unversioned":
+                    self.assertTrue(first.startswith("Usage"), first)
+                    self.assertIn(host, first)
+                else:
+                    self.assertIn(version, first)
+
+    def test_which_captures_exist(self):
+        """claude at a version; gemini and agy as the owner captured them on
+        2026-12-10, version not recorded; none for kimi, which is not moved."""
+        self.assertEqual(["agy-help-unversioned.txt", "claude-2.1.333.txt",
+                          "gemini-help-unversioned.txt"],
+                         sorted(path.name for path in HELP.glob("*.txt")))
+
+    def test_gemini_appends_its_prompt_flag_to_stdin(self):
+        text = self.captures()["gemini"].read_text(encoding="utf-8")
+        flat = " ".join(text.split())
+        self.assertIn("-p, --prompt Run in non-interactive (headless) mode with the given "
+                      "prompt. Appended to input on stdin (if any). [string]", flat)
+        self.assertIn('-o, --output-format The format of the CLI output. [string] '
+                      '[choices: "text", "json", "stream-json"]', flat)
+        self.assertEqual("stdin", prompt_budget.channel("gemini"))
+
+    def test_agy_reads_stdin_only_as_stream_json(self):
+        """So it stays on an argument: stream-json changes the envelope, and the
+        default `text` input format says nothing of stdin."""
+        lines = self.captures()["agy"].read_text(encoding="utf-8").splitlines()
+        on_stdin = [line for line in lines if "stdin" in line.lower()]
+        self.assertEqual(1, len(on_stdin), on_stdin)
+        flat = " ".join(on_stdin[0].split())
+        self.assertTrue(flat.startswith("--input-format Input format for print mode "
+                                        "(text, stream-json). stream-json reads one NDJSON "
+                                        "message per line from stdin"), flat)
+        self.assertIn("it requires --output-format stream-json (default text)", flat)
+        self.assertEqual("argv", prompt_budget.channel("agy"))
 
     def test_claude_print_mode_takes_text_input_and_an_optional_prompt(self):
         text = self.captures()["claude"].read_text(encoding="utf-8")
@@ -361,7 +395,7 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
         self.assertGreater(prompt_budget.size(entry["prompt"]), ONE_ARGUMENT)
 
     def test_each_argv_host_gets_smaller_uniform_parts_that_fit(self):
-        for host in ("gemini", "kimi", "agy"):
+        for host in ("kimi", "agy"):
             with self.subTest(host=host):
                 self.setUp()
                 entries = self.dispatch(host)
@@ -382,7 +416,7 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
                 self.assertFalse(all(prompt_budget.fits(host, e["prompt"]) for e in bigger))
 
     def test_a_stdin_host_keeps_the_cell_whole(self):
-        for host in ("claude", "codex"):
+        for host in ("claude", "codex", "gemini"):
             with self.subTest(host=host):
                 self.setUp()
                 entries = self.dispatch(host)

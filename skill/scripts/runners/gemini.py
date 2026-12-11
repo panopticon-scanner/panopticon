@@ -15,9 +15,13 @@ Launches each review entry in a dedicated `gemini -p` subprocess with:
   `<gemini_home>/workspace` while our `BeforeTool` hook (`gemini_guard_hook.py`)
   enforces per-entry `read-scope.json` and `write-allowlist.json`
 - `-m <slug>` for role-resolved model binding
-- `-p <escaped_prompt>` with every `@` escaped as `\\@` so `handleAtCommand` /
+- the prompt on STDIN (#3861), with every `@` escaped as `\\@` so `handleAtCommand` /
   `parseAllAtCommands` never invokes `ReadManyFilesTool` outside `PolicyEngine`
   and `BeforeTool`
+- `-p <STDIN_PROMPT_ARG>`: `-p` is what selects headless mode, and its value is
+  "Appended to input on stdin (if any)" (`gemini --help`,
+  `tests/fixtures/host-help/`), so it carries one fixed sentence and the entry's
+  prompt is never an argument
 """
 import json
 import os
@@ -93,11 +97,17 @@ EXIT_CODE_NAMES = {
 }
 HOST_FAILURE_EXIT_CODES = frozenset({41, 173})
 
+#: What `-p` carries now that the prompt is on stdin (#3861). The CLI appends it
+#: to the stdin text, so the model reads it last. It is not empty: `-p` with a
+#: value is what the help documents as headless mode, and nothing documents what
+#: an empty one selects. No `@`, so there is nothing in it to escape.
+STDIN_PROMPT_ARG = "Carry out the task given above."
+
 
 def escape_prompt_at_tokens(prompt):
     """Escape every unescaped `@` as `\\@` so `@google/gemini-cli`'s
     `parseAllAtCommands` (`(?<!\\\\)@${AT_COMMAND_PATH_REGEX_SOURCE}` in
-    `chunk-3PF5QBBI.js`) treats all `@` tokens in `-p` as literal text and never
+    `chunk-3PF5QBBI.js`) treats all `@` tokens in the prompt as literal text and never
     invokes `ReadManyFilesTool` before `PolicyEngine` / `BeforeTool`."""
     return _UNESCAPED_AT_RE.sub(r"\\@", prompt)
 
@@ -474,8 +484,20 @@ class Runner(base.HostRunner):
         eff_model = model if model is not None else entry.get("model")
         if eff_model is not None:
             cmd.extend(["-m", _validate_flag_value(eff_model, "-m")])
-        cmd.extend(["-p", escape_prompt_at_tokens(prompt)])
+        # #3861: NOT the prompt. It goes on stdin (`stdin_text`), where one
+        # argument's 131,071 bytes do not cap it; `-p` keeps the launch headless.
+        cmd.extend(["-p", STDIN_PROMPT_ARG])
         return cmd
+
+    def stdin_text(self, entry):
+        """What the child is handed on stdin: the entry's prompt, every `@`
+        escaped. The CLI joins it with `-p`'s value and reads `@` tokens in the
+        whole of it, so the escaping the argument had is the escaping this has."""
+        prompt = entry.get("prompt") if isinstance(entry, dict) else None
+        if not isinstance(prompt, str) or not prompt:
+            raise ValueError("gemini entry %r has no prompt"
+                             % (entry.get("id") if isinstance(entry, dict) else None,))
+        return escape_prompt_at_tokens(prompt)
 
     def parse_envelope(self, entry_id, stdout, returncode=0, stderr=None):
         return parse_envelope(stdout, returncode=returncode, stderr=stderr,
@@ -502,7 +524,7 @@ class Runner(base.HostRunner):
 
     def run_entry(self, entry, env):
         entry_id = entry.get("id")
-        # #3861: the argument as it will be launched, every `@` escaped.
+        # #3861: the stdin text as it will be handed over, every `@` escaped.
         too_large = base.refuse_oversized_prompt(
             self.host, entry, escape_prompt_at_tokens(entry.get("prompt"))
             if isinstance(entry.get("prompt"), str) else None)
@@ -546,7 +568,7 @@ class Runner(base.HostRunner):
             child_env[gemini_guard_hook.ENV_DENIAL_LOG] = denial_log
             cmd = self.command(entry, eff_model)
             proc = launcher(
-                cmd, cwd=self.workspace_dir, env=child_env,
+                cmd, input=self.stdin_text(entry), cwd=self.workspace_dir, env=child_env,
                 capture_output=True, text=True, timeout=self.entry_timeout)
         except base.LaunchRefused:
             raise

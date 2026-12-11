@@ -11,15 +11,21 @@
   (#3856).
   - **claude is handed its prompt on stdin.** `claude -p` with no prompt argument reads it
     there. The argv is otherwise unchanged. codex already did this.
-  - **gemini, kimi and agy still take an argument**, until a `--help` capture of each CLI at its
-    pinned version shows a stdin mode (`tests/fixtures/host-help/`).
+  - **gemini is handed its prompt on stdin.** Its help says `-p` is "Appended to input on stdin
+    (if any)", so the prompt is the stdin text, with every `@` escaped as before, and `-p` now
+    carries one fixed sentence ("Carry out the task given above.") that keeps the launch
+    headless. The rest of the argv is unchanged.
+  - **kimi and agy still take an argument.** agy's help gives stdin one use, `--input-format
+    stream-json`, which changes the envelope. kimi is left as it was.
+  - The help captures these rest on are in `tests/fixtures/host-help/`. The gemini and agy
+    captures were taken without their version lines and are named `-help-unversioned`.
   - **Every prompt has a byte budget:** 1 MiB on stdin, a stated bound and not a measured limit
     of either CLI; 96 KiB as an argument. Sizes are counted in encoded bytes.
   - **An advisor's claims are split by bytes as well as by count.** A cell's parts were 25
     claims each. They are now the largest equal size, at most 25, at which every part's prompt
     fits the host's budget. The size is chosen when the cell is first dispatched, recorded as
     its `part_size`, and kept on every re-dispatch, so synthesis reads the parts as before.
-    On gemini, kimi and agy this means more, smaller advisor dispatches for a large cell.
+    On kimi and agy this means more, smaller advisor dispatches for a large cell.
   - **Output change: `prompt-too-large`.** A prompt over its budget is refused before launch.
     Its ledger row has `launched: false` and an `error` that starts `prompt-too-large:` and
     gives the prompt's size, the excess and the budget. It is never retried: a `review` or

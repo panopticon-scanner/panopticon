@@ -249,7 +249,13 @@ class TestCommand(unittest.TestCase):
         self.assertIn("--include-directories", cmd)
         self.assertIn("-m", cmd)
         self.assertEqual(cmd[cmd.index("-m") + 1], "gemini-3.6-flash")
-        self.assertEqual(cmd[-2:], ["-p", _entry(True)["prompt"]])
+        # #3861: `-p` selects headless mode and carries one fixed sentence; the
+        # entry's prompt is on stdin and nowhere on the command line.
+        self.assertEqual(cmd[-2:], ["-p", gemini_runner.STDIN_PROMPT_ARG])
+        self.assertTrue(gemini_runner.STDIN_PROMPT_ARG.strip())
+        self.assertNotIn("@", gemini_runner.STDIN_PROMPT_ARG)
+        self.assertFalse([t for t in cmd if "review the cell" in t])
+        self.assertEqual(_entry(True)["prompt"], self.r.stdin_text(_entry(True)))
 
     def test_command_escapes_all_at_tokens_in_prompt(self):
         entry = _entry(
@@ -261,7 +267,8 @@ class TestCommand(unittest.TestCase):
             ),
         )
         cmd = self.r.command(entry, "gemini-3.6-flash")
-        prompt_arg = cmd[cmd.index("-p") + 1]
+        self.assertFalse([t for t in cmd if "@" in t], cmd)   # #3861: none on the argv
+        prompt_arg = self.r.stdin_text(entry)
         self.assertIsNone(re.search(r"(?<!\\)@", prompt_arg), prompt_arg)
         self.assertIn(r"\@/etc/passwd", prompt_arg)
         self.assertIn(r"\@src/auth.py", prompt_arg)
@@ -536,6 +543,64 @@ class TestRunEntry(unittest.TestCase):
             self.assertNotIn(scrubbed, child_env)
         self.assertEqual(child_env[base.ENV_ENTRY_ID], "review-app-SEC")
         self.assertEqual(seen["kw"]["cwd"], r.workspace_dir)
+
+    #: One argument's limit (#3861): a prompt this size never started as `-p`'s value.
+    ONE_ARGUMENT = 131071
+
+    def _run_prepared(self, launcher, entry):
+        with tempfile.TemporaryDirectory() as d:
+            user_home, agents_dir = _fixture_user_home(d)
+            with mock.patch.dict(os.environ, {"PATH": os.environ.get("PATH", ""),
+                                              "HOME": user_home,
+                                              "GEMINI_API_KEY": "allowed-key"}, clear=True):
+                r = gemini_runner.Runner("gemini", runner=launcher)
+                r.prepare(os.path.join(d, "run"), review_root=d,
+                          registration_dir=agents_dir)
+                self.addCleanup(r.teardown, "complete")
+                return r.run_entry(entry, self._env())
+
+    def test_the_prompt_is_handed_over_on_stdin_escaped_and_not_as_an_argument(self):
+        """#3861: a prompt larger than one argument launches. Every `@` in it is
+        escaped on stdin exactly as it was in the argument."""
+        prompt = ("<!-- panopticon-entry: review-app-SEC -->\nsee @src/auth.py and "
+                  "user@corp.com\n" + "claim \u00e9 " * 20000)
+        self.assertGreater(len(prompt.encode("utf-8")), self.ONE_ARGUMENT)
+        seen = {}
+        res = self._run_prepared(self._fake_run(seen), _entry(True, prompt=prompt))
+        self.assertTrue(res.ok, res.error)
+        handed = seen["kw"]["input"]
+        self.assertEqual(gemini_runner.escape_prompt_at_tokens(prompt), handed)
+        self.assertIn(r"\@src/auth.py", handed)
+        self.assertIsNone(re.search(r"(?<!\\)@", handed))
+        self.assertTrue(seen["kw"]["text"])
+        self.assertEqual(["-p", gemini_runner.STDIN_PROMPT_ARG], seen["cmd"][-2:])
+        for token in seen["cmd"]:
+            self.assertLess(len(token.encode("utf-8")), 4096)
+            self.assertNotIn("claim", token)
+            self.assertNotIn("@", token)
+
+    @unittest.skipUnless(os.name == "posix", "a child process with pipes")
+    def test_a_real_child_reads_the_whole_prompt_on_stdin(self):
+        """A stand-in binary, never `gemini`: the runner's launch arguments hand a
+        real process the prompt whole, where one argument could not hold it."""
+        prompt = "<!-- panopticon-entry: review-app-SEC -->\n@a " + "claim \u00e9 " * 20000
+        with tempfile.TemporaryDirectory() as out:
+            seen_path = os.path.join(out, "seen.json")
+            fake = ("import json, sys\n"
+                    "text = sys.stdin.read()\n"
+                    "with open(%r, 'w', encoding='utf-8') as fh:\n"
+                    "    json.dump({'argv': sys.argv[1:], 'stdin': text}, fh)\n"
+                    "print(%r)\n" % (seen_path, ENVELOPE))
+
+            def launcher(cmd, **kw):
+                kw.pop("cwd", None)
+                return subprocess.run([sys.executable, "-c", fake] + list(cmd[-2:]), **kw)
+            res = self._run_prepared(launcher, _entry(True, prompt=prompt))
+            self.assertTrue(res.ok, res.error)
+            with open(seen_path, encoding="utf-8") as fh:
+                seen = json.load(fh)
+        self.assertEqual(gemini_runner.escape_prompt_at_tokens(prompt), seen["stdin"])
+        self.assertEqual(["-p", gemini_runner.STDIN_PROMPT_ARG], seen["argv"])
 
     def test_enforced_entry_without_registered_policy_shell_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
