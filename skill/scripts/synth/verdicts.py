@@ -23,12 +23,13 @@ from . import severity_cap as severity_cap_mod
 from . import verdict_scope as verdict_scope_mod
 
 
-def emit_verify_queue(findings, run_dir, max_verify):
+def emit_verify_queue(findings, run_dir, max_verify, bundle=ocrdb.LOAD):
     """--emit-verify-queue (WS-0 S3): write <run_dir>/verify-queue.json from the
     prepared findings and return True (main exits 0 so the orchestrator runs
     the verify phase). With nothing to queue, remove a STALE queue file and
-    return False: main goes on to emit the final report."""
-    prepared, _ = corroborate_mod.prepare_for_queue(copy.deepcopy(findings))
+    return False: main goes on to emit the final report. `bundle` is the run's
+    catalog (`FindingSet.ocrdb_bundle`)."""
+    prepared, _ = corroborate_mod.prepare_for_queue(copy.deepcopy(findings), bundle)
     queue, cut = evidence_mod.build_verify_queue(prepared, max_verify)
     qpath = os.path.join(run_dir, "verify-queue.json")
     if queue:
@@ -1041,7 +1042,10 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
                  ", ".join(unknown_severity)), file=sys.stderr)
     ingested_tools = [f for f in fs.findings
                       if isinstance(f, dict) and evidence_mod.is_tool_sourced(f)]
-    ocrdb_bundle = ocrdb.load_bundle()
+    # #3868 gate run 2: the run's one catalog, the one the doc-tree policy was
+    # answered from. A second read here could be of another file.
+    ocrdb_bundle = (ocrdb.load_bundle() if fs.ocrdb_bundle is ocrdb.LOAD
+                    else fs.ocrdb_bundle)
     # #3748: the grouping is made here, once, and kept: the report discloses what it
     # left unjoined, beside the counts that read its labels.
     assignment = advisory_groups.assign(fs.findings)

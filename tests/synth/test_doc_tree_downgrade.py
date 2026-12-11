@@ -10,6 +10,8 @@ on any catalog, and with none at all on a catalog whose codes have a
 Every test runs on the shipped catalog and on one that has ranges.
 """
 import contextlib
+import copy
+import errno
 import functools
 import io
 import json
@@ -24,6 +26,7 @@ import scripts.ocrdb as ocrdb
 import scripts.synth.codes as codes_mod
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
+import scripts.tools.base as tool_base
 
 # A code of each default severity, one of them in a ceilinged domain (TST).
 DEFAULTS = {"SEC-A1A": "HIGH", "COD-A1A": "MEDIUM", "COD-B2B": "LOW", "TST-B1A": "MEDIUM"}
@@ -325,7 +328,10 @@ class TestACredentialKeepsItsSeverity(_Tree):
                "AWS credentials", "a credential.", "auth_token", "authToken", "authtoken",
                "PGPASSWORD", "GITHUB_TOKEN", "clientSecret", "dbPassword", "a token", "Tokens",
                # A capital starts a word, so the word before it has ended.
-               "secretKey", "passwordField", "apiKeyValue", "tokenValue")
+               "secretKey", "passwordField", "apiKeyValue", "tokenValue",
+               # And a digit does not carry one on (gate run 2).
+               "password1", "token123", "Hardcoded password1 in the deployment guide",
+               "apikey2", "secrets2", "PRIVATE_KEY_1")
         no = ("tokenizer", "tokenization", "Tokenize the input", "tokenizerInput",
               "passwordless login", "the secretary", "secretive", "credentialed scan",
               "Live AWS access key", "keyboard", "an api keyring", "", "quality")
@@ -335,6 +341,24 @@ class TestACredentialKeepsItsSeverity(_Tree):
         for text in no:
             with self.subTest(names_none=text):
                 self.assertFalse(findings_mod.names_a_credential(text))
+        # One list: the scanner builders ask the same words (#3864).
+        self.assertIs(tool_base.names_a_credential, findings_mod.names_a_credential)
+
+    def test_a_digit_after_a_credential_word_still_names_one(self):
+        # Gate run 2: read as another word, `password1` exempted nothing, and this was
+        # INFO and passed. With no code, and with a fallback code, so only the title
+        # can keep it.
+        for name, bundle in _catalogs():
+            for code in (None, "SEC-X0X"):
+                for title in ("Hardcoded password1 in the deployment guide",
+                              "The guide's example uses token123"):
+                    with self.subTest(catalog=name, code=code, title=title):
+                        exit_code, report, _ = self.synthesize(
+                            bundle, _raw(code, "HIGH", title=title))
+                        finding, = report["findings"]
+                        self.assertEqual(("HIGH", None),
+                                         (finding["severity"], finding.get("doc_policy")))
+                        self.assertEqual(("FAIL", 1), (report["summary"]["gate"], exit_code))
 
     def test_the_set_of_codes_is_read_off_the_catalogue(self):
         for name, bundle in _catalogs():
@@ -360,19 +384,443 @@ class TestACredentialKeepsItsSeverity(_Tree):
                         "SEC-A2B": {"name": "tokenizer-crash-on-long-input"}}}}}
         self.assertEqual([True, True, False], [
             findings_mod.credential_code(later, code) for code in ("SEC-A1A", "SEC-A2A", "SEC-A2B")])
-        for nothing in (None, {}, {"domains": None}):
-            self.assertFalse(findings_mod.credential_code(nothing, "SEC-B3A"))
 
-    def test_with_no_catalogue_only_the_words_exempt(self):
-        # A run with no catalogue is refused where it is reported; the policy itself
-        # then has the finding's words and nothing else.
-        for bundle, severity in ((None, "INFO"), (ocrdb.load_bundle(), "HIGH")):
+    def test_with_no_catalogue_a_coded_finding_keeps_its_severity(self):
+        # A run with no catalogue is refused where it starts. Should the policy be
+        # asked without one all the same, nothing says the code is not about a
+        # credential, so it is (gate run 2). It was the other way about.
+        for nothing in (None, {}, {"domains": None}, "a catalogue", 7):
+            with self.subTest(catalogue=repr(nothing)):
+                for code in ("SEC-B3A", "SEC-A1A", "COD-A1A"):
+                    self.assertTrue(findings_mod.credential_code(nothing, code), code)
+                for code in ("", None, 7):
+                    self.assertFalse(findings_mod.credential_code(nothing, code), repr(code))
+        for bundle in (None, ocrdb.load_bundle()):
             with self.subTest(catalogue=bundle is not None):
                 finding = findings_mod.normalize_finding(findings_mod.agent_finding(
                     dict(_raw("SEC-B3A", "HIGH", **KEY_IN_A_GUIDE), id="F-1")))
                 findings_mod.apply_doc_severity_policy([finding], "standard", root=self.root,
                                                        bundle=bundle)
-                self.assertEqual(severity, finding["severity"])
+                self.assertEqual("HIGH", finding["severity"])
+                self.assertNotIn(MARKER, finding)
+
+
+def _sec(bundle, change):
+    """A copy of `bundle` with `change` applied to its SEC domain."""
+    changed = copy.deepcopy(bundle)
+    change(changed["domains"]["SEC"])
+    return changed
+
+
+def _set(path, value):
+    """A change that puts `value` at `path` under the SEC domain."""
+    *above, last = path
+
+    def change(sec):
+        for key in above:
+            sec = sec[key]
+        sec[last] = value
+    return change
+
+
+def _drop(path):
+    *above, last = path
+
+    def change(sec):
+        for key in above:
+            sec = sec[key]
+        del sec[last]
+    return change
+
+
+# What a value in the catalogue can be when it is not a name.
+NOT_A_NAME = (None, "", 0, 7, ["secret"], {"name": "secret"}, True)
+
+
+class TestACodeTheCatalogueCannotDescribeIsACredential(_Tree):
+    """Gate run 2. The set of credential codes is read off two names in the catalogue.
+    A catalogue whose name or category for a code was missing, null, empty or a
+    number said "not a credential" of a code that is one, and its finding was INFO."""
+
+    # A code that is in the set by its NAME only, one by its CATEGORY only, and the
+    # gate's, which is in it by both. Each has a default of HIGH.
+    BY_NAME = ("SEC-B2A", ("entries", "SEC-B2A", "name"))
+    BY_CATEGORY = ("SEC-H3A", ("areas", "H", "categories", "3"))
+
+    def test_the_three_codes_are_what_this_class_says(self):
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                self.assertEqual([(True, False), (False, True), (True, True)], [
+                    (findings_mod.names_a_credential(ocrdb.code_name(bundle, code)),
+                     findings_mod.names_a_credential(ocrdb.category_of(bundle, code)))
+                    for code in ("SEC-B2A", "SEC-H3A", "SEC-B3A")])
+                for code in ("SEC-B2A", "SEC-H3A", "SEC-B3A"):
+                    self.assertEqual("HIGH", ocrdb.default_severity(bundle, code))
+
+    def changes(self):
+        """`(what is wrong, the code it is wrong for, the change)`."""
+        for code, path in (self.BY_NAME, self.BY_CATEGORY):
+            yield "%s is gone" % ".".join(path), code, _drop(path)
+            for value in NOT_A_NAME:
+                yield "%s is %r" % (".".join(path), value), code, _set(path, value)
+        yield "the entry is null", "SEC-B2A", _set(("entries", "SEC-B2A"), None)
+        yield "the entry is a number", "SEC-B2A", _set(("entries", "SEC-B2A"), 7)
+        yield "the entry is text", "SEC-B2A", _set(("entries", "SEC-B2A"), "secret")
+        yield "the area has no categories", "SEC-H3A", _drop(("areas", "H", "categories"))
+        yield "the area's categories are a list", "SEC-H3A", _set(("areas", "H", "categories"), [])
+        yield "the area is gone", "SEC-H3A", _drop(("areas", "H"))
+        yield "the domain has no areas", "SEC-H3A", _drop(("areas",))
+        yield "the domain's entries are null", "SEC-B2A", _set(("entries",), None)
+        yield "the domain's entries are a list", "SEC-B2A", _set(("entries",), ["SEC-B2A"])
+
+    def test_a_name_or_a_category_that_cannot_be_read_counts(self):
+        for name, bundle in _catalogs():
+            for what, code, change in self.changes():
+                with self.subTest(catalog=name, wrong=what):
+                    self.assertTrue(findings_mod.credential_code(_sec(bundle, change), code))
+
+    def test_a_domain_that_is_not_an_object_counts(self):
+        for name, bundle in _catalogs():
+            for value in (None, 7, "SEC", []):
+                with self.subTest(catalog=name, domain=repr(value)):
+                    changed = copy.deepcopy(bundle)
+                    changed["domains"]["SEC"] = value
+                    self.assertTrue(findings_mod.credential_code(changed, "SEC-B3A"))
+                    # The other domains are as they were.
+                    self.assertFalse(findings_mod.credential_code(changed, "COD-A1A"))
+
+    def test_what_the_catalogue_does_describe_is_read_as_before(self):
+        # The damage is to one code. One the catalogue still describes in words that
+        # name no credential is not in the set, and nor is a code it does not hold: a
+        # fallback code, an unknown one. Unless the domain's entries cannot be read at
+        # all: then nothing says what the domain holds, and every code of it counts.
+        for name, bundle in _catalogs():
+            for what, _code, change in self.changes():
+                changed = _sec(bundle, change)
+                no_entries = what.startswith("the domain's entries")
+                with self.subTest(catalog=name, wrong=what):
+                    for code in ("SEC-X0X", "SEC-Z9Z"):
+                        self.assertIs(no_entries, findings_mod.credential_code(changed, code), code)
+                    for code in ("ZZZ-A1A", "COD-A1A", "COD-X0X"):
+                        self.assertFalse(findings_mod.credential_code(changed, code), code)
+
+    def test_the_gate_s_proof_keeps_its_severity_and_fails(self):
+        # `SEC-B3A` with its name AND its category gone, null, empty or a number, and
+        # a title that holds none of the words. INFO and a certified PASS, before.
+        for name, bundle in _catalogs():
+            for value in (ABSENT, None, "", 7):
+                with self.subTest(catalog=name, value=repr(value) if value is not ABSENT else "gone"):
+                    changed = copy.deepcopy(bundle)
+                    sec = changed["domains"]["SEC"]
+                    if value is ABSENT:
+                        del sec["entries"]["SEC-B3A"]["name"]
+                        del sec["areas"]["B"]["categories"]["3"]
+                    else:
+                        sec["entries"]["SEC-B3A"]["name"] = value
+                        sec["areas"]["B"]["categories"]["3"] = value
+                    exit_code, report, _ = self.synthesize(
+                        changed, _raw("SEC-B3A", "HIGH", **KEY_IN_A_GUIDE))
+                    finding, = report["findings"]
+                    self.assertEqual(("HIGH", None), (finding["severity"], finding.get("doc_policy")))
+                    self.assertEqual(("FAIL", 1), (report["summary"]["gate"], exit_code))
+
+
+class TestTheCataloguesReaders(unittest.TestCase):
+    """What the readers say of a value that is not what they read (gate run 2: each of
+    these could be taken out and no test failed)."""
+
+    def test_code_name_names_only_an_entry_s_text(self):
+        bundle = ocrdb.load_bundle()
+        self.assertEqual("embedded-credential-or-api-key-in-repo",
+                         ocrdb.code_name(bundle, "SEC-B3A"))
+        # Not an entry: a fallback code, an unknown one, and a value that is no code.
+        # A list is not hashable, so it must be refused before anything looks it up.
+        for code in ("SEC-X0X", "SEC-Z9Z", "", None, 7, ["SEC-B3A"], {"code": "SEC-B3A"}):
+            with self.subTest(code=repr(code)):
+                self.assertIsNone(ocrdb.code_name(bundle, code))
+        for nothing in (None, {}, [], "bundle"):
+            with self.subTest(bundle=repr(nothing)):
+                self.assertIsNone(ocrdb.code_name(nothing, "SEC-B3A"))
+
+    def test_code_name_is_none_for_a_name_that_is_not_text(self):
+        # A truthy value that is not a string is not a name: handed on, a list of
+        # words or a number would be searched as its `str`.
+        for value in NOT_A_NAME:
+            with self.subTest(name=repr(value)):
+                changed = _sec(ocrdb.load_bundle(), _set(("entries", "SEC-B3A", "name"), value))
+                self.assertIsNone(ocrdb.code_name(changed, "SEC-B3A"))
+
+    def test_governed_by_doc_policy_is_false_of_what_is_not_a_finding(self):
+        for value in (None, "finding", 7, [], [MARKER], (MARKER, True)):
+            with self.subTest(value=repr(value)):
+                self.assertIs(False, findings_mod.governed_by_doc_policy(value))
+        # And of a marker that is not exactly True.
+        for marker in (1, "true", [True], None):
+            with self.subTest(marker=repr(marker)):
+                self.assertIs(False, findings_mod.governed_by_doc_policy({MARKER: marker}))
+        self.assertIs(True, findings_mod.governed_by_doc_policy({MARKER: True}))
+
+
+class TestOneCatalogueForTheRun(_Tree):
+    """Gate run 2. The doc-tree policy read the catalogue itself, first of three
+    readers, and took one it could not read for none: the finding under a credential
+    code was INFO, and the later reads succeeded. A run now reads it once, before
+    anything else does, and a catalogue that cannot be read refuses the run."""
+
+    CLAIM = _raw("SEC-B3A", "HIGH", **KEY_IN_A_GUIDE)
+
+    def run_main(self, load, queue=False, claim=None):
+        """`(exit code, stderr, files written)` of one pass with `load` as the loader."""
+        import scripts.synthesize as syn
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "findings-app-SEC.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"findings": [claim or self.CLAIM]}, fh)
+            run_dir = os.path.join(d, "run")
+            os.mkdir(run_dir)
+            argv = ["--repo", "--target", self.root, "--root", self.root,
+                    "--out", os.path.join(d, "report.json")]
+            argv += (["--run-dir", run_dir, "--emit-verify-queue"] if queue
+                     else ["--gate-unverified", "--fail-on", "high"])
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err), \
+                    mock.patch("scripts.ocrdb.load_bundle", side_effect=load):
+                code = syn.main(argv + [path])
+            written = sorted(name for folder in (d, run_dir) for name in os.listdir(folder)
+                             if name in ("report.json", "verify-queue.json"))
+            return code, err.getvalue(), written
+
+    @staticmethod
+    def failing_first(fail):
+        """A loader whose FIRST read fails as `fail(real loader)` does, and whose later
+        reads are the real ones. Returns it with the list of reads made."""
+        real, reads = ocrdb.load_bundle, []
+
+        def load(path=None):
+            reads.append(path)
+            return fail(real) if len(reads) == 1 else real(path)
+        return load, reads
+
+    @staticmethod
+    def failures(folder):
+        """The four ways the gate made the first read fail, each through the real
+        loader: `(name, fail, what stderr says)`."""
+        cut_short = os.path.join(folder, "cut-short.json")
+        with open(ocrdb.DEFAULT_BUNDLE_PATH, "rb") as fh:
+            whole = fh.read()
+        with open(cut_short, "wb") as fh:
+            fh.write(whole[:len(whole) // 2])
+
+        def refused(error):
+            def fail(real):
+                with mock.patch("scripts.ocrdb.open", create=True, side_effect=error):
+                    return real()
+            return fail
+        return (
+            ("a catalogue cut short", lambda real: real(cut_short), "OCRDb bundle unreadable"),
+            ("no catalogue", lambda real: real(os.path.join(folder, "absent.json")),
+             "OCRDb bundle missing"),
+            ("permission denied", refused(PermissionError(errno.EACCES, "Permission denied")),
+             "OCRDb bundle unreadable"),
+            ("an input/output error", refused(OSError(errno.EIO, "Input/output error")),
+             "OCRDb bundle unreadable"),
+        )
+
+    def test_a_first_read_that_fails_refuses_the_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, fail, says in self.failures(folder):
+                for queue in (False, True):
+                    with self.subTest(failure=name, queue_pass=queue):
+                        load, reads = self.failing_first(fail)
+                        code, stderr, written = self.run_main(load, queue=queue)
+                        # Exit 3 and nothing written: no report to certify, no queue
+                        # to answer. And no second read, which would have succeeded.
+                        self.assertEqual((3, [], 1), (code, written, len(reads)))
+                        self.assertIn(says, stderr)
+
+    def test_each_failure_is_the_loader_s_own(self):
+        # The four are not stand-ins: the real loader raises, or says there is none.
+        with tempfile.TemporaryDirectory() as folder:
+            for name, fail, _says in self.failures(folder):
+                with self.subTest(failure=name):
+                    if name == "no catalogue":
+                        self.assertIsNone(fail(ocrdb.load_bundle))
+                    else:
+                        with self.assertRaises(ValueError):
+                            fail(ocrdb.load_bundle)
+
+    def test_a_run_reads_the_catalogue_once(self):
+        real = ocrdb.load_bundle
+        for queue in (False, True):
+            with self.subTest(queue_pass=queue):
+                reads = []
+
+                def load(path=None, reads=reads):
+                    reads.append(path)
+                    return real(path)
+                code, _stderr, written = self.run_main(load, queue=queue)
+                self.assertEqual(1, len(reads))
+                self.assertEqual((0, ["verify-queue.json"]) if queue else (1, ["report.json"]),
+                                 (code, written))
+
+    def test_the_whole_run_is_judged_by_the_catalogue_it_read(self):
+        # The gate's reverse case: a first read that files `SEC-A1A` as a credential,
+        # and later reads of the shipped catalogue. There is no later read. The policy
+        # and the range rule are answered from the one catalogue, so they agree.
+        first = _sec(ocrdb.load_bundle(),
+                     _set(("entries", "SEC-A1A", "name"), "hardcoded-password-in-config"))
+        real, reads = ocrdb.load_bundle, []
+
+        def load(path=None):
+            reads.append(path)
+            return first if len(reads) == 1 else real(path)
+        code, _stderr, written = self.run_main(load, claim=_raw("SEC-A1A", "HIGH"))
+        self.assertEqual((1, ["report.json"], 1), (code, written, len(reads)))
+
+    def test_the_policy_asked_alone_does_not_take_an_unreadable_catalogue_for_none(self):
+        finding = findings_mod.normalize_finding(findings_mod.agent_finding(
+            dict(self.CLAIM, id="F-1")))
+        with mock.patch("scripts.ocrdb.load_bundle", side_effect=ValueError("cut short")):
+            with self.assertRaises(ValueError):
+                findings_mod.apply_doc_severity_policy([finding], "standard", root=self.root)
+        self.assertEqual("HIGH", finding["severity"])
+
+
+class TestWhatWasWrittenDecidesTheMarker(_Tree):
+    """Gate run 2, items 3 and 5: #3864's rule, against this PR's marker. Neither a
+    cut nor a spelling decides what the doc-tree policy governs."""
+
+    # `docs/alias\x0a.md`, in those characters: a regular file whose name is how a
+    # line feed is spelled out. And the same for an escape character.
+    SPELLED = {chr(10): "docs/alias" + "\\x0a" + ".md", chr(27): "docs/alias" + "\\x1b" + ".md"}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for control, spelled in cls.SPELLED.items():
+            with open(os.path.join(cls.root, spelled), "w", encoding="utf-8") as fh:
+                fh.write("x = 1\n")
+            # Beside it, a link out of the doc tree whose name holds the character.
+            os.symlink(os.path.join("..", "src", "app.py"),
+                       os.path.join(cls.root, "docs", "alias%s.md" % control))
+
+    def test_a_credential_word_past_a_title_s_cut_keeps_the_severity(self):
+        title = "x" * 2100 + " hardcoded password in the guide"
+        for name, bundle in _catalogs():
+            for shape, override in OVERRIDES:
+                with self.subTest(catalog=name, override=shape):
+                    exit_code, report, _ = self.synthesize(
+                        bundle, _raw("SEC-A1A", "HIGH", override, title=title))
+                    finding, = report["findings"]
+                    self.assertEqual(("HIGH", None), (finding["severity"], finding.get("doc_policy")))
+                    self.assertEqual(("FAIL", 1), (report["summary"]["gate"], exit_code))
+        finding, _summary = self.governed_as_loaded("SEC-A1A", "HIGH", title=title)
+        self.assertEqual(("HIGH", False), (finding["severity"], MARKER in finding))
+
+    def test_a_cut_does_not_end_a_word(self):
+        # 1,995 characters and `tokenizer`: cut at 2,000 the title ends in `token`.
+        title = "x" * 1995 + "tokenizer"
+        self.assertTrue(tool_base.inert_text(title).endswith("token" + tool_base.INERT_CUT))
+        for name, bundle in _catalogs():
+            for shape, override in OVERRIDES:
+                with self.subTest(catalog=name, override=shape):
+                    exit_code, report, _ = self.synthesize(
+                        bundle, _raw("SEC-A1A", "HIGH", override, title=title))
+                    finding, = report["findings"]
+                    self.assertEqual(("INFO", {"downgraded_from": "HIGH"}),
+                                     (finding["severity"], finding.get("doc_policy")))
+                    self.assertEqual(("PASS", 0), (report["summary"]["gate"], exit_code))
+
+    def governed_as_loaded(self, code, written, path="docs/guide.md", **more):
+        """As `prepared_list` does it: the policy is told what was written."""
+        record = findings_mod.AsWritten()
+        finding = findings_mod.normalize_finding(findings_mod.agent_finding(
+            dict(_raw(code, written, path=path, **more), id="F-1")), record)
+        summary = findings_mod.apply_doc_severity_policy(
+            [finding], "standard", root=self.root, as_written=record)
+        return finding, summary
+
+    def test_a_spelled_out_path_does_not_get_the_marker(self):
+        for control, spelled in self.SPELLED.items():
+            written_path = "docs/alias%s.md" % control
+            self.assertTrue(os.path.islink(os.path.join(self.root, written_path)))
+            self.assertTrue(os.path.isfile(os.path.join(self.root, spelled)))
+            for written in WRITTEN:
+                with self.subTest(control=repr(control), written=written):
+                    finding, summary = self.governed_as_loaded("SEC-A1A", written, written_path)
+                    # What the finding holds is the regular sibling's name.
+                    self.assertEqual(spelled, finding["location"]["file"])
+                    self.assertNotIn(MARKER, finding)
+                    self.assertEqual(written, finding["severity"])
+                    self.assertEqual({"downgraded": 0, "examples": [], "not_a_doc_file": 1}, summary)
+
+    def test_so_its_info_is_held_to_its_code_and_fails(self):
+        # Written INFO at the link, beside an empty override. With the marker the INFO
+        # stood and the gate passed; without it the finding is reset to its code's HIGH.
+        for name, bundle in _catalogs():
+            for control in self.SPELLED:
+                with self.subTest(catalog=name, control=repr(control)):
+                    exit_code, report, _ = self.synthesize(
+                        bundle, _raw("SEC-A1A", "INFO", {}, path="docs/alias%s.md" % control))
+                    finding, = report["findings"]
+                    self.assertEqual(("HIGH", None), (finding["severity"], finding.get("doc_policy")))
+                    self.assertEqual(("FAIL", 1), (report["summary"]["gate"], exit_code))
+                    self.assertEqual(1, report["meta"]["coverage"]["doc_policy"]["not_a_doc_file"])
+
+    def test_the_regular_file_written_by_its_own_name_is_governed(self):
+        # A control: the sibling is a doc file, when that is the path that was written.
+        for spelled in self.SPELLED.values():
+            with self.subTest(path=spelled):
+                finding, summary = self.governed_as_loaded("SEC-A1A", "HIGH", spelled)
+                self.assertEqual(("INFO", True), (finding["severity"], finding.get(MARKER)))
+                self.assertEqual(1, summary["downgraded"])
+
+
+class TestAScannerOfSecretsIsExempt(_Tree):
+    """The other half of the policy's exemption: a finding from gitleaks, whatever its
+    words. Nothing tested it (gate run 2)."""
+
+    def scanned(self, tool, bundle):
+        """The one finding of a SARIF capture from `tool`, titled without a credential
+        word, at `docs/guide.md`."""
+        import scripts.synthesize as syn
+        capture = {"version": "2.1.0", "runs": [{
+            "tool": {"driver": {"name": tool, "rules": [
+                {"id": "aws-access-key-id", "shortDescription": {"text": "rule"}}]}},
+            "results": [{"ruleId": "aws-access-key-id", "level": "error",
+                         "message": {"text": KEY_IN_A_GUIDE["title"]},
+                         "locations": [{"physicalLocation": {
+                             "artifactLocation": {"uri": "docs/guide.md"},
+                             "region": {"startLine": 1}}}]}]}]}
+        with tempfile.TemporaryDirectory() as d:
+            path, tools = os.path.join(d, "findings-app-SEC.json"), os.path.join(d, "tools")
+            os.mkdir(tools)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"findings": []}, fh)
+            with open(os.path.join(tools, "%s.sarif" % tool), "w", encoding="utf-8") as fh:
+                json.dump(capture, fh)
+            out = os.path.join(d, "report.json")
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch("scripts.ocrdb.load_bundle", return_value=bundle):
+                syn.main(["--repo", "--target", self.root, "--root", self.root, "--tools-dir", tools,
+                          "--gate-unverified", "--fail-on", "high", "--out", out, path])
+            with open(out, encoding="utf-8") as fh:
+                finding, = json.load(fh)["findings"]
+            return finding
+
+    def test_a_gitleaks_finding_with_no_credential_word_keeps_its_severity(self):
+        self.assertFalse(findings_mod.names_a_credential(
+            "aws-access-key-id " + KEY_IN_A_GUIDE["title"]))
+        for name, bundle in _catalogs():
+            with self.subTest(catalog=name):
+                finding = self.scanned("gitleaks", bundle)
+                self.assertEqual(("tool:gitleaks", "HIGH", None),
+                                 (finding["source"], finding["severity"], finding.get("doc_policy")))
+                # The same capture from a scanner that is not one of secrets is INFO.
+                other = self.scanned("semgrep", bundle)
+                self.assertEqual(("tool:semgrep", "INFO", {"downgraded_from": "HIGH"}),
+                                 (other["source"], other["severity"], other.get("doc_policy")))
 
 
 class TestADocPathThatNamesNoFileIsCounted(_Tree):

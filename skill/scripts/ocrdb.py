@@ -86,6 +86,10 @@ def load_bundle(path=None):
     return data
 
 
+#: `bundle=LOAD`: read the vendored catalog (None is "no catalog"). The one sentinel,
+#: for every function that takes the catalog or reads it (#3868 gate run 2).
+LOAD = object()
+
 #: What an entry point says of a bundle that is not there (#3741). The catalog ships
 #: with the skill, so its absence is a broken install, and a run without it checks no
 #: finding's code: it completed certified with only `meta.ocrdb_version: null` to show.

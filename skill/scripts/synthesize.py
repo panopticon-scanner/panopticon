@@ -494,7 +494,26 @@ def main(argv=None):
         args, run_dir, plans[0], dispositions, tools_ran, suppressed,
         gated_suppressed, tools_excluded, manifest_state, unbound_outputs,
         listing=tools_listing)
-    prepared = findings_mod.FindingSet.prepare(args, tool_findings, run.security_mode)
+    # #3868 gate run 2: ONE catalog for the run, read and validated here, before the
+    # first rule that reads one (the doc-tree policy, in `prepare`), and handed to each
+    # of them. They used to read it themselves. The policy's was the first read and
+    # took a catalog it could not read for no catalog at all, so a finding under a
+    # credential code was INFO and passed; the later reads then succeeded, or read
+    # another file. A catalog that cannot be read, or is not there, refuses the run:
+    #
+    # #1034/#1: with a code CI can tell apart from a gate FAIL (1) or INCONCLUSIVE
+    # (2), loudly, rather than as a traceback that Python exits 1 on.
+    try:
+        catalogue = ocrdb.load_bundle()
+    except ValueError as exc:
+        print("synthesize: OCRDb bundle unreadable: %s" % exc, file=sys.stderr)
+        return 3
+    if catalogue is None:
+        # #3741: a report with no catalog behind it was certified all the same.
+        print("synthesize: " + ocrdb.MISSING % ocrdb.DEFAULT_BUNDLE_PATH, file=sys.stderr)
+        return 3
+    prepared = findings_mod.FindingSet.prepare(args, tool_findings, run.security_mode,
+                                               bundle=catalogue)
     # #1634: redact the INPUT, not only the output -- and do it HERE, upstream
     # of the --emit-verify-queue branch, so both passes of a run see identical
     # text.
@@ -522,14 +541,15 @@ def main(argv=None):
     # reasoning is merged into finding.evidence during build_report).
     prepared = (redact.redact_tree(prepared[0]),) + tuple(prepared[1:])
     if args.emit_verify_queue and verdicts_mod.emit_verify_queue(
-            prepared[0], run_dir, args.max_verify):
+            prepared[0], run_dir, args.max_verify, bundle=catalogue):
         return 0
     if args.emit_verify_queue and _first_contact(args, (), report_writes):
         return 2
     queue = integrity_mod.load_verify_queue(run_dir)
     fs = findings_mod.FindingSet.load(args, tool_findings, run.security_mode,
                                       verdict_run_id=(queue[0] or {}).get("run_id"),
-                                      prepared=prepared, run_dir=run_dir)
+                                      prepared=prepared, run_dir=run_dir,
+                                      bundle=catalogue)
     plan = plan_mod.PlanInputs.load(run_dir, args.files, args.verdicts_dir, groups_meta,
                                     plans, queue, fs.verdicts,
                                     git_drivers_suppressed=getattr(
@@ -563,19 +583,6 @@ def main(argv=None):
     cost = cost_mod.CostInputs.load(
         run_dir, args.verdicts_dir,
         tool_axis_mod.tools_produced_from_dispositions(dispositions))
-    # #1034/#1: a corrupt/malformed OCRDb bundle must exit with a code CI can
-    # tell apart from a gate FAIL (1) or INCONCLUSIVE (2). Validate it up front
-    # (build_report loads it again internally) and return 3 loudly, rather than
-    # letting the ValueError escape as a traceback that Python exits 1 on.
-    try:
-        if ocrdb.load_bundle() is None:
-            # #3741: a report with no catalog behind it was certified all the same.
-            print("synthesize: " + ocrdb.MISSING % ocrdb.DEFAULT_BUNDLE_PATH, file=sys.stderr)
-            return 3
-    except ValueError as exc:
-        print("synthesize: OCRDb bundle unreadable: %s" % exc, file=sys.stderr)
-        return 3
-
     report = report_mod.build_report(report_mod.ReportInputs(
         run=run, findings=fs, plan=plan, tools=tools, cost=cost))
     # #run7 SEC-B2C / #1634: the whole-tree backstop, before any shareable

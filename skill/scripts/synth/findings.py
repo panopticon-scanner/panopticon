@@ -75,9 +75,14 @@ class FindingSet:
     # #3707: the run's dispatch record (`verdict_scope.Scope`), for "was this cell
     # asked about this claim". None for a set built without one: nothing can be said.
     scope: Any = None
+    # #3868 gate run 2: THE OCRDb catalog of this run, read once and validated by
+    # whoever started it (`synthesize.main`), and handed to every rule that reads a
+    # catalog: the doc-tree policy, the queue, the verdict stage. LOAD for a set
+    # built without one: the reader then loads it.
+    ocrdb_bundle: Any = ocrdb.LOAD
 
     @classmethod
-    def prepare(cls, args, tool_findings, security_mode):
+    def prepare(cls, args, tool_findings, security_mode, bundle=ocrdb.LOAD):
         """The findings half of main()'s findings stage (WS-0 S3 fix #1):
         the reviewer findings files, the raw tool findings
         `ingest_tool_findings` handed over (normalized here), CWE/EPSS
@@ -97,7 +102,7 @@ class FindingSet:
             args.files, tool_findings, security_mode, args.severity,
             doc_globs=args.doc_paths,
             root=args.root if getattr(args, "root", None) is not None else getattr(args, "target", None),
-            epss=args.epss)
+            epss=args.epss, bundle=bundle)
         if doc_policy and doc_policy["downgraded"]:
             print("synthesize: %d code finding(s) under doc trees soft-downgraded "
                   "to INFO (#487; secrets exempt, redteam bypasses) -- see "
@@ -107,7 +112,7 @@ class FindingSet:
 
     @classmethod
     def load(cls, args, tool_findings, security_mode, verdict_run_id, prepared=None,
-             run_dir=None):
+             run_dir=None, bundle=ocrdb.LOAD):
         """main()'s findings stage (WS-0 S3), in its original order: `prepare`
         (above) for the findings half, then the advisor verdicts and bundles.
         `verdict_run_id` is the verify queue's run_id (None without a queue)
@@ -120,7 +125,7 @@ class FindingSet:
         record shows its advisor was handed, so with no `run_dir`, or no record
         in it, no bundle verdict counts."""
         if prepared is None:
-            prepared = cls.prepare(args, tool_findings, security_mode)
+            prepared = cls.prepare(args, tool_findings, security_mode, bundle=bundle)
         findings, doc_policy, catalog = prepared
         verdicts, verdict_unloadable = evidence_mod.load_verdicts_detailed(args.verdicts_dir)
         bundle_files: dict[str, dict] = {}
@@ -141,7 +146,7 @@ class FindingSet:
                    verdicts_supplied=args.verdicts_dir is not None,
                    verdict_unloadable=verdict_unloadable, verdict_run_id=verdict_run_id,
                    verdict_bundles=verdict_bundles, catalog=catalog, doc_policy=doc_policy,
-                   bundle_files=bundle_files, scope=scope)
+                   bundle_files=bundle_files, scope=scope, ocrdb_bundle=bundle)
 
 
 SHORT_TITLE_MAX = 100
@@ -615,22 +620,41 @@ def credential_code(bundle, code):
     the set is as wide as they are: it holds `csrf-missing-token-protection` too, which
     a title would have matched anyway. Too wide keeps a severity; too narrow passes a
     gate. A code the catalogue does not hold, a fallback code and no code at all are
-    not in it."""
-    return any(names_a_credential(text)
-               for text in (ocrdb.code_name(bundle, code), ocrdb.category_of(bundle, code))
-               if text)
+    not in it.
+
+    #3868 gate run 2: WHAT CANNOT BE READ COUNTS AS A CREDENTIAL. The set is read off
+    two names, and a catalogue whose entry for `SEC-B3A` had no name, or a null one,
+    or a number, and whose category was gone the same way, said "not a credential"
+    of a code that is one. So a code is in the set unless the catalogue says, in
+    words, what it is about and those words name no credential:
+
+    - no catalogue at all, for any code;
+    - a domain the catalogue holds but whose entries cannot be read;
+    - an entry with no name, or one that is not text, or no category that is text.
+    """
+    if not isinstance(code, str) or not code:
+        return False
+    if not isinstance(bundle, dict):
+        return True
+    domain = ocrdb.domain_of(code)
+    domains = bundle.get("domains")
+    if not isinstance(domains, dict):
+        return True
+    if not domain or domain not in domains:
+        return False                    # a domain the catalogue does not hold
+    held = domains[domain]
+    entries = held.get("entries") if isinstance(held, dict) else None
+    if not isinstance(entries, dict):
+        return True
+    if code not in entries:
+        return False                    # a fallback code, or one it does not hold
+    name, category = ocrdb.code_name(bundle, code), ocrdb.category_of(bundle, code)
+    if name is None or category is None:
+        return True
+    return names_a_credential(name) or names_a_credential(category)
 
 
-LOAD = object()        # `bundle=LOAD`: read the vendored catalogue (None is "no catalogue")
-
-
-def _catalogue():
-    """The catalogue for `credential_code`, or None when there is none to read. A
-    run with no catalogue is refused where it is reported (`synthesize.main`)."""
-    try:
-        return ocrdb.load_bundle()
-    except ValueError:
-        return None
+LOAD = ocrdb.LOAD      # `bundle=LOAD`: read the vendored catalogue (None is "no catalogue")
 
 
 def _regular_file_in_tree(root, path):
@@ -667,7 +691,7 @@ def _regular_file_in_tree(root, path):
 
 
 def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None, root=None,
-                  epss=False):
+                  epss=False, bundle=LOAD):
     """THE list of findings a run judges: (findings, the doc policy's disclosure, the
     CWE catalog the citations were checked against).
 
@@ -709,7 +733,7 @@ def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None,
     catalog = citations.load_cwe_catalog()
     citations.enrich_citations(findings, catalog, epss_enabled=epss)
     doc_policy = apply_doc_severity_policy(findings, security_mode, doc_globs=doc_globs,
-                                           root=root, as_written=as_written)
+                                           root=root, as_written=as_written, bundle=bundle)
     return above_severity_floor(findings, severity), doc_policy, catalog
 
 
@@ -787,8 +811,11 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
         if f.get("code"):
             # #3863 gate run 1: and by its CODE, whatever its title says. Read once, and
             # only when a coded finding under a doc tree is still to be decided.
+            # Gate run 2: a catalogue that cannot be read is an error here, as it is
+            # everywhere, and never "no catalogue". A caller that starts a run reads
+            # it once, refuses the run if it cannot, and passes it in.
             if catalogue is LOAD:
-                catalogue = _catalogue() if bundle is LOAD else bundle
+                catalogue = ocrdb.load_bundle() if bundle is LOAD else bundle
             if credential_code(catalogue, f.get("code")):
                 continue
         names_a_file = (written.get("file") is not False

@@ -477,13 +477,15 @@ AS_WRITTEN = "_as_written"
 # scanner finding that is in the builders below.
 #
 # A word has to END with one: `token`, `tokens`, `auth_token`, `authToken`,
-# `authtoken` and `PGPASSWORD` do, and a word that goes on is another word:
-# `tokenizer`, `passwordless`, `secretary`. Matched anywhere in a word (#3863 gate
-# run 1), a finding about a tokenizer was read as one about a credential and kept
-# out of the doc-tree policy.
+# `authtoken` and `PGPASSWORD` do, and a word that goes on in LETTERS is another
+# word: `tokenizer`, `passwordless`, `secretary`. Matched anywhere in a word (#3863
+# gate run 1), a finding about a tokenizer was read as one about a credential and
+# kept out of the doc-tree policy. A digit does not carry a word on (gate run 2):
+# `password1` and `token123` are a password and a token, and read as another word a
+# finding titled "Hardcoded password1 in the deployment guide" was INFO.
 _CREDENTIAL_WORDS = re.compile(
     r"(?:secrets?|credentials?|tokens?|passwords?|api[-_ ]?keys?|private[-_ ]keys?)"
-    r"(?![A-Za-z0-9])", re.I)
+    r"(?![A-Za-z])", re.I)
 # `authToken` is two words to this rule: a capital after a lower-case letter or a digit
 # starts one.
 _CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
