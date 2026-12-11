@@ -825,8 +825,38 @@ class TestWhatARuleIsTold(unittest.TestCase):
 
 
 DOC = {"file": "docs/guide.md", "line_start": 1}
-# A doc file whose path is longer than the bound on a path.
-LONG_DOC = "docs/" + "/".join("d" * 250 for _ in range(8)) + "/guide.md"
+# A doc file whose path is longer than the bound on a path, and longer than one call
+# may name: 1,024 characters on macOS, 4,096 on Linux. Each component is a legal name.
+LONG_DOC = "docs/" + "/".join("d" * 250 for _ in range(17)) + "/guide.md"
+
+
+def _deep_file(root, rel, remove=False):
+    """Make the file `rel` under `root`, or remove it and the directories made for it,
+    one component at a time, each named relative to its parent's descriptor. No call
+    is handed the whole path, which the platform would refuse (`File name too long`)."""
+    *dirs, leaf = rel.split("/")
+    _deep_step(os.open(root, os.O_RDONLY | os.O_DIRECTORY), dirs, leaf, remove)
+
+
+def _deep_step(fd, dirs, leaf, remove):
+    try:
+        if not dirs:
+            if remove:
+                os.unlink(leaf, dir_fd=fd)
+            else:
+                os.close(os.open(leaf, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd))
+            return
+        name, *rest = dirs
+        if not remove:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, dir_fd=fd)
+        _deep_step(os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd), rest, leaf, remove)
+        if remove:
+            # `docs` itself holds other files, and stays.
+            with contextlib.suppress(OSError):
+                os.rmdir(name, dir_fd=fd)
+    finally:
+        os.close(fd)
 KEPT = (1, "HIGH", None)
 DOWN = (0, "INFO", {"downgraded_from": "HIGH"})
 
@@ -841,7 +871,7 @@ class TestTheDocPolicyAsksWhatWasWritten(_Published):
     # how a line feed is spelled out.
     SPELLED = "docs/alias" + "\\x0a" + ".md"
     FILES = _Published.FILES + ("docs/%s/guide.md" % TOKEN_MASK, "specs/%s" % TOKEN_MASK,
-                                LONG_DOC, SPELLED)
+                                SPELLED)
 
     @classmethod
     def setUpClass(cls):
@@ -913,8 +943,13 @@ class TestTheDocPolicyAsksWhatWasWritten(_Published):
 
     def test_a_path_that_was_cut_names_no_file_though_the_whole_of_it_does(self):
         # As before this PR, when the cut path named none. It is not looked up.
-        self.assertGreater(len(LONG_DOC), tool_base.INERT_TEXT_MAX)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, LONG_DOC)))
+        # The file is made here and not with the class's tree, and taken away again:
+        # nothing else has to cope with a path this long. The policy's own check
+        # walks it a component at a time, so it can say the whole path names a file.
+        self.assertGreater(len(LONG_DOC), 4096)
+        _deep_file(self.root, LONG_DOC)
+        self.addCleanup(_deep_file, self.root, LONG_DOC, remove=True)
+        self.assertTrue(findings_mod._regular_file_in_tree(self.root, LONG_DOC))
         codes, report, _texts = self.publish([_claim(location={"file": LONG_DOC, "line_start": 1})])
         finding, = report["findings"]
         self.assertTrue(finding["location"]["file"].endswith(tool_base.INERT_CUT))
