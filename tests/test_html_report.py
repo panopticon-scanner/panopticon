@@ -1141,6 +1141,54 @@ class TestModelFallbackDisclosure(unittest.TestCase):
                               hr._render_header(report))
 
 
+class TestRetiredModelNames(unittest.TestCase):
+    """#3895: a dispatch sent under a retired model name, and who the provider documents
+    as answering it."""
+    ALIAS = {"entry": "review-g-SEC", "role": "domain_panel", "bound": "gemini-4-argon-high",
+             "answered_by": "gemini-4-carbon", "since": "2026-12-15",
+             "source": "https://aistudio.google.com/docs/pricing"}
+
+    def test_each_dispatch_is_disclosed_and_every_field_escaped(self):
+        report = _minimal_report()
+        report["meta"]["provider_aliases"] = [dict(self.ALIAS), "junk"] + [
+            dict(self.ALIAS, **{field: "<b>%s</b>" % field})
+            for field in ("entry", "bound", "answered_by", "since", "source")]
+        out = hr._render_header(report)
+        self.assertIn("Retired model names: 6 dispatch(es) were sent under a retired name", out)
+        self.assertIn("review-g-SEC: sent as <code>gemini-4-argon-high</code>; the provider "
+                      "documents that <code>gemini-4-carbon</code> answers this name since "
+                      "2026-12-15 (https://aistudio.google.com/docs/pricing)", out)
+        for field in ("entry", "bound", "answered_by", "since", "source"):
+            self.assertIn("&lt;b&gt;%s&lt;/b&gt;" % field, out)
+            self.assertNotIn("<b>%s</b>" % field, out)
+
+    def test_a_run_with_none_shows_nothing(self):
+        for value in (None, [], "x", {"a": 1}, ["junk"]):
+            with self.subTest(value=value):
+                report = _minimal_report()
+                if value is not None:
+                    report["meta"]["provider_aliases"] = value
+                self.assertNotIn("Retired model names", hr._render_header(report))
+
+    def test_the_compare_view_says_which_side_sent_a_retired_name(self):
+        base, head = _minimal_report(), _minimal_report()
+        base["meta"].update({"model_strict": False})
+        head["meta"].update({"model_strict": False, "provider_aliases": [
+            dict(self.ALIAS), dict(self.ALIAS, entry="review-g-COD"),
+            dict(self.ALIAS, entry="x", answered_by="<i>y</i>")]})
+        out = hr.render(head, compare_report=base)
+        self.assertIn("Models differ or fell back: Base fallbacks on &middot; Head fallbacks on",
+                      out)
+        self.assertIn("<div class='coverage'>Head: 2 dispatch(es) sent as gemini-4-argon-high, a "
+                      "retired name: the provider documents that gemini-4-carbon answers it since "
+                      "2026-12-15 (https://aistudio.google.com/docs/pricing)</div>", out)
+        self.assertNotIn("Base: 2 dispatch(es)", out)
+        self.assertIn("&lt;i&gt;y&lt;/i&gt;", out)
+        self.assertNotIn("<i>y</i>", out)
+        self.assertNotIn("Models differ", hr.render(base, compare_report=_minimal_report()
+                                                    | {"meta": dict(base["meta"])}))
+
+
 class TestCompareModelDisclosure(unittest.TestCase):
     """#3626: the --compare view says when Base and Head did not run the same models."""
     SUB = {"entry": "review-g-SEC", "role": "domain_panel", "requested": "gemini-4-carbon-high",

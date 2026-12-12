@@ -115,7 +115,6 @@ MODELS_TIMEOUT = 60
 # tool call meets the guard hook (owner ruling R3, 2026-11-13).
 PREFLIGHT_PROMPT = "Reply with the single word OK."
 PREFLIGHT_TIMEOUT = 180
-KEY_ROUTE_DEFAULT = "gemini-4-argon-high"   # pinned to the Carbon roles' first key rung
 NOT_SIGNED_IN = "You are not logged into Antigravity"
 BROWSER_ENV = ("BROWSER", "/usr/bin/false")
 
@@ -152,11 +151,12 @@ def key_route_model(model, effort, listed, explicit=False, ladder=()):
             return candidate, {"requested": name, "bound": candidate, "route": "key",
                                "rung": rung, "reason": FALLBACK_REASON % "key"}
     raise ValueError(
-        "agy key route lists no model %r (configured %s%s)%s (#3576, #3582)"
+        "agy key route lists no model %r (configured %s%s)%s (#3576, #3582).%s"
         % (name, model, " at effort %s" % effort if effort else "",
            "; an explicit PANOPTICON_MODEL_* override is never substituted" if explicit
            else ("; nor any fallback (%s)" % ", ".join(rungs) if rungs
-                 else "; no fallback ladder applies (strict run, or none in the profile)")))
+                 else "; no fallback ladder applies (strict run, or none in the profile)"),
+           model_resolver.retired_text((name,) + rungs)))
 
 
 def reached_interactive_auth(stderr):
@@ -503,12 +503,13 @@ class Runner(base.HostRunner):
             raise AgyPreflightRefused(why + agy_home.STEP_TAG % "agents: hook-load proof")
         argv = ["--output-format", "json", "--disable-slash-commands"]
         if self.auth_route == "key":
-            if KEY_ROUTE_DEFAULT not in self.key_models:
+            if agy_home.KEY_ROUTE_DEFAULT not in self.key_models:
                 raise AgyPreflightRefused(
                     "`agy models` on the API-key route does not list %s, the route's "
-                    "default (#3576, #3613)%s"
-                    % (KEY_ROUTE_DEFAULT, agy_home.STEP_TAG % "turn: key-route default"))
-            argv += ["--model", KEY_ROUTE_DEFAULT]
+                    "default (#3576, #3613).%s%s"
+                    % (agy_home.KEY_ROUTE_DEFAULT, model_resolver.retired_text((agy_home.KEY_ROUTE_DEFAULT,)),
+                       agy_home.STEP_TAG % "turn: key-route default"))
+            argv += ["--model", agy_home.KEY_ROUTE_DEFAULT]
         try:
             proc = launch(self._agy(*argv, "-p", PREFLIGHT_PROMPT), cwd=self.workspace_dir,
                           env=env, capture_output=True, text=True, timeout=PREFLIGHT_TIMEOUT,
@@ -683,6 +684,12 @@ class Runner(base.HostRunner):
                 print("agy: entry %s: %s %s; bound fallback %s (rung %d) (#3582)"
                       % (entry_id, substitution["requested"], substitution["reason"],
                          bound_model, substitution["rung"]), file=sys.stderr, flush=True)
+        # #3895: a retired name the route still takes is launched, and the record says
+        # which model its provider documents as answering it.
+        alias = model_resolver.provider_alias(launch_model)
+        if alias is not None:
+            print("agy: entry %s: %s (#3895)" % (entry_id, model_resolver.alias_text(alias)),
+                  file=sys.stderr, flush=True)
         launcher = self._launch_callable()
         fd, denial_log = tempfile.mkstemp(
             prefix="denials-", suffix=".jsonl", dir=self.agy_home)
@@ -733,4 +740,5 @@ class Runner(base.HostRunner):
             result.denials = list(result.denials or []) + hook_denials
         result.bound_model = bound_model
         result.model_substitution = substitution
+        result.provider_alias = alias
         return result

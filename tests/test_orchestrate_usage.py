@@ -115,6 +115,24 @@ class TestHeadlessLoop(_HeadlessLoopCase):
         rows = {r["entry_id"]: r for r in ledger_mod.Ledger(runner.run_dir).lines()}
         self.assertIn("review-app-ACC", rows)
 
+    def test_a_retired_model_name_is_recorded_on_the_run_manifest(self):
+        # #3895: the alias a runner reports goes on the run's own record, once.
+        import scripts.run_manifest as run_manifest
+        alias = {"bound": "gemini-4-argon-high", "answered_by": "gemini-4-carbon",
+                 "since": "2026-12-15", "source": "https://aistudio.google.com/docs/pricing"}
+
+        class RetiredCell(FakeRunner):
+            def run_entry(self, entry, env):
+                result = super().run_entry(entry, env)
+                if entry["id"] == "review-app-SEC":
+                    result.provider_alias = dict(alias)
+                return result
+        d, floor = self._repo(floor=("SEC", "ACC"))
+        self._run(d, floor, RetiredCell())
+        manifest = run_manifest.load_manifest(d)
+        self.assertEqual([dict(alias, entry="review-app-SEC")], manifest["provider_aliases"])
+        self.assertEqual([], manifest["model_substitutions"])
+
     def test_the_review_root_is_resolved_once_for_the_whole_loop(self):
         # #1616 item 6: once per `driver loop` INVOCATION, counted at the
         # bottom (`runio.resolve_review_root`) rather than at the seam, because

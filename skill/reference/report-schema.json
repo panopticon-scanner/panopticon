@@ -88,6 +88,24 @@
           },
           "description": "#3582: every dispatch that ran on a profile fallback rung instead of its requested model, because the route's live model list lacked the requested one. `bound` is what ran; the run is never labelled with `requested`. Present only when non-empty."
         },
+        "provider_aliases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "entry": {"type": "string"},
+              "role": {"type": "string"},
+              "bound": {"type": "string"},
+              "answered_by": {"type": "string"},
+              "since": {"type": "string"},
+              "source": {"type": "string"}
+            },
+            "required": ["entry", "role", "bound", "answered_by", "since", "source"],
+            "additionalProperties": false
+          },
+          "description": "#3895: every dispatch launched under a model name its provider has retired. `bound` is the name that was sent; `answered_by` is the model the provider documents as answering that name since `since` (`source`). Documented by the provider, not measured by this run. Present only when non-empty."
+        },
         "severity_ceiling": {
           "type": "object",
           "additionalProperties": false,

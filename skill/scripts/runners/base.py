@@ -182,6 +182,9 @@ class RunResult:
                                    # that route does not list); None when it launched as asked
     model_substitution: object = None  # #3582: the fallback record when a ladder rung was
                                        # bound in place of the requested model, else None
+    provider_alias: object = None  # #3895: `{bound, answered_by, since, source}` when the
+                                   # launched model name is one its provider has retired
+                                   # and documents as answered by another model, else None
     refusal: object = None         # #3861: the NAME of a refusal this runner made before
                                    # launch, when it has one the loop acts on
                                    # (`prompt_budget.TOO_LARGE`). Set only by `refused`, so

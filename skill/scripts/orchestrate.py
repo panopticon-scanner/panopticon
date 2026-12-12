@@ -397,6 +397,10 @@ def _loop(args, pause, held):
                             # #3582: the fallback goes on the run's own record too.
                             run_manifest.record_model_substitution(review_root, None, eid,
                                                                    substitution)
+                        alias = getattr(result, "provider_alias", None)
+                        if namespace is None and isinstance(alias, dict) and alias:
+                            # #3895: so is a launch under a retired model name.
+                            run_manifest.record_provider_alias(review_root, None, eid, alias)
                     finally:
                         if namespace is None:
                             # #3740: it was LAUNCHED, so this hand-out is over and the

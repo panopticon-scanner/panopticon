@@ -286,12 +286,17 @@ class Ledger:
             launched = getattr(result, "bound_model", None)
             if isinstance(launched, str) and launched:
                 # #3576: the name the launch was bound to when it is not the entry's own
-                # (agy's key route), so a row says Argon when Argon is what ran.
+                # (agy's key route), so a row says which name was sent.
                 line["bound_model"] = launched
             substitution = getattr(result, "model_substitution", None)
             if isinstance(substitution, dict) and substitution:
                 # #3582: never silent -- the row says which rung ran and why.
                 line["model_substitution"] = dict(substitution)
+            alias = getattr(result, "provider_alias", None)
+            if isinstance(alias, dict) and alias:
+                # #3895: the launched name is retired; its provider documents another
+                # model as answering it. Documented, not measured: `model` stays null.
+                line["provider_alias"] = dict(alias)
             expected = launched if isinstance(launched, str) and launched else bound_model
             if isinstance(result.model, str) and result.model and result.model != expected:
                 print("driver loop: %s: host %r reported model %r, bound %r"

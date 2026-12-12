@@ -298,6 +298,52 @@ def names_effort(model):
                                           for level in _EFFORT_SUFFIXES)
 
 
+# #3895: models a provider has retired. The provider may still accept the old name and
+# answer it with another model, so a launch bound to one is recorded (`provider_alias`)
+# and a refusal that involves one says so. This is what the provider DOCUMENTS; no host
+# here reports which model replied to an agy turn. The base ID is the key; an agy name
+# with an effort suffix (`gemini-4-argon-high`) reads the same row.
+# Gemini 4 Argon: https://aistudio.google.com/docs/pricing, read 2026-12-12.
+RETIRED_MODELS: dict[str, dict[str, str]] = {
+    "gemini-4-argon": {"since": "2026-12-15", "answered_by": "gemini-4-carbon",
+                       "source": "https://aistudio.google.com/docs/pricing"},
+}
+PROVIDER_ALIAS_KEYS = ("bound", "answered_by", "since", "source")
+
+
+def provider_alias(name):
+    """`{bound, answered_by, since, source}` for a retired model name, else None (#3895).
+
+    `bound` is the name as given, bare or with an effort suffix."""
+    if not isinstance(name, str):
+        return None
+    record = RETIRED_MODELS.get(name)
+    if record is None:
+        for level in _EFFORT_SUFFIXES:
+            if name.endswith("-" + level):
+                record = RETIRED_MODELS.get(name[:-len(level) - 1])
+                break
+    return dict(record, bound=name) if record else None
+
+
+def alias_text(alias):
+    """How a `provider_alias` record reads: a documented fact, never a measurement."""
+    return ("%s was retired on %s; its provider documents that %s answers this name (%s)"
+            % (alias["bound"], alias["since"], alias["answered_by"], alias["source"]))
+
+
+def retired_text(names):
+    """One sentence per retired model among `names`, in order and once each; "" for none."""
+    out, seen = [], set()
+    for name in names:
+        alias = provider_alias(name)
+        if alias is None or name in seen:
+            continue
+        seen.add(name)
+        out.append(" %s: name a current model (#3895)." % alias_text(alias))
+    return "".join(out)
+
+
 def effort_key_problem(host, cfg):
     """Why `cfg` carries an effort `host` would drop or refuse, or None (#3571 review).
 

@@ -662,6 +662,7 @@ def render_summary(report):
     outside = report["meta"].get("severity_outside_range") or []
     fallbacks = report["meta"].get("model_substitutions") or []   # #3582
     floor_note = severity_floor_note(report)                      # #3885
+    aliases = report["meta"].get("provider_aliases") or []        # #3895
     lines = [
         # #1829 SEC-798292895: belt and braces for the two fields the
         # normalization boundary does not own -- the target path this run was
@@ -700,7 +701,12 @@ def render_summary(report):
         "**Model fallbacks:** %d dispatch(es) ran on a fallback, not the requested model (%s)" % (
             len(fallbacks), "; ".join(sorted({tool_base.inert_text(
                 "%s -> %s (%s)" % (f.get("requested"), f.get("bound"), f.get("reason")))
-                for f in fallbacks}))), ""] if fallbacks else []) + [
+                for f in fallbacks}))), ""] if fallbacks else []) + ([
+        "**Retired model names:** %d dispatch(es) were sent under a retired name (%s)" % (
+            len(aliases), "; ".join(sorted({tool_base.inert_text(
+                "%s: the provider documents that %s answers this name since %s, %s"
+                % (a.get("bound"), a.get("answered_by"), a.get("since"), a.get("source")))
+                for a in aliases}))), ""] if aliases else []) + [
         "## Groups",
     ]
     if not s.get("coverage_certified", True):
