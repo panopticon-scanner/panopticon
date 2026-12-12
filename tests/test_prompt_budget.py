@@ -11,9 +11,12 @@ Fake launchers only: no host CLI is run.
 """
 
 import contextlib
+import copy
+import functools
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -23,6 +26,7 @@ from unittest import mock
 
 import pytest
 
+import scripts.ocrdb as ocrdb
 import scripts.orchestrate as orchestrate
 import scripts.loop_batch as loop_batch
 import scripts.phases.budget as budget
@@ -51,8 +55,11 @@ HELP = FIXTURES / "host-help"
 RUNNERS = {"claude": claude_runner, "codex": codex_runner, "gemini": gemini_runner,
            "kimi": kimi_runner, "agy": agy_runner}
 #: The COD menu and criteria of the OCRDb 0.7.0 catalogue, in bytes (#3871's
-#: measurement). The fixture bundle is an earlier, smaller cut of it.
+#: measurement). Since #3856 that is the shipped catalogue, and a test holds it.
 COD_MENU_0_7_0 = 86839
+#: What they were in the development cut of 0.7.0 that the split tests were written
+#: on, before 41 more COD codes arrived. See `_cod_cut_down`.
+COD_MENU_DEVELOPMENT = 48331
 
 
 _REAL_PLATFORM = prompt_budget.platform
@@ -456,6 +463,31 @@ def _write(root, name, obj):
         json.dump(obj, fh)
 
 
+def _cod_size(bundle):
+    return prompt_budget.size(review._render_menu(bundle, "COD")
+                              + review._render_criteria(bundle, "COD"))
+
+
+@functools.lru_cache(maxsize=1)
+def _cod_cut_down():
+    """The shipped catalogue ALTERED: COD keeps only as many of its codes, in order,
+    as bring its menu and criteria to `COD_MENU_DEVELOPMENT` bytes, the last one's
+    criteria padded to the byte.
+
+    #3856: the tests of how a cell is split were written on a COD menu of 48 KB, which
+    leaves an argument host on Linux room for some claims in each part. The shipped
+    COD menu is 87 KB and leaves it room for none: that case has its own class,
+    `TestCodOnTheFullCatalogueLaunchesOnMacOS`, on the catalogue as it ships."""
+    cut = copy.deepcopy(ocrdb.load_bundle())
+    entries = cut["domains"]["COD"]["entries"]
+    codes = sorted(entries)
+    while _cod_size(cut) > COD_MENU_DEVELOPMENT:
+        del entries[codes.pop()]
+    entries[codes[-1]]["criteria"] += "c" * (COD_MENU_DEVELOPMENT - _cod_size(cut))
+    assert _cod_size(cut) == COD_MENU_DEVELOPMENT, _cod_size(cut)
+    return cut
+
+
 def _claims(count, description):
     return [{"id": "COD-%03d" % i, "domain": "COD", "code": "COD-A1A", "severity": "HIGH",
              "title": "claim %d" % i, "category": "x", "description": description,
@@ -464,8 +496,7 @@ def _claims(count, description):
 
 
 class _Cell(unittest.TestCase):
-    """One COD cell on a 48-file group, against the OCRDb 0.7.0 bundle: the
-    issue's measurement."""
+    """One COD cell on a 48-file group, against the shipped OCRDb catalogue."""
 
     FILES = ["src/f%02d.py" % i for i in range(48)]
 
@@ -479,8 +510,7 @@ class _Cell(unittest.TestCase):
                 fh.write("x = 1\n")
         _write(self.root, "groups.json", {"groups": [{"name": "app", "files": self.FILES}]})
         _write(self.root, "coverage-app.json", {"effective": ["COD"]})
-        with (FIXTURES / "ocrdb-0.7.0-dev.json").open(encoding="utf-8") as fh:
-            self.bundle = json.load(fh)
+        self.bundle = ocrdb.load_bundle()
 
     def cell(self, claims):
         _write(self.root, "findings-app-COD.json",
@@ -585,23 +615,13 @@ _FAKE_AGY = ("import json, sys\n"
 
 class TestCodOnTheFullCatalogueLaunchesOnMacOS(_Cell):
     """#3871. With the OCRDb 0.7.0 catalogue the COD menu and criteria are 86,839
-    bytes, and a COD prompt is about 95 KB before its first claim. The fixture
-    bundle's are smaller, so the criteria are padded to the measured figure."""
+    bytes, and a COD prompt is about 95 KB before its first claim. #3856: that is the
+    shipped catalogue now, so nothing here is padded: these are the real prompts."""
 
     def setUp(self):
         super().setUp()
-        real = review._render_criteria
-        short = COD_MENU_0_7_0 - prompt_budget.size(
-            review._render_menu(self.bundle, "COD") + real(self.bundle, "COD"))
-        self.assertGreater(short, 0)
-        padded = mock.patch.object(
-            review, "_render_criteria",
-            lambda bundle, domain: real(bundle, domain) + "c" * short)
-        padded.start()
-        self.addCleanup(padded.stop)
-        self.assertEqual(COD_MENU_0_7_0, prompt_budget.size(
-            review._render_menu(self.bundle, "COD")
-            + review._render_criteria(self.bundle, "COD")))
+        self.assertEqual("0.7.0", self.bundle["version"])
+        self.assertEqual(COD_MENU_0_7_0, _cod_size(self.bundle))
         self.fresh()
 
     def fresh(self, again=False):
@@ -699,6 +719,59 @@ class TestCodOnTheFullCatalogueLaunchesOnMacOS(_Cell):
         self.assertTrue(base.is_oversized_refusal(result))      # Linux
         self.assertEqual([], seen)
 
+    def test_on_macos_the_reviewer_at_the_caps_is_well_under_agys_budget(self):
+        """#3856, on the catalogue as it ships: 48 files, 48 tests and the pointer to
+        the all-domain guide. About 98 KB, of 176 KiB."""
+        guide = review._ensure_ocrdb_guide(self.root, self.bundle)
+        self.assertTrue(guide and os.path.isfile(guide))
+        with mock.patch("scripts.dispatch.registered_agent_name",
+                        return_value="panopticon-domain-panel"):
+            entry = review._cell_entry(self.root, _manifest("agy"), "app", "COD", self.FILES,
+                                       ["tests/test_f%02d.py" % i for i in range(48)],
+                                       "agy", self.bundle, guide_path=guide)
+        size = prompt_budget.launch_size("agy", entry["prompt"])
+        self.assertIn(guide, entry["prompt"])
+        self.assertGreater(size, COD_MENU_0_7_0 + 8 * 1024)
+        # With room to spare for a review root far longer than this one.
+        self.assertLess(size, prompt_budget.AGY_MACOS_ARGV_BUDGET_BYTES - 64 * 1024)
+        with _on("darwin"):
+            self.assertTrue(prompt_budget.fits("agy", entry["prompt"]))
+            self.assertIsNone(base.refuse_oversized_prompt("agy", entry))
+
+    def test_on_macos_the_advisor_at_the_caps_is_in_parts_that_each_fit_with_the_reserve(self):
+        """#3856, on the catalogue as it ships: 25 claims, each description at its
+        cap. As one prompt that is 154 KB when the descriptions are ASCII, 211 KB when
+        they are not, and 404 KB when every character is three bytes; the last two are
+        over the budget, and over agy's own cut. The cell is split by bytes, and every
+        part fits with the room a retry's note needs."""
+        reserve = verify.retry_feedback_reserve()
+        cap = verify._CELL_CLAIMS_CAP
+        for kind, description, parts in (
+                ("ASCII", "d" * verify._CLAIM_DESC_CAP, 1),
+                ("not all ASCII",
+                 ("a na\u00efve caf\u00e9 r\u00e9sum\u00e9 \u2014 " * 100)[:verify._CLAIM_DESC_CAP], 2),
+                ("every character three bytes", "\u2014" * verify._CLAIM_DESC_CAP, 5)):
+            with self.subTest(descriptions=kind):
+                _Cell.setUp(self)
+                self.cell(_claims(cap, description))
+                with _on("darwin"):
+                    entries = self.dispatch("agy")
+                    record = self.record()
+                    size = record["app/COD/primary/part_size"]
+                    self.assertEqual((parts, parts), (len(entries), record["app/COD/primary/parts"]))
+                    self.assertEqual(parts, -(-cap // size))
+                    self.assertEqual(cap, len(record["app/COD/primary/claims"]))
+                    for entry in entries:
+                        prompt = entry["prompt"]
+                        self.assertTrue(prompt_budget.fits("agy", prompt, reserve))
+                        self.assertLess(prompt_budget.launch_size("agy", prompt) + reserve,
+                                        prompt_budget.AGY_PROMPT_CUT_BYTES)
+                        self.assertIsNone(base.refuse_oversized_prompt("agy", entry))
+                    # Every claim is in exactly one part, and the parts keep their order.
+                    held = [title for entry in entries
+                            for title in re.findall(r'"title": "(claim \d+)"', entry["prompt"])]
+                    self.assertEqual(["claim %d" % i for i in range(cap)], held)
+
     def test_no_other_host_is_changed_by_the_platform(self):
         for host in ("claude", "codex", "gemini"):
             with self.subTest(host=host):
@@ -754,7 +827,17 @@ class TestCodOnTheFullCatalogueLaunchesOnMacOS(_Cell):
         self.assertFalse(os.path.exists(seen))
 
 
-class TestARunResumedOnTheOtherPlatform(_Cell):
+class _SmallMenuCell(_Cell):
+    """`_Cell` on the shipped catalogue with COD cut down (`_cod_cut_down`): a menu
+    that leaves an argument host on Linux room for claims, so a cell is split into
+    parts that fit and the split itself can be tested."""
+
+    def setUp(self):
+        super().setUp()
+        self.bundle = _cod_cut_down()
+
+
+class TestARunResumedOnTheOtherPlatform(_SmallMenuCell):
     """#3871: a cell's part size is recorded at its first dispatch and kept, so
     part N answers for the same claims wherever the run goes on."""
 
@@ -768,7 +851,7 @@ class TestARunResumedOnTheOtherPlatform(_Cell):
         with _on("darwin"):
             first = self.dispatch("agy")
         size = self.record()["app/COD/primary/part_size"]
-        self.assertEqual(verify._CELL_CLAIMS_CAP, size)     # the 0.7.0-dev fixture's menu
+        self.assertEqual(verify._CELL_CLAIMS_CAP, size)     # on the cut-down menu
         self.assertEqual(1, len(first))
         again = self.dispatch("agy")                    # Linux
         self.assertEqual(size, self.record()["app/COD/primary/part_size"])
@@ -790,7 +873,7 @@ class TestARunResumedOnTheOtherPlatform(_Cell):
                 self.assertIsNone(base.refuse_oversized_prompt("agy", entry))
 
 
-class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
+class TestAnAdvisorAtTheCapsFitsEveryHost(_SmallMenuCell):
     """25 claims at the 2,000-character description cap."""
 
     def setUp(self):
@@ -985,7 +1068,7 @@ class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
             self.assertTrue(prompt_budget.fits("kimi", entry["prompt"]))
 
 
-class TestACellOfMoreThanTheCapIsSplitByBytesToo(_Cell):
+class TestACellOfMoreThanTheCapIsSplitByBytesToo(_SmallMenuCell):
     """Gate run 1, item 4: a scope of more than 25 claims, on 0.7.0."""
 
     COUNT = 60
