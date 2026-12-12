@@ -475,15 +475,62 @@ AS_WRITTEN = "_as_written"
 # doc-tree policy (`synth.findings.apply_doc_severity_policy`) asks; the words are
 # here because the answer has to be taken where the text is last whole, and for a
 # scanner finding that is in the builders below.
+#
+# A credential word counts ANYWHERE in a word, as it always did: `authtoken`,
+# `PGPASSWORD`, `SECRETKEY`, `passwordhash`, `tokenstore`, `password1`. A few whole
+# words that hold one are not about a credential, and they are listed, each from its
+# first letter to its last: `tokenizer`, `passwordless`, `secretary`. A word nobody
+# listed keeps the finding's severity (#3868, owner ruling).
+#
+# Not on the list, though they look as if they belong: `tokenized`, `tokenised` and
+# `credentialed`. Each can describe a real secret ("Tokenized webhook URL in the
+# guide", "Credentialed database URL").
+#
+# "A whole word" is by ASCII letters and digits. A listed word with a letter of
+# another alphabet against it (`tokenizer` and an accented letter) still reads as
+# the listed word.
+#
+# It was the other way about for a while inside #3863: a word had to END with a
+# credential word, so that a finding about a tokenizer was not read as one about a
+# token. That also let `SECRETKEY` and `passwordhash` through, which main had kept.
 _CREDENTIAL_WORDS = re.compile(
     r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
+_NOT_ABOUT_A_CREDENTIAL = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"tokeni[sz](?:e|es|er|ers|ing|ation|ations)"       # tokenize, tokeniser, tokenization
+    r"|passwordless"
+    r"|secretar(?:y|ies|ial|iat)"
+    r"|secretive"
+    r"|secret(?:e|es|ed|ing|ion|ions)"                  # to secrete, a secretion
+    r")(?![A-Za-z0-9])", re.I)
+# `authToken` is two words, and so is `tokenizerConfig`: a capital after a lower-case
+# letter or a digit starts one.
+_CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_HUMP = "\x00"              # where a capital starts a word, while the list is applied
+
+
+def names_a_credential(text: Any) -> bool:
+    """Does `text` hold a credential word, in any word but the listed harmless ones?
+
+    A listed word is taken out whole and what is left is searched, so it excuses
+    only itself: `tokenizer password` still names a credential. It leaves a line
+    break behind, which no credential word spans.
+
+    A capital starts a word for the list, so `tokenizerConfig` is `tokenizer` and
+    `Config`. It does not end a credential word that is written with one: what is
+    left is searched with a space at each capital (`apiKey`, `privateKey`), and
+    again as it was written (`PassWord`, which the space would break in two)."""
+    humped = _CAMEL_HUMP.sub(_HUMP, str(text).replace(_HUMP, " "))
+    left = _NOT_ABOUT_A_CREDENTIAL.sub("\n", humped)
+    return bool(_CREDENTIAL_WORDS.search(left.replace(_HUMP, " "))
+                or _CREDENTIAL_WORDS.search(left.replace(_HUMP, "")))
 
 
 def about_a_credential(category: Any, title: Any, source: Any) -> bool:
     """The doc-tree policy's test of a finding's text (#487): do its category, its
     title and its source, read as one line, name a credential, or gitleaks?"""
     blob = " ".join([str(category), str(title), str(source)])
-    return bool(_CREDENTIAL_WORDS.search(blob)) or "gitleaks" in blob
+    return names_a_credential(blob) or "gitleaks" in blob
 
 
 def as_written_facts(finding: dict, *, title: Any, category: Any, file: Any = None) -> dict:

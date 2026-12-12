@@ -75,9 +75,14 @@ class FindingSet:
     # #3707: the run's dispatch record (`verdict_scope.Scope`), for "was this cell
     # asked about this claim". None for a set built without one: nothing can be said.
     scope: Any = None
+    # #3868 gate run 2: THE OCRDb catalog of this run, read once and validated by
+    # whoever started it (`synthesize.main`), and handed to every rule that reads a
+    # catalog: the doc-tree policy, the queue, the verdict stage. LOAD for a set
+    # built without one: the reader then loads it.
+    ocrdb_bundle: Any = ocrdb.LOAD
 
     @classmethod
-    def prepare(cls, args, tool_findings, security_mode):
+    def prepare(cls, args, tool_findings, security_mode, bundle=ocrdb.LOAD):
         """The findings half of main()'s findings stage (WS-0 S3 fix #1):
         the reviewer findings files, the raw tool findings
         `ingest_tool_findings` handed over (normalized here), CWE/EPSS
@@ -97,7 +102,7 @@ class FindingSet:
             args.files, tool_findings, security_mode, args.severity,
             doc_globs=args.doc_paths,
             root=args.root if getattr(args, "root", None) is not None else getattr(args, "target", None),
-            epss=args.epss)
+            epss=args.epss, bundle=bundle)
         if doc_policy and doc_policy["downgraded"]:
             print("synthesize: %d code finding(s) under doc trees soft-downgraded "
                   "to INFO (#487; secrets exempt, redteam bypasses) -- see "
@@ -107,7 +112,7 @@ class FindingSet:
 
     @classmethod
     def load(cls, args, tool_findings, security_mode, verdict_run_id, prepared=None,
-             run_dir=None):
+             run_dir=None, bundle=ocrdb.LOAD):
         """main()'s findings stage (WS-0 S3), in its original order: `prepare`
         (above) for the findings half, then the advisor verdicts and bundles.
         `verdict_run_id` is the verify queue's run_id (None without a queue)
@@ -120,7 +125,7 @@ class FindingSet:
         record shows its advisor was handed, so with no `run_dir`, or no record
         in it, no bundle verdict counts."""
         if prepared is None:
-            prepared = cls.prepare(args, tool_findings, security_mode)
+            prepared = cls.prepare(args, tool_findings, security_mode, bundle=bundle)
         findings, doc_policy, catalog = prepared
         verdicts, verdict_unloadable = evidence_mod.load_verdicts_detailed(args.verdicts_dir)
         bundle_files: dict[str, dict] = {}
@@ -141,7 +146,7 @@ class FindingSet:
                    verdicts_supplied=args.verdicts_dir is not None,
                    verdict_unloadable=verdict_unloadable, verdict_run_id=verdict_run_id,
                    verdict_bundles=verdict_bundles, catalog=catalog, doc_policy=doc_policy,
-                   bundle_files=bundle_files, scope=scope)
+                   bundle_files=bundle_files, scope=scope, ocrdb_bundle=bundle)
 
 
 SHORT_TITLE_MAX = 100
@@ -594,6 +599,66 @@ ID_RE = re.compile(r"\A[A-Z]{2,8}-\d{3,}\Z")  # {2,8}: real agents emit e.g. STR
 # mode-gated, severity-only soft downgrade with a secrets carve-out.
 DOC_PATH_GLOBS = ["docs/*", "specs/*", "*/specs/*", "plans/*", "*/plans/*"]
 
+# The words that name a credential (#487) are `tools.base`'s: the scanner builders ask
+# them of a capture's text before they cut it (#3864), so there is one list.
+names_a_credential = tool_base.names_a_credential
+
+
+def credential_code(bundle, code):
+    """Is `code` one the catalogue files as being about a credential?
+
+    #3863 gate run 1: the doc-tree policy's secret exemption read a finding's title,
+    category and source, and not its code. `SEC-B3A`
+    (embedded-credential-or-api-key-in-repo) titled "Live AWS access key in deployment
+    guide" holds none of the words, so it was downgraded to INFO and passed the gate.
+
+    The set is DERIVED from the catalogue, by the words above, and listed nowhere: a
+    code is in it when its catalogue NAME holds one of the words
+    (`hardcoded-secret-heuristic-flag`), or the name of the CATEGORY the catalogue
+    files it under does (`secrets-handling`). So a code a later catalogue adds under
+    either is in the set without a change here. The words are the title's words, so
+    the set is as wide as they are: it holds `csrf-missing-token-protection` too, which
+    a title would have matched anyway. Too wide keeps a severity; too narrow passes a
+    gate. A code the catalogue does not hold, a fallback code and no code at all are
+    not in it.
+
+    #3868 gate run 2: WHAT CANNOT BE READ COUNTS AS A CREDENTIAL. The set is read off
+    two names, and a catalogue whose entry for `SEC-B3A` had no name, or a null one,
+    or a number, and whose category was gone the same way, said "not a credential"
+    of a code that is one. So a code is in the set unless the catalogue says, in
+    words, what it is about and those words name no credential:
+
+    - no catalogue at all, for any code;
+    - a domain the catalogue holds but whose entries cannot be read;
+    - an entry with no name, or one that is not text or is blank, or no category
+      that is text and not blank.
+    """
+    if not isinstance(code, str) or not code:
+        return False
+    if not isinstance(bundle, dict):
+        return True
+    domain = ocrdb.domain_of(code)
+    domains = bundle.get("domains")
+    if not isinstance(domains, dict):
+        return True
+    if not domain or domain not in domains:
+        return False                    # a domain the catalogue does not hold
+    held = domains[domain]
+    entries = held.get("entries") if isinstance(held, dict) else None
+    if not isinstance(entries, dict):
+        return True
+    if code not in entries:
+        return False                    # a fallback code, or one it does not hold
+    name, category = ocrdb.code_name(bundle, code), ocrdb.category_of(bundle, code)
+    # A name of nothing but spaces says nothing either.
+    if not (name and name.strip() and category and category.strip()):
+        return True
+    return names_a_credential(name) or names_a_credential(category)
+
+
+LOAD = ocrdb.LOAD      # `bundle=LOAD`: read the vendored catalogue (None is "no catalogue")
+
+
 def _regular_file_in_tree(root, path):
     """Does `path` name an existing regular file under `root`, by exactly that
     spelling and through no symlink (#3207)?
@@ -628,7 +693,7 @@ def _regular_file_in_tree(root, path):
 
 
 def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None, root=None,
-                  epss=False):
+                  epss=False, bundle=LOAD):
     """THE list of findings a run judges: (findings, the doc policy's disclosure, the
     CWE catalog the citations were checked against).
 
@@ -670,7 +735,7 @@ def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None,
     catalog = citations.load_cwe_catalog()
     citations.enrich_citations(findings, catalog, epss_enabled=epss)
     doc_policy = apply_doc_severity_policy(findings, security_mode, doc_globs=doc_globs,
-                                           root=root, as_written=as_written)
+                                           root=root, as_written=as_written, bundle=bundle)
     return above_severity_floor(findings, severity), doc_policy, catalog
 
 
@@ -687,13 +752,16 @@ def above_severity_floor(findings, severity):
 
 
 def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None,
-                              as_written=None):
+                              as_written=None, bundle=LOAD):
     """Soft-downgrade code findings under doc-classified paths to INFO (#487).
 
     Standard mode only -- redteam scans docs for planted content at full
     severity, so the policy is a no-op there (returns None = not applied).
     Secret/credential findings keep their severity (a real credential pasted
-    into a plan is the one finding you most want OUT of a doc). Severity is
+    into a plan is the one finding you most want OUT of a doc): one whose title,
+    category or source holds a credential word (`names_a_credential`), and one whose
+    code the catalogue files as being about a credential (`credential_code`), whatever
+    its title says. `bundle` is that catalogue; by default the vendored one. Severity is
     never rewritten upward; the downgrade is recorded on the finding
     (doc_policy.downgraded_from) and disclosed in the returned summary, never
     silent. Mutates findings in place.
@@ -726,6 +794,7 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
     globs = doc_globs or DOC_PATH_GLOBS
     downgraded = not_a_doc_file = 0
     examples: list[dict[str, str]] = []
+    catalogue = LOAD
     for f in findings:
         if not isinstance(f, dict):
             continue
@@ -734,22 +803,65 @@ def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None
         if not path or not any(fnmatch.fnmatch(path, g) for g in globs):
             continue
         sev = str(f.get("severity", "")).upper()
-        if sev in ("", "INFO"):
+        if not sev:
             continue
         written = as_written.of(f) if as_written is not None else {}
         title, source = f.get("title", ""), f.get("source", "")
         if written.get("credential", tool_base.about_a_credential(
                 f.get("category", ""), title, source)):
             continue
-        if written.get("file") is False or not _regular_file_in_tree(root, path):
+        if f.get("code"):
+            # #3863 gate run 1: and by its CODE, whatever its title says. Read once, and
+            # only when a coded finding under a doc tree is still to be decided.
+            # Gate run 2: a catalogue that cannot be read is an error here, as it is
+            # everywhere, and never "no catalogue". A caller that starts a run reads
+            # it once, refuses the run if it cannot, and passes it in.
+            if catalogue is LOAD:
+                catalogue = ocrdb.load_bundle() if bundle is LOAD else bundle
+            if credential_code(catalogue, f.get("code")):
+                continue
+        names_a_file = (written.get("file") is not False
+                        and _regular_file_in_tree(root, path))
+        if sev == "INFO":
+            # #3863: nothing to downgrade and nothing to disclose, but the policy
+            # governs this finding all the same, and `governed_by_doc_policy` must say so.
+            if names_a_file:
+                f[DOC_TREE_FIELD] = True
+            else:
+                # Gate run 1: counted as the branch below counts it. An INFO at a doc
+                # path that names no file is then held to its code's default, and the
+                # report said nothing of why the policy had not answered.
+                not_a_doc_file += 1
+            continue
+        if not names_a_file:
             not_a_doc_file += 1
             continue
         f["severity"] = "INFO"
         f["doc_policy"] = {"downgraded_from": sev}
+        f[DOC_TREE_FIELD] = True
         downgraded += 1
         if len(examples) < 10:
             examples.append({"file": path, "from": sev})
     return {"downgraded": downgraded, "examples": examples, "not_a_doc_file": not_a_doc_file}
+
+
+# #3863: on every finding `apply_doc_severity_policy` governs, the ones it downgraded
+# and the ones their reviewer already wrote at INFO (those get no `doc_policy` record:
+# nothing was downgraded). Private: `agent_finding` drops every `_` key from an
+# arriving finding, so only the policy sets it, and `report.assemble` removes it.
+DOC_TREE_FIELD = "_doc_tree"
+
+
+def governed_by_doc_policy(finding):
+    """Is this finding's INFO the doc-tree policy's answer (#487)?
+
+    #3863: that INFO says where the file is, not what its reviewer claimed, so the
+    override and range discipline does not hold it to its code's default
+    (`codes._within_range`). It did, and a finding under `docs/` was published at
+    the default again, with `doc_policy.downgraded_from` still on it: with an
+    override object that has no reason on any catalog, and with none on a catalog
+    whose codes have ranges."""
+    return isinstance(finding, dict) and finding.get(DOC_TREE_FIELD) is True
 
 
 def evidence_stats(findings):

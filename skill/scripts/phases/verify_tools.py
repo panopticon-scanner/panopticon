@@ -156,11 +156,14 @@ def _tool_verify_queue(review_root, manifest):
     # built without them asked about findings the report does not carry. The mode,
     # the floor and the root are the ones `synthesize_execute` passes the child
     # (`--security`, `--severity`, `--root`); it passes no `--doc-paths` and no `--epss`.
+    # #3868 gate run 2: one catalog for the policy and for the queue, read here and
+    # refused by name if it cannot be (`runio._load_ocrdb_bundle`).
+    bundle = runio._load_ocrdb_bundle()
     try:
         findings, _doc_policy, _catalog = findings_mod.prepared_list(
             runio._findings_files(review_root), tool_findings,
             manifest.get("security_mode", "standard"), flags.get("severity"),
-            root=review_root)
+            root=review_root, bundle=bundle)
     except ValueError as exc:
         raise runio.DriverError("the run's --severity is not a severity level: %s"
                                 % redact.redact_diagnostic(str(exc), 200)) from exc
@@ -178,7 +181,7 @@ def _tool_verify_queue(review_root, manifest):
     # left so: redacting here would hand the advisor a path that names no file.
     findings = [finding if evidence.is_tool_sourced(finding) else redact.redact_tree(finding)
                 for finding in findings]
-    prepared, _integration = corroborate_mod.prepare_for_queue(findings)
+    prepared, _integration = corroborate_mod.prepare_for_queue(findings, bundle)
     # #18: match synthesize's --max-verify DEFAULT (None = uncapped), not a
     # hardcoded 100. build_verify_queue caps the COMBINED queue and this method
     # only then filters to tool-sourced entries -- so a 100 cap, with agent

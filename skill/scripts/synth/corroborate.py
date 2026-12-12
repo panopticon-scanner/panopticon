@@ -61,7 +61,7 @@ ABSORBED_FIELD = "_absorbed"
 CARRIED_FIELD = "_carried_aggregation"
 
 
-LOAD = object()        # `bundle=LOAD`: read the vendored catalog (None is "no catalog")
+LOAD = ocrdb.LOAD      # `bundle=LOAD`: read the vendored catalog (None is "no catalog")
 
 
 def merge_rank(finding, bundle):

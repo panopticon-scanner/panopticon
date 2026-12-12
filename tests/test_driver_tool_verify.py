@@ -182,6 +182,32 @@ class TestOneListForTheQueueAndTheReport(_ToolVerifyBase):
                          [f["evidence"]["status"] for f in tools])
         self.assertNotIn("tool finding", " ".join(report["summary"]["grade_shortfalls"]))
 
+    def test_the_queue_is_built_from_one_catalogue_or_not_at_all(self):
+        # #3868 gate run 2: the doc-tree policy reads the catalogue now, for a finding
+        # under a credential code, and the queue's merge always did. One read serves
+        # both, and a catalogue that cannot be read is refused by name. Read by the
+        # policy itself, it was taken for no catalogue at all.
+        import scripts.ocrdb as ocrdb
+        # A reviewer's finding under a credential code in a doc file is what makes the
+        # policy consult the catalogue at all.
+        claim = {"title": "Live AWS access key in deployment guide", "description": "d",
+                 "confidence": "CERTAIN", "category": "security", "code": "SEC-B3A",
+                 "severity": "HIGH", "exploit_scenario": "s",
+                 "location": {"file": "docs/guide.md", "line_start": 1}}
+        d = self._tree([_hit("r1", "src/app.py", 10, "HIGH")], agent_findings=[claim],
+                       files=("src/app.py", "docs/guide.md"))
+        manifest = self._manifest()
+        with mock.patch("scripts.ocrdb.load_bundle", wraps=ocrdb.load_bundle) as reads:
+            asked = self._asked(d, manifest)
+        self.assertEqual((1, 1), (len(asked), reads.call_count))
+        for failure, says in ((dict(side_effect=ValueError("cut short")), "OCRDb bundle unreadable"),
+                              (dict(return_value=None), "OCRDb bundle missing")):
+            with self.subTest(says=says):
+                with mock.patch("scripts.ocrdb.load_bundle", **failure) as reads:
+                    with self.assertRaisesRegex(runio.DriverError, says):
+                        self._asked(d, manifest)
+                self.assertEqual(1, reads.call_count)
+
     def test_one_rule_below_and_above_the_floor_is_asked_about_as_the_report_carries_it(self):
         # LOW at line 10 and CRITICAL at line 300: one finding at line 10 with no floor,
         # one at line 300 with it. The driver asked about the first under every floor.

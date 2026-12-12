@@ -338,6 +338,7 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
         f.pop("_group", None)
         f.pop(grading_mod.GROUP_WEIGHT, None)
         f.pop(evidence_mod.CELL_DOMAIN_FIELD, None)
+        f.pop(findings_mod.DOC_TREE_FIELD, None)     # #3863
         f.pop("_repo_root", None)
         f.pop(advisory_groups.GROUP_FIELD, None)
         # #3748: the advisory a row is counted as, published. Only the grouping's own

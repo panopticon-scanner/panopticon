@@ -86,6 +86,10 @@ def load_bundle(path=None):
     return data
 
 
+#: `bundle=LOAD`: read the vendored catalog (None is "no catalog"). The one sentinel,
+#: for every function that takes the catalog or reads it (#3868 gate run 2).
+LOAD = object()
+
 #: What an entry point says of a bundle that is not there (#3741). The catalog ships
 #: with the skill, so its absence is a broken install, and a run without it checks no
 #: finding's code: it completed certified with only `meta.ocrdb_version: null` to show.
@@ -456,6 +460,16 @@ def domain_ceiling(bundle, code):
     domain = domain_of(code)
     ceiling = DOMAIN_CEILINGS.get(domain) if domain else None
     return (domain, ceiling) if ceiling else None
+
+
+def code_name(bundle, code):
+    """The catalog's name for a real entry ('SEC-B3A' ->
+    'embedded-credential-or-api-key-in-repo'), or None: a fallback code, or one the
+    bundle has no entry for, has no name."""
+    if not validate_code(bundle, code):
+        return None
+    name = _safe_get_dict(_entries_for(bundle, domain_of(code)), code).get("name")
+    return name if isinstance(name, str) and name else None
 
 
 def default_severity(bundle, code):
