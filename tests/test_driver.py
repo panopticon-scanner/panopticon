@@ -23,6 +23,7 @@ import scripts.driver as driver
 import scripts.phases.run_artifacts as run_artifacts
 import scripts.first_contact as first_contact
 import scripts.inert as inert
+import scripts.ocrdb as ocrdb
 import scripts.host_disclosure as host_disclosure
 import scripts.run_manifest as run_manifest
 import scripts.safe_glob as safe_glob
@@ -1016,3 +1017,206 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertFalse(os.path.exists(runio._pano(d, "tree-baseline.txt")))
         driver.run(self._args(d))                # resume -> should self-heal
         self.assertTrue(os.path.exists(runio._pano(d, "tree-baseline.txt")))
+
+
+class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
+    """#3875, through the REAL driver. Whether a cell gets an advisor was decided on
+    the severity its reviewer CLAIMED, and the report publishes the one the range
+    discipline leaves (`synth.codes.severity_after_discipline`). So a claim below its
+    code's default, with no valid override, was raised after the verify phase had
+    passed it by: published CRITICAL with nobody asked, in a run that called itself
+    certified. The gates score on the higher of the two now (`score_gate`)."""
+    _repo = TestDriverCLIAndEndToEnd._repo
+    _args = TestDriverCLIAndEndToEnd._args
+    _inject_scouts = TestDriverCLIAndEndToEnd._inject_scouts
+    _inject_review = TestDriverCLIAndEndToEnd._inject_review
+
+    @staticmethod
+    def _with_ranges():
+        """A catalog in which every code has a `severity_range`: the OCRDb 0.7.0
+        development cut. The shipped one has none."""
+        path = os.path.join(os.path.dirname(__file__), "fixtures", "ocrdb-0.7.0-dev.json")
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    @contextlib.contextmanager
+    def _catalog(self, bundle):
+        """Run on `bundle` as the run's catalog; None is the shipped one, untouched.
+
+        The driver reads its catalog in this process and synthesis reads it in a
+        child. For a catalog that is not the shipped file the child's work is done
+        here instead, `synthesize.main` on the child's own arguments, so that every
+        reader of the run has the same one."""
+        if bundle is None:
+            yield
+            return
+        import types
+        import scripts.synthesize as synthesize
+        from scripts.phases import child
+        launch = child._run_child
+
+        def run(cmd, review_root, phase, timeout=None):
+            if phase != "synthesize":
+                return launch(cmd, review_root=review_root, phase=phase, timeout=timeout)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = synthesize.main(cmd[2:])
+            return types.SimpleNamespace(returncode=status, stdout=out.getvalue(),
+                                         stderr=err.getvalue())
+
+        with mock.patch.object(ocrdb, "load_bundle", lambda path=None: bundle), \
+                mock.patch.object(child, "_run_child", run):
+            yield
+
+    def _land_claim(self, root, code, severity, override=ABSENT):
+        """One cell lands one claim under `code`, at `severity` as its reviewer wrote
+        it and with `override` as its `severity_override`; the rest land empty."""
+        req = runio._load_json(runio._pano(root, "dispatch-request.json"))
+        if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
+            return False
+        run_id = run_manifest.load_manifest(root)["run_id"]
+        for i, entry in enumerate(req["entries"]):
+            group, domain = os.path.basename(entry["out_file"])[len("findings-"):-len(".json")].rsplit("-", 1)
+            claim = {"domain": domain, "code": code, "severity": severity, "title": "the claim",
+                     "description": "d", "source_role": "domain_panel",
+                     "location": {"file": "src/app.py", "line_start": 1}}
+            if override is not ABSENT:
+                claim["severity_override"] = override
+            runio._write_json(entry["out_file"], {"findings": [] if i else [claim], "_panopticon": {
+                "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
+        return True
+
+    def _answer(self, root, answers):
+        """Answer the verify round that is on the table. `answers` maps a stage,
+        "primary" or "backup", to the verdict its advisor gives every claim of the
+        cell; None is an advisor that names no claim. Returns the stages asked."""
+        from scripts.phases import review
+        req = runio._load_json(runio._pano(root, "dispatch-request.json"))
+        if not (isinstance(req, dict) and req.get("checkpoint") == "verify"):
+            return []
+        manifest = run_manifest.load_manifest(root)
+        asked = []
+        for entry in req["entries"]:
+            stem = os.path.basename(entry["out_file"])[len("verdicts-"):-len(".json")]
+            stage = "backup" if stem.endswith("-backup") else "primary"
+            group, domain = (stem[:-len("-backup")] if stage == "backup" else stem).rsplit("-", 1)
+            cell = review._load_cell_findings(root, manifest, group, domain) or []
+            verdicts = [{"finding_id": f["id"], "reasoning": "r", "verdict": answers[stage]}
+                        for f in cell if answers.get(stage)]
+            runio._write_json(entry["out_file"], {"verdicts": verdicts, "_panopticon": {
+                "run_id": manifest["run_id"], "role": "domain_advisor", "domain": domain,
+                "group": group, "stage": stage}})
+            asked.append(stage)
+        return asked
+
+    def _drive(self, code, severity, answers, bundle=None, fail_on="critical", override=ABSENT):
+        """Run the driver to completion over one claim. Returns (the report, every
+        advisor stage asked, in order)."""
+        with self._catalog(bundle):
+            d = self._repo()
+            args = self._args(d, "--no-tools", "--fail-on", fail_on)
+            status, asked = driver.run(args), []
+            for _ in range(25):
+                if status["status"] != "checkpoint":
+                    break
+                self._inject_scouts(d)
+                if status["checkpoint"] == "review" and not self._land_claim(
+                        d, code, severity, override):
+                    self._inject_review(d)
+                asked += self._answer(d, answers)
+                status = driver.run(args)
+            self.assertEqual(status["status"], "complete", status.get("message"))
+            return runio._load_json(runio._pano(d, "report.json")), asked
+
+    CONFIRMED = {"primary": "CONFIRMED", "backup": "CONFIRMED"}
+
+    @staticmethod
+    def _published(report):
+        finding = only(report["findings"])
+        return (finding["severity"], finding["evidence"]["status"],
+                finding.get("backup_confirmed"))
+
+    def test_a_claim_under_a_critical_default_is_put_to_both_advisors(self):
+        """The issue's first row. `SEC-A2A` filed LOW with no override is published
+        CRITICAL where there are ranges. No advisor was asked, the gate PASSED and the
+        coverage was certified."""
+        report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, self._with_ranges())
+        self.assertEqual(["primary", "backup"], asked)
+        self.assertEqual(("CRITICAL", "advisor_confirmed", True), self._published(report))
+        self.assertEqual("FAIL", report["summary"]["gate"])
+
+    def test_one_that_no_advisor_answers_is_not_certified(self):
+        """The same row, the advisor silent: owed an answer and without one, so the run
+        is INCONCLUSIVE and says its coverage is not certified. It was PASS, certified."""
+        report, asked = self._drive("SEC-A2A", "LOW", {}, self._with_ranges())
+        self.assertEqual({"primary"}, set(asked))
+        self.assertEqual(("CRITICAL", "unverified", None), self._published(report))
+        self.assertEqual(("INCONCLUSIVE", False),
+                         (report["summary"]["gate"], report["summary"]["coverage_certified"]))
+
+    def test_a_claim_under_a_high_default_is_put_to_an_advisor(self):
+        """The second row. `SEC-A1A` filed LOW is published HIGH: asked about, and it
+        gates where HIGH gates. One HIGH is under the backup's floor."""
+        for fail_on, gate in (("critical", "PASS"), ("high", "FAIL")):
+            with self.subTest(fail_on=fail_on):
+                report, asked = self._drive("SEC-A1A", "LOW", self.CONFIRMED,
+                                            self._with_ranges(), fail_on)
+                self.assertEqual(["primary"], asked)
+                self.assertEqual(("HIGH", "advisor_confirmed", None), self._published(report))
+                self.assertEqual(gate, report["summary"]["gate"])
+
+    def test_a_confirmed_medium_under_a_critical_default_gets_its_second_opinion(self):
+        """The third row. `SEC-A2A` filed MEDIUM and confirmed by one advisor is
+        published CRITICAL and failed the gate. The backup round never ran: MEDIUM
+        confirmed once is under its floor."""
+        report, asked = self._drive("SEC-A2A", "MEDIUM", self.CONFIRMED, self._with_ranges())
+        self.assertEqual(["primary", "backup"], asked)
+        self.assertEqual(("CRITICAL", "advisor_confirmed", True), self._published(report))
+        self.assertEqual("FAIL", report["summary"]["gate"])
+
+    def test_the_second_opinion_can_reject_it(self):
+        """And what the second opinion is for: the backup REJECTS, and the claim is
+        discarded. On one advisor's word it failed the run."""
+        report, asked = self._drive("SEC-A2A", "MEDIUM",
+                                    {"primary": "CONFIRMED", "backup": "REJECTED"},
+                                    self._with_ranges())
+        self.assertEqual(["primary", "backup"], asked)
+        self.assertEqual([], report["findings"])
+        discarded = only(report["discarded_claims"])
+        self.assertEqual(("SEC-A2A", "rejected"),
+                         (discarded["code"], discarded["evidence"]["status"]))
+        self.assertEqual("PASS", report["summary"]["gate"])
+
+    def test_a_claim_the_report_lowers_is_asked_about_as_before(self):
+        """The higher of the two, never the published alone: nothing that was verified
+        stops being verified. `COD-A1A` filed CRITICAL with no override is published
+        MEDIUM where there are ranges, and still gets both advisors."""
+        report, asked = self._drive("COD-A1A", "CRITICAL", self.CONFIRMED, self._with_ranges())
+        self.assertEqual(["primary", "backup"], asked)
+        self.assertEqual(("MEDIUM", "advisor_confirmed", True), self._published(report))
+        self.assertEqual("PASS", report["summary"]["gate"])
+
+    def test_on_the_shipped_catalog_an_override_with_no_reason_is_asked_about(self):
+        """What this changes with no ranges, on the shipped catalog and through the
+        real child. There only an override that gives no reason moves a severity: it
+        is dropped and the claim goes to its code's default. `SEC-A2A` filed LOW that
+        way was published CRITICAL, unverified, with nobody asked, and PASSED."""
+        self.assertIsNone(ocrdb.severity_range(ocrdb.load_bundle(), "SEC-A2A"))
+        for override in ({}, {"from": "CRITICAL", "to": "LOW"}):
+            with self.subTest(override=override):
+                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, override=override)
+                self.assertEqual(["primary", "backup"], asked)
+                self.assertEqual(("CRITICAL", "advisor_confirmed", True),
+                                 self._published(report))
+                self.assertEqual("FAIL", report["summary"]["gate"])
+
+    def test_on_the_shipped_catalog_nothing_else_is_asked_that_was_not(self):
+        """With no ranges a claim below its default stands as filed, with or without a
+        reason, and is below the gate as it was: nobody is asked."""
+        for override in (ABSENT, {"reason": "test-or-fixture-scope: only the fixture's file"}):
+            with self.subTest(override=override):
+                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, override=override)
+                self.assertEqual([], asked)
+                self.assertEqual(("LOW", "unverified", None), self._published(report))
+                self.assertEqual(("PASS", True), (report["summary"]["gate"],
+                                                  report["summary"]["coverage_certified"]))

@@ -271,17 +271,25 @@ class Owed:
     asked about its id (`Scope.asked` is True). A record that cannot say changes
     nothing: the score stands. A finding loaded from no cell file keeps the older
     rule (`plan._finding_owed_verification`, on its declared cell): a matrix finding
-    is owed when that cell is engaged, and any other finding always is."""
+    is owed when that cell is engaged, and any other finding always is.
 
-    def __init__(self, loaded, scope=None):
+    #3875: the gate is scored as the verify phase scores it (`score_gate`), on the
+    higher of the severity claimed and the one the report would publish, against
+    `bundle`: the run's catalog (left out, the vendored one is read; None is no
+    catalog). Scored as claimed, a `SEC-A2A` filed LOW owed nothing and was
+    published CRITICAL in a run that called itself certified."""
+
+    def __init__(self, loaded, scope=None, bundle=ocrdb.LOAD):
+        if bundle is ocrdb.LOAD:
+            bundle = ocrdb.load_bundle()
         by_cell: dict[tuple, list] = {}
         for finding in loaded:
             cell = evidence_mod.finding_cell(finding)
             if cell is not None:
                 by_cell.setdefault(cell, []).append(finding)
         self.cells = {cell for cell, claims in by_cell.items()
-                      if score_gate.should_engage_primary(claims)}
-        self.declared = plan_mod.engaged_matrix_cells(loaded)
+                      if score_gate.should_engage_primary(claims, bundle)}
+        self.declared = plan_mod.engaged_matrix_cells(loaded, bundle)
         self.scope = scope
 
     def __call__(self, finding):
@@ -395,9 +403,9 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
     finding); built here when not given. `published` gives the rank a finding is
     finally published at (`Published`); with none given, severity returns nothing."""
     holders = {} if holders is None else holders    # none given: each by its own cell
-    if owed is None:
-        owed = Owed(loaded_findings(findings), fs.scope)
     bundle = published.bundle if published is not None else corroborate_mod.LOAD
+    if owed is None:
+        owed = Owed(loaded_findings(findings), fs.scope, bundle)
     queue_ids = {id(e["finding"]): e["queue_id"] for e in queue}
     taken = {e["queue_id"] for e in queue}
     slots = _group_slots(queue)
@@ -585,7 +593,7 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
     return len(claims), sum(claims.values())
 
 
-def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
+def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None, bundle=ocrdb.LOAD):
     """Bind and apply answers, measuring engagement before any verdict mutates it.
     `merged` is each (member, survivor) dedupe merged; `owed` says whether a finding
     was owed an answer (`Owed`, `_owed_unanswered`)."""
@@ -599,9 +607,13 @@ def _bind_verdicts(fs, findings, queue, holders, merged=(), owed=None):
     # scores the raw per-cell list -- see engaged_matrix_cells's docstring. It is
     # the verify-matrix disclosure's; what the run OWES is scored on every loaded
     # finding, by the cell it was loaded from (`Owed`).
-    engaged_cells = plan_mod.engaged_matrix_cells(findings)
+    # #3875: `bundle` is the run's catalog, which both are scored against.
+    if bundle is ocrdb.LOAD:
+        bundle = ocrdb.load_bundle()
+    engaged_cells = plan_mod.engaged_matrix_cells(findings, bundle)
     if owed is None:
-        owed = Owed(list(findings) + [member for member, _survivor in merged], fs.scope)
+        owed = Owed(list(findings) + [member for member, _survivor in merged], fs.scope,
+                    bundle)
     # #1475: verdict files that EXIST for a cell but cannot be bound to it (the
     # finding_id echo names a different finding, or none at all). Collected
     # separately because they are the opposite failure from `unanswered`: an
@@ -1065,7 +1077,7 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
     holders = asked_cells(held, fs.scope)
     # Round 2 of the #3711 review: what the run owes is scored on every loaded
     # finding, and each merge is remembered so the accounting can see through it.
-    owed = Owed(loaded_findings(findings), fs.scope)
+    owed = Owed(loaded_findings(findings), fs.scope, ocrdb_bundle)
     # (A member that comes back is queued as well. It is one claim either way.)
     merged = [(member, survivor) for survivor in findings
               for member in survivor.get(corroborate_mod.ABSORBED_FIELD) or ()]
@@ -1084,7 +1096,7 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
     # (including those cut by --max-verify): nothing between here and the
     # assignment site mutates an identity field on them.
     pre_verdict_fps = {id(f): evidence_mod.finding_fingerprint(f) for f in findings}
-    matches = _bind_verdicts(fs, findings, queue, holders, merged, owed)
+    matches = _bind_verdicts(fs, findings, queue, holders, merged, owed, ocrdb_bundle)
     verify_matrix_cov = _verify_matrix(findings, matches)
     tool_entries = [entry for entry in queue
                     if evidence_mod.is_tool_sourced(entry["finding"])]
