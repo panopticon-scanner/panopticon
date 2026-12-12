@@ -107,6 +107,12 @@ def _receipt_artifacts_match(entry, batch, receipt, run_id):
                 return False
         return True
     except (OSError, ValueError):
+        # #3881: and nothing wider. A `runio.DriverError` from the acceptance check is
+        # a failure of the run's own reads (a backup reply's check reads the OCRDb
+        # catalog), and says nothing about the artifact. Read as a mismatch here, a
+        # settled entry would be rolled back and its artifact removed because the
+        # catalog could not be read. It goes up, and recovery ends on it by name
+        # before anything is taken back (`loop_setup.resolve`).
         return False
 
 

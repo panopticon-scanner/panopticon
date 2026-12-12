@@ -34,6 +34,17 @@
   - With neither flag a run publishes the same findings, at the same severities and with the
     same verdicts; only the order of its verify queue moves. A scanner's finding is published
     as it was reported, so neither flag reads one differently.
+- **`driver persist` and crash recovery name a catalog they cannot read (#3881).** Since #3875
+  the check of a backup advisor's reply reads the OCRDb catalog. A catalog that could not be
+  read, or was not there, ended `driver persist` in a Python traceback, and a `driver loop`
+  that was recovering a crashed batch the same way.
+  - `driver persist` prints one line, `driver persist: OCRDb bundle unreadable: ...`, and exits
+    2. The reply is not judged: it is not written, not kept as a refused reply, and nothing is
+    charged for it. With the install put right, the same reply is taken.
+  - A resume that is recovering a crashed batch ends with `status: error` and the same named
+    message, before anything is taken back: the crash record, the ledger and the settled
+    artifacts are as they were, and the next resume recovers as it would have.
+  - It needs a broken install, and it was never a silent skip.
 - **The OCRDb catalog is 0.7.0 (#3856).** `skill/reference/ocrdb-0.7.0.json` is the release
   asset, byte for byte, in place of 0.6.0. It has 457 codes, 59 more than before, among them the
   new area `COD-H`. Every code now has a `severity_range` and `criteria`, and every domain, area

@@ -1338,3 +1338,75 @@ class TestTheImportRunsOneWay(unittest.TestCase):
 
     def test_rejected_replies_imports_persist(self):
         self.assertIn("scripts.phases.persist", _imported_modules(rejected_replies))
+
+
+class TestDriverPersistNamesACatalogItCannotRead(TestBackupCellFixture):
+    """#3881. Since #3875 the check of a backup reply reads the OCRDb catalog: the
+    backup round's scope is scored against it (`persist._verify_claims`). A catalog
+    that cannot be read ended `driver persist` in a traceback. It is a refusal by
+    name now, in one line, and the reply is neither written nor lost."""
+
+    def setUp(self):
+        super().setUp()
+        # A run of ours, with its manifest on disk: `driver persist` makes first
+        # contact, and reads the run's own folder.
+        import scripts.driver as driver
+        from tests._test_helpers import our_manifest
+        self.driver = driver
+        driver.run_manifest.write_manifest(self.root, our_manifest(self.root, {
+            "schema_version": 1, "run_id": self.RUN_ID, "host": "claude",
+            "security_mode": "standard", "created": "2026-09-20T00:00:00Z",
+            "review_root": self.root, "target": self.root, "flags": {}}))
+        self.manifest = driver.run_manifest.load_manifest(self.root)
+        os.makedirs(runio._pano(self.root, "verdicts"), exist_ok=True)
+        self._cell()
+        self.assertIsNotNone(verify._verify_backup_execute(
+            self.root, self.manifest, "claude", ocrdb.load_bundle()))
+        (self.entry,) = requests.load_dispatch_request(self.root)["entries"]
+        self.assertEqual("backup", self.entry["stage"])
+        ids = [f["id"] for f in verify._cell_backup_findings(
+            self.root, self.manifest, "G", "SEC")]
+        self.reply = os.path.join(self.root, "reply.json")
+        with open(self.reply, "w", encoding="utf-8") as fh:
+            json.dump({"verdicts": [_advisor_verdict(i) for i in ids],
+                       "_panopticon": {"run_id": self.RUN_ID, "group": "G", "domain": "SEC",
+                                       "role": "domain_advisor", "stage": "backup"}}, fh)
+
+    def _persist(self):
+        import contextlib
+        import io
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            code = self.driver.main(["persist", self.entry["id"], "--file", self.reply,
+                                     self.root])
+        return code, err.getvalue(), out.getvalue()
+
+    def test_an_unreadable_catalog_is_one_named_line_and_not_a_traceback(self):
+        unreadable = ValueError("OCRDb bundle /x/ocrdb.json unreadable: gone")
+        with mock.patch.object(ocrdb, "load_bundle", side_effect=unreadable):
+            code, said, printed = self._persist()
+        self.assertEqual(
+            "driver persist: OCRDb bundle unreadable: OCRDb bundle /x/ocrdb.json unreadable: "
+            "gone\n", said)
+        self.assertEqual((2, ""), (code, printed))
+        # Nothing was written, and nothing was kept as a refused reply: the reply
+        # was never judged.
+        self.assertFalse(os.path.exists(self.entry["out_file"]))
+        self.assertFalse(os.path.isdir(os.path.join(persist.run_dir(self.root),
+                                                    persist.REJECTED_DIR)))
+
+    def test_a_catalog_that_is_not_there_is_named_the_same_way(self):
+        with mock.patch.object(ocrdb, "load_bundle", return_value=None):
+            code, said, _printed = self._persist()
+        self.assertEqual(2, code)
+        self.assertTrue(said.startswith("driver persist: "), said)
+        self.assertEqual(1, said.count("\n"), said)
+        self.assertNotIn("Traceback", said)
+
+    def test_with_the_catalog_back_the_same_reply_is_taken(self):
+        with mock.patch.object(ocrdb, "load_bundle", side_effect=ValueError("gone")):
+            self.assertEqual(2, self._persist()[0])
+        code, said, printed = self._persist()
+        self.assertEqual((0, ""), (code, said))
+        self.assertEqual(os.path.abspath(self.entry["out_file"]), printed.strip())
+        self.assertTrue(persist.is_done(self.entry))
