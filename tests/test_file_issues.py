@@ -221,6 +221,38 @@ def test_main_files_selected_split_records_in_order(tmp_path, monkeypatch, optio
             file_issues.key_for(finding, rejected), "https://example.test/issue/1")
 
 
+def test_main_scrubs_the_title_and_body_before_it_creates_the_issue(tmp_path, monkeypatch):
+    """#3758 row 2. An issue is public and permanent. `title_for` and `body_for` defang
+    links and mentions; they mask no credential and strip no local path. `main()` passes
+    both through `scrub()` on the way to `create()`, and nothing checked that it does: with
+    the raw title and body handed over, every test passed."""
+    token = "ghp_" + "a1B2" * 9
+    here = file_issues.repo_root().rstrip("/")
+    finding = dict(_split_finding("leaky"),
+                   short_title="Token %s committed" % token,
+                   description="The key %s is read in %s/src/leaky.py at start-up."
+                               % (token, here))
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"findings": [finding], "discarded_claims": []}),
+                      encoding="utf-8")
+    # What reaches the scrub really does carry both: the test is not about `title_for`.
+    raw_title = file_issues.title_for(finding)
+    raw_body = file_issues.body_for(finding, report=str(report))
+    assert token in raw_title and token in raw_body and here + "/src/leaky.py" in raw_body
+
+    _load, create, _record, _gh_env, rc = _run_split_main(monkeypatch, report)
+
+    assert rc is None
+    (call,) = create.call_args_list
+    title, body = call.args[0], call.args[1]
+    assert token not in title and token not in body
+    assert token[:12] not in title and token[:12] not in body
+    assert "[REDACTED" in title and "[REDACTED" in body
+    assert here not in body
+    assert "read in src/leaky.py at start-up" in body
+    assert title == file_issues.scrub(raw_title)
+
+
 def test_main_skips_existing_split_record(tmp_path, monkeypatch):
     report, records = _split_report(tmp_path)
     existing = file_issues.key_for(records["rejected-part"], True)

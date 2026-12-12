@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Tests: six guards in redaction and the CI runners are pinned (#3758).** Each guard was
+  right, and removing it left every test green. Tests only; no product code changed.
+  - The fixture runner exits with pytest's exit code: `main()` returning 0 whatever the tests
+    did now fails a test, and so does a script that calls `main()` without exiting by it.
+  - The issue filer hands `create()` a scrubbed title and body: a credential and a local path
+    in a finding are checked on what reaches it.
+  - A stored reply keeps nothing from a private-key header whose END is missing or lies past
+    the scan horizon.
+  - The fixture runner's `run()` raises on a command that fails, so a failed image build stops
+    the run before any test.
+  - A Python version that reported no shard manifest at all is a partition error.
+  - The Bearer rule masks `bearer`, `BEARER` and any other letter case.
 - **Tools image Node closure: the minimatch and glob advisories are out, by two overrides
   (#3891).** Dependabot could fix neither. No scanner version changes: ESLint, the security
   plugin, the TypeScript parser and the SARIF formatter are the releases they were.

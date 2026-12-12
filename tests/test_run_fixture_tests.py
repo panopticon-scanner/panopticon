@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -367,6 +368,84 @@ class TestMain(unittest.TestCase):
                     mock.patch.object(rft, "run_tests", return_value=0):
                 rft.main(["--rebuild"])
         build.assert_called_once()
+
+
+class TestTheRunnersExitCodeIsPytests(unittest.TestCase):
+    """#3758 row 1. `main()` returns what pytest exited with, and the script exits with what
+    `main()` returns. The one test of that path had `run_tests` answer 0, so a `main()` that
+    always returned 0 passed it: the fixture runner would exit 0 on failing adapter tests,
+    and CI would be green."""
+
+    def _main(self, pytest_exit, *argv):
+        with tempfile.TemporaryDirectory() as d:
+            manifest = Path(d) / "manifest.json"
+            manifest.write_text(json.dumps({"fixtures": [
+                {"name": "rust", "language": "rust", "path": "/opt/f/rust"}]}))
+            with mock.patch.object(rft, "MANIFEST", manifest), \
+                    mock.patch.object(rft, "docker_available", return_value=True), \
+                    mock.patch.object(rft, "image_exists", return_value=True), \
+                    mock.patch.object(rft, "check_fixtures", return_value=(["rust"], [])), \
+                    mock.patch.object(rft, "run_tests", return_value=pytest_exit) as ran, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                code = rft.main(list(argv))
+        return code, ran, out.getvalue()
+
+    def test_main_returns_the_code_pytest_exited_with(self):
+        # 1: tests failed. 2: interrupted. 5: no tests collected. 124: the run timed out.
+        for pytest_exit in (1, 2, 5, 124, 137, 0):
+            with self.subTest(pytest_exit=pytest_exit):
+                code, ran, printed = self._main(pytest_exit)
+                self.assertEqual(pytest_exit, code)
+                ran.assert_called_once_with(rft.DEFAULT_IMAGE, None)
+                self.assertIn("pytest exit code: %d" % pytest_exit, printed)
+
+    def test_the_script_exits_with_what_main_returns(self):
+        """The last line of the file: `raise SystemExit(main())`. A bare `main()` there
+        would leave the process at 0 whatever the tests did."""
+        import ast
+        with open(rft.__file__, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        guards = [node for node in tree.body if isinstance(node, ast.If)
+                  and ast.unparse(node.test) == "__name__ == '__main__'"]
+        # The first is the bootstrap that puts skill/ on the path; the last is the entry.
+        self.assertIs(tree.body[-1], guards[-1])
+        self.assertEqual(["raise SystemExit(main())"],
+                         [ast.unparse(node) for node in guards[-1].body])
+
+
+class TestAFailedCommandStopsTheRun(unittest.TestCase):
+    """#3758 row 4. `run()` passes `check=True`, so a command that exits non-zero raises. It
+    is what runs the image build. With `check=False` a failed build returned quietly, and the
+    run went on to test whatever image was there before."""
+
+    def test_a_command_that_exits_non_zero_raises(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            done = rft.run([sys.executable, "-c", "raise SystemExit(0)"])
+            self.assertEqual(0, done.returncode)
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                rft.run([sys.executable, "-c", "raise SystemExit(3)"])
+        self.assertEqual(3, caught.exception.returncode)
+
+    def test_a_failed_image_build_stops_the_run_before_any_test(self):
+        # The build's own argv, with `docker` replaced by an interpreter that cannot run it:
+        # `python build ...` exits 2, as a failed `docker build` exits non-zero.
+        with tempfile.TemporaryDirectory() as d:
+            manifest = Path(d) / "manifest.json"
+            manifest.write_text(json.dumps({"fixtures": []}))
+            with mock.patch.object(rft, "MANIFEST", manifest), \
+                    mock.patch.object(rft, "docker_available", return_value=True), \
+                    mock.patch.object(rft, "image_exists", return_value=False), \
+                    mock.patch.object(rft, "_docker_bin", return_value=sys.executable), \
+                    mock.patch.object(rft, "check_fixtures", return_value=([], [])) as checked, \
+                    mock.patch.object(rft, "run_tests", return_value=0) as ran, \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    rft.main([])
+        self.assertNotEqual(0, caught.exception.returncode)
+        self.assertEqual("build", caught.exception.cmd[1])
+        checked.assert_not_called()
+        ran.assert_not_called()
 
 
 class TestCheckFixturesInjection(unittest.TestCase):

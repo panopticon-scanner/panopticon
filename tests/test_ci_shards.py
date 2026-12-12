@@ -103,6 +103,20 @@ class ThePartitionTest(unittest.TestCase):
         self.assertIn("python 3.15: 1 unexpected manifest(s)", errors)
         self.assertIn("1 manifest(s) name no python version", errors)
 
+    def test_a_version_that_reported_no_manifest_at_all_is_an_error(self):
+        """#3758 row 5. A version whose every job failed to upload leaves no manifest. That is
+        the case the count check must not skip: with `if legs and len(legs) != count`, a
+        version that ran nothing was reported as a partition that holds."""
+        self.assertEqual(["python 3.12: 0 manifest(s), expected 4"],
+                         ci_shards.partition_errors({}, {"3.12": 4}))
+        errors = ci_shards.partition_errors(_version("3.11"), EXPECT)
+        self.assertIn("python 3.12: 0 manifest(s), expected 4", errors)
+        self.assertEqual([], [e for e in errors if e.startswith("python 3.11")])
+        # ...and for every version when nothing at all came back.
+        self.assertEqual(["python 3.11: 0 manifest(s), expected 3",
+                          "python 3.12: 0 manifest(s), expected 4"],
+                         ci_shards.partition_errors({}, EXPECT))
+
     def test_a_long_list_is_quoted_short(self):
         many = ["t.py::%03d" % i for i in range(20)]
         manifests = {"3.12-g1": _m(many[:10], collected=many),
