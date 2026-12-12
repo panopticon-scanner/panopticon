@@ -941,9 +941,21 @@ The differences between the files are deliberate:
   `--require-hashes` turns a missing dependency into a loud install-time failure instead.
 
 The tools image's Node closure is pinned the same way but by npm: `tools-image/node/package.json`
-is the declared list and `tools-image/node/package-lock.json` the 139-package closure, regenerated
+is the declared list and `tools-image/node/package-lock.json` the 131-package closure, regenerated
 with `npm install --package-lock-only --ignore-scripts`. The image installs it with
 `npm ci --ignore-scripts`, which fails rather than resolving anything if the two disagree.
+
+`package.json` carries two `overrides`, and each keeps an advisory out of the closure (#3891):
+
+- `minimatch`, held at one fixed release for every package that asks for any `minimatch`. Move it
+  when an advisory names the held release.
+- `flat-cache` 4.0.1, the release ESLint 10's own `file-entry-cache` already uses. The SARIF
+  formatter depends on ESLint 8 and so nests a copy of it, whose `file-entry-cache` 6 asks for
+  `flat-cache` 3, which needs `rimraf` 3 and through it `glob` 7. Nothing runs that nested ESLint:
+  the formatter takes `eslint` from the CLI that loaded it (`require.main.require`), and the
+  adapter does not use the formatter. The override removes `rimraf`, `glob` and six more packages
+  from what the image installs. Drop it when the formatter no longer nests ESLint 8; a test fails
+  then and says so.
 
 `tests/test_workflow_allowlist.py` is the intentionally small structural check on GitHub Actions:
 it YAML-parses every workflow, requires each `uses:` reference to carry a 40-hex commit SHA,

@@ -342,6 +342,52 @@ class TestRegistryClosuresArePinned(unittest.TestCase):
                 "the Dockerfile claims %s %s; the committed closure has %d"
                 % (found[0], what, real))
 
+    def _node_closure(self):
+        node = os.path.join(ROOT, "tools-image", "node")
+        with open(os.path.join(node, "package.json"), encoding="utf-8") as fh:
+            declared = json.load(fh)
+        with open(os.path.join(node, "package-lock.json"), encoding="utf-8") as fh:
+            packages = {path: row for path, row in json.load(fh)["packages"].items() if path}
+        return declared, packages
+
+    @staticmethod
+    def _named(packages, name):
+        """Every copy of `name` in the closure, nested ones included, by lock path."""
+        return {path: row for path, row in packages.items()
+                if path.rsplit("node_modules/", 1)[-1] == name}
+
+    def test_no_glob_or_rimraf_is_installed(self):
+        """#3891, GHSA-c6wh-w8c3-cv3g: every glob up to 14.0.5. It came in through `rimraf` 3,
+        which only `flat-cache` 3 asked for. The `flat-cache` override takes both out, with the
+        six packages only they needed. (tests/test_dockerfile.py pins the overrides themselves
+        and that nothing depends on either package.)"""
+        _declared, packages = self._node_closure()
+        for name in ("glob", "rimraf", "inflight", "once", "wrappy", "fs.realpath", "inherits",
+                     "path-is-absolute"):
+            with self.subTest(name=name):
+                self.assertEqual({}, self._named(packages, name))
+        ((path, row),) = self._named(packages, "flat-cache").items()
+        self.assertEqual(("node_modules/flat-cache", "4.0.1"), (path, row["version"]))
+        self.assertNotIn("rimraf", row.get("dependencies", {}))
+
+    def test_the_flat_cache_override_is_still_needed(self):
+        """What asks for `flat-cache` 3 is the ESLint 8 the SARIF formatter nests. Nothing runs
+        it: the formatter takes `eslint` from the CLI that loaded it. When the formatter stops
+        nesting it, nothing asks for `flat-cache` 3 and the override has no work left: this
+        fails then, and the override should go."""
+        _declared, packages = self._node_closure()
+        askers = sorted(path for path, row in packages.items()
+                        if str(row.get("dependencies", {}).get("flat-cache", "")).startswith("^3"))
+        self.assertEqual(
+            ["node_modules/@microsoft/eslint-formatter-sarif/node_modules/file-entry-cache"],
+            askers, "nothing in the closure asks for flat-cache 3 any more: drop the override "
+                    "from tools-image/node/package.json and regenerate the lock file")
+        nested = packages["node_modules/@microsoft/eslint-formatter-sarif/node_modules/eslint"]
+        self.assertTrue(nested["version"].startswith("8."), nested["version"])
+        # The ESLint the image runs asks for the release the override names.
+        self.assertEqual("^4.0.0", packages["node_modules/file-entry-cache"]["dependencies"]
+                         ["flat-cache"])
+
     def test_the_lockfile_pins_every_package_by_integrity(self):
         with open(os.path.join(ROOT, "tools-image", "node",
                                "package-lock.json"), encoding="utf-8") as fh:

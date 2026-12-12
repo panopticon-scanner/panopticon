@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Tools image Node closure: the minimatch and glob advisories are out, by two overrides
+  (#3891).** Dependabot could fix neither. No scanner version changes: ESLint, the security
+  plugin, the TypeScript parser and the SARIF formatter are the releases they were.
+  - `minimatch` 11.0.9 -> 11.0.10 (GHSA-3924-r96c-gp9w, low), by moving the override this repo
+    already holds it with. The closure does not grow: 11.0.9 needed the same two packages.
+  - `glob` 7.2.3 is no longer installed (GHSA-c6wh-w8c3-cv3g, medium). It came in through
+    `rimraf` 3, which only `flat-cache` 3 asked for, and that came from the ESLint 8 the SARIF
+    formatter nests, not from the ESLint 10 the image runs. A `flat-cache` override to 4.0.1,
+    the release ESLint 10 already uses, takes `rimraf`, `glob` and six more packages out. The
+    closure is 131 packages, from 140. Nothing runs the nested ESLint 8: the formatter takes
+    `eslint` from the CLI that loaded it, and the adapter does not use the formatter. This also
+    closes the limit #3419 accepted, that `glob` 7 throws on wildcard patterns under
+    `minimatch` 11: the one path that could reach it is no longer installed.
+  - ESLint through the old and the new closure gives byte-identical output on the JavaScript
+    fixture and on a small JavaScript and TypeScript sample, in the adapter's JSON format and
+    through the SARIF formatter. `npm audit` reports 7 vulnerable packages before and none after.
 - **An effort in a model override is refused on a host that reads none, and `setup --reset`
   clears the settings copies (#3897).** Two leftovers from #3893. Neither changes a Claude, Codex
   or agy run.

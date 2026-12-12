@@ -309,7 +309,9 @@ class TestDockerfilePhase1(unittest.TestCase):
             item = locked["node_modules/" + package]
             self.assertEqual(item["version"], version)
             self.assertTrue(item["integrity"].startswith("sha512-"))
-        self.assertEqual(len(locked), 141)
+        # #3891: 131 installed packages and the root project (140 before `rimraf`, `glob`
+        # and seven more left with the `flat-cache` override).
+        self.assertEqual(len(locked), 132)
 
     def test_node_closure_overrides_every_minimatch_to_the_fixed_release(self):
         """#3419: the `^10` dependents' range admits no fixed minimatch, so one override
@@ -317,17 +319,23 @@ class TestDockerfilePhase1(unittest.TestCase):
 
         #3819: 11.0.9 is past both advisories on the 11 line: the quadratic compile
         (GHSA-cf2h-pxjq-68xw, 11.0.0 to 11.0.6) and `escape()` (GHSA-c859-jr93-m5j4,
-        up to 11.0.7)."""
+        up to 11.0.7).
+
+        #3891: 11.0.10 is past the next one (GHSA-3924-r96c-gp9w, 11.0.6 to 11.0.9). The
+        second override, `flat-cache`, is about `glob`: see the test below."""
         node_root = os.path.join(ROOT, "tools-image", "node")
         with open(os.path.join(node_root, "package.json"), encoding="utf-8") as fh:
             declared = json.load(fh)
         with open(os.path.join(node_root, "package-lock.json"), encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
-        self.assertEqual(declared.get("overrides"), {"minimatch": "11.0.9"})
+        self.assertEqual(declared.get("overrides"),
+                         {"flat-cache": "4.0.1", "minimatch": "11.0.10"})
         minimatches = {path: item.get("version") for path, item in locked.items()
                        if path.endswith("/minimatch")}
-        self.assertTrue(minimatches)
-        self.assertEqual({"11.0.9"}, set(minimatches.values()), minimatches)
+        # One copy, at the top: every package that asks for any minimatch gets it.
+        self.assertEqual({"node_modules/minimatch": "11.0.10"}, minimatches)
+        held = tuple(int(part) for part in declared["overrides"]["minimatch"].split("."))
+        self.assertFalse((11, 0, 6) <= held <= (11, 0, 9), held)
 
     def test_node_closure_locks_cross_spawn_past_the_batch_file_fix(self):
         """#3819: GHSA-ghv9-86vm-4v8m is fixed in 7.1.0. Both dependents' ranges admit
@@ -340,8 +348,14 @@ class TestDockerfilePhase1(unittest.TestCase):
         self.assertTrue(versions)
         self.assertEqual({}, {path: v for path, v in versions.items() if v < (7, 1, 0)})
 
-    def test_minimatch_11_glob_7_limit_stays_in_the_formatter_cache_path(self):
-        """#3419: glob 7 magic patterns are incompatible with minimatch 11."""
+    def test_the_minimatch_11_glob_7_limit_is_gone_with_glob_7(self):
+        """#3419: glob 7 magic patterns are incompatible with minimatch 11. That limit was
+        accepted because one path could reach it: the SARIF formatter's nested ESLint 8, through
+        `flat-cache` 3 and `rimraf` 3, when it deletes a cache.
+
+        #3891: `glob` 7 also carries GHSA-c6wh-w8c3-cv3g, so the path is closed, not confined.
+        A `flat-cache` override to 4.0.1 (which has no `rimraf`) takes `rimraf` and `glob` out
+        of the closure. Nothing depends on either any more, and neither is installed."""
         lock_path = os.path.join(ROOT, "tools-image", "node", "package-lock.json")
         with open(lock_path, encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
@@ -350,10 +364,17 @@ class TestDockerfilePhase1(unittest.TestCase):
             return {path for path, item in locked.items()
                     if package in item.get("dependencies", {})}
 
-        self.assertEqual({"node_modules/rimraf"}, dependents("glob"))
-        self.assertEqual({
-            "node_modules/@microsoft/eslint-formatter-sarif/node_modules/flat-cache",
-        }, dependents("rimraf"))
+        for package in ("glob", "rimraf"):
+            with self.subTest(package=package):
+                self.assertEqual(set(), dependents(package))
+                self.assertEqual([], [path for path in locked
+                                      if path.rsplit("node_modules/", 1)[-1] == package])
+        self.assertEqual({"node_modules/file-entry-cache",
+                          "node_modules/@microsoft/eslint-formatter-sarif/node_modules/"
+                          "file-entry-cache"}, dependents("flat-cache"))
+        self.assertEqual(["node_modules/flat-cache"],
+                         [path for path in locked if path.endswith("/flat-cache")])
+        self.assertEqual("4.0.1", locked["node_modules/flat-cache"]["version"])
 
 
 class TestFindSecBugsIntegrity(unittest.TestCase):
