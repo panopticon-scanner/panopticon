@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **An argument host's prompt budget is 512 KiB on macOS (#3871, part 1).** kimi and agy take
+  their prompt as one command-line argument, and its budget was 96 KiB everywhere, from Linux's
+  limit on one argument (131,071 bytes). With the OCRDb 0.7.0 catalogue a COD prompt is about
+  95 KB before its first claim, so most COD cells on agy would be refused as `prompt-too-large`.
+  - **macOS has no limit on one argument,** only `ARG_MAX`: 1 MiB for the arguments and the
+    environment together. The budget there is now half of it, 524,288 bytes. Linux and every
+    other platform keep 96 KiB, so on Linux those COD cells are still refused, by name and
+    without a launch, until the second part of #3871.
+  - **Nothing measures the environment at launch.** One that fills the other half of `ARG_MAX`
+    still fails in `execve`, reported as a failed launch.
+  - **The argument budget is no longer the same on every platform,** as #3861 said it was. On
+    macOS an advisor cell for kimi or agy that was cut below 25 claims a part to fit 96 KiB now
+    gets larger parts, up to 25. A cell's `part_size` is still recorded at its first dispatch
+    and kept, so a run resumed on the other platform cuts its parts where it did: parts sized on
+    Linux all launch on macOS, and a part sized on macOS that is over 96 KiB is refused on Linux
+    as `prompt-too-large`, which closes its cell until `--reset`.
+  - claude, codex and gemini read their prompt on stdin and are unchanged.
+
 - **Security: text on its way into a report is redacted before it is cut (#3864).** An older
   fault, in 5.2.0 to 5.4.0.
   `inert_text` bounds text on its way into a report, and most of that text has not been redacted

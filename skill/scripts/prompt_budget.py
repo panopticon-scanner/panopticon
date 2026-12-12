@@ -27,15 +27,33 @@ Pure data and arithmetic: the phases read it as the runners do, and the
 runners package may not be imported by a phase.
 """
 import re
+import sys
 
 ARGV = "argv"
 STDIN = "stdin"
 
-# One argument's limit on Linux is 131,071 bytes, and the budget is the same on
-# every platform, so a run splits its parts alike wherever it is. 96 KiB leaves a quarter of that as
+# One argument's limit on Linux is 131,071 bytes. 96 KiB leaves a quarter of that as
 # headroom: a budget set at the limit itself would make any byte a runner adds
-# between this measurement and the launch a failed launch again.
+# between this measurement and the launch a failed launch again. This is the
+# budget on every platform but macOS.
 ARGV_BUDGET_BYTES = 96 * 1024
+
+# macOS has no limit on one argument. It has one limit, `ARG_MAX` (1,048,576
+# bytes), on the arguments, the environment and their pointer tables together.
+# The budget is half of it (#3871): the other half is for the environment and the
+# rest of the argv (agy's schema is an argument too). Nothing measures those at
+# launch. An environment that fills that half still fails in `execve` with
+# `E2BIG`, reported as a failed launch, as loudly as before #3861.
+#
+# So the argument budget is NOT the same everywhere, and a run splits its parts
+# by the platform it was first dispatched on. A part's size is recorded then and
+# kept (`phases.verify._part_size`), so a run resumed on the other platform cuts
+# its parts where it did; a part sized on macOS that is over the Linux budget is
+# refused there by name (`problem`), never launched.
+MACOS_ARGV_BUDGET_BYTES = 512 * 1024
+
+#: `sys.platform` values that get a budget of their own for an argument.
+_ARGV_BUDGETS_BY_PLATFORM = {"darwin": MACOS_ARGV_BUDGET_BYTES}
 
 # A STATED bound, not a measured limit of any CLI: none documents one. It is
 # here so that "on stdin" does not mean "of any size": a prompt this large is a
@@ -57,6 +75,8 @@ STDIN_BUDGET_BYTES = 1024 * 1024
 #:   8 MiB (`readStdin.ts`, read 2026-12-11), eight times this budget.
 #: - agy: argument. Its help gives stdin one use, `--input-format stream-json`,
 #:   which also changes the envelope; the default `text` format documents none.
+#:   With the OCRDb 0.7.0 catalogue an empty COD prompt is about 95 KB, so on
+#:   Linux most COD cells are refused until #3871's second part.
 #: - kimi: argument. The owner no longer runs it; it keeps the byte split and
 #:   gets no capture.
 CHANNELS = {
@@ -104,9 +124,19 @@ def channel(host):
     return CHANNELS.get(host, ARGV)
 
 
+def platform():
+    """The platform the prompt is launched on: `sys.platform`, behind a name a
+    test can stand in for (#3871)."""
+    return sys.platform
+
+
 def budget(host):
-    """The most bytes one prompt for this host may be."""
-    return _BUDGETS[channel(host)]
+    """The most bytes one prompt for this host may be, on this platform. Only an
+    argument's budget differs by platform."""
+    how = channel(host)
+    if how == ARGV:
+        return _ARGV_BUDGETS_BY_PLATFORM.get(platform(), _BUDGETS[ARGV])
+    return _BUDGETS[how]
 
 
 def size(prompt):

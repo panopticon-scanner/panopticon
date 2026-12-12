@@ -50,6 +50,27 @@ FIXTURES = Path(__file__).parent / "fixtures"
 HELP = FIXTURES / "host-help"
 RUNNERS = {"claude": claude_runner, "codex": codex_runner, "gemini": gemini_runner,
            "kimi": kimi_runner, "agy": agy_runner}
+#: macOS's one limit, on the arguments and the environment together (#3871).
+ARG_MAX_MACOS = 1024 * 1024
+#: The COD menu and criteria of the OCRDb 0.7.0 catalogue, in bytes (#3871's
+#: measurement). The fixture bundle is an earlier, smaller cut of it.
+COD_MENU_0_7_0 = 86839
+
+
+_REAL_PLATFORM = prompt_budget.platform
+
+
+def _on(platform):
+    """Stand on one platform for the budget's choice."""
+    return mock.patch.object(prompt_budget, "platform", return_value=platform)
+
+
+@pytest.fixture(autouse=True)
+def _the_budget_is_linuxs():
+    """Every test here was written against Linux's argument budget, and the
+    owner runs them on macOS too. The #3871 tests stand where they say."""
+    with _on("linux"):
+        yield
 
 
 class TestTheBudget(unittest.TestCase):
@@ -486,6 +507,244 @@ class _Cell(unittest.TestCase):
     def record(self):
         with open(runio._pano(self.root, verify._VERIFY_ATTEMPTS_FILE), encoding="utf-8") as fh:
             return json.load(fh)
+
+
+class TestAnArgumentsBudgetIsThePlatforms(unittest.TestCase):
+    """#3871, part 1: macOS has no limit on one argument, only `ARG_MAX`."""
+
+    def test_macos_gets_half_of_arg_max_and_everything_else_keeps_96_kib(self):
+        self.assertEqual(512 * 1024, prompt_budget.MACOS_ARGV_BUDGET_BYTES)
+        self.assertEqual(ARG_MAX_MACOS // 2, prompt_budget.MACOS_ARGV_BUDGET_BYTES)
+        for host in ("kimi", "agy", "some-new-host"):
+            with self.subTest(host=host):
+                with _on("darwin"):
+                    self.assertEqual(512 * 1024, prompt_budget.budget(host))
+                for other in ("linux", "linux2", "win32", "freebsd14", "cygwin", ""):
+                    with _on(other):
+                        self.assertEqual(96 * 1024, prompt_budget.budget(host), other)
+
+    def test_a_stdin_host_has_one_budget_everywhere(self):
+        for host in ("claude", "codex", "gemini"):
+            for where in ("darwin", "linux"):
+                with self.subTest(host=host, where=where), _on(where):
+                    self.assertEqual(prompt_budget.STDIN_BUDGET_BYTES,
+                                     prompt_budget.budget(host))
+
+    def test_the_platform_is_the_one_this_process_runs_on(self):
+        with mock.patch.object(prompt_budget, "platform", _REAL_PLATFORM):
+            self.assertEqual(sys.platform, prompt_budget.platform())
+
+    def test_the_edge_and_the_refusal_follow_the_platform(self):
+        over_linux = "x" * (prompt_budget.ARGV_BUDGET_BYTES + 1)
+        at_macos = "x" * prompt_budget.MACOS_ARGV_BUDGET_BYTES
+        with _on("darwin"):
+            self.assertTrue(prompt_budget.fits("agy", over_linux))
+            self.assertIsNone(prompt_budget.problem("agy", at_macos))
+            self.assertIsNone(base.refuse_oversized_prompt("agy", {"id": "e", "prompt": at_macos}))
+            self.assertTrue(prompt_budget.fits("agy", at_macos[10:], 10))
+            self.assertFalse(prompt_budget.fits("agy", at_macos[9:], 10))
+            why = prompt_budget.problem("agy", at_macos + "xxxxxxx")
+            self.assertTrue(why.startswith("prompt-too-large: "), why)
+            for part in ("524295", "7 over", "524288-byte argv budget", "agy"):
+                self.assertIn(part, why)
+            refusal = base.refuse_oversized_prompt("agy", {"id": "e", "prompt": at_macos + "x"})
+            self.assertTrue(base.is_oversized_refusal(refusal))
+        # Linux, unchanged: the same two prompts are refused by name.
+        for prompt in (over_linux, at_macos):
+            why = prompt_budget.problem("agy", prompt)
+            self.assertIn("over the 98304-byte argv budget", why)
+            self.assertTrue(base.is_oversized_refusal(
+                base.refuse_oversized_prompt("agy", {"id": "e", "prompt": prompt})))
+
+
+_FAKE_AGY = ("import json, sys\n"
+             "with open(%r, 'w', encoding='utf-8') as fh:\n"
+             "    json.dump({'argv': sys.argv[1:]}, fh)\n"
+             "print(json.dumps({'response': 'ok'}))\n")
+
+
+class TestCodOnTheFullCatalogueLaunchesOnMacOS(_Cell):
+    """#3871. With the OCRDb 0.7.0 catalogue the COD menu and criteria are 86,839
+    bytes, and a COD prompt is about 95 KB before its first claim. The fixture
+    bundle's are smaller, so the criteria are padded to the measured figure."""
+
+    def setUp(self):
+        super().setUp()
+        real = review._render_criteria
+        short = COD_MENU_0_7_0 - prompt_budget.size(
+            review._render_menu(self.bundle, "COD") + real(self.bundle, "COD"))
+        self.assertGreater(short, 0)
+        padded = mock.patch.object(
+            review, "_render_criteria",
+            lambda bundle, domain: real(bundle, domain) + "c" * short)
+        padded.start()
+        self.addCleanup(padded.stop)
+        self.assertEqual(COD_MENU_0_7_0, prompt_budget.size(
+            review._render_menu(self.bundle, "COD")
+            + review._render_criteria(self.bundle, "COD")))
+        self.fresh()
+
+    def fresh(self, again=False):
+        """The advisor at the caps: 25 claims, each description at its cap."""
+        if again:
+            _Cell.setUp(self)
+        self.cell(_claims(verify._CELL_CLAIMS_CAP,
+                          ("a na\u00efve caf\u00e9 r\u00e9sum\u00e9 \u2014 " * 100)
+                          [:verify._CLAIM_DESC_CAP]))
+
+    def reviewer(self):
+        with mock.patch("scripts.dispatch.registered_agent_name",
+                        return_value="panopticon-domain-panel"):
+            return review._cell_entry(self.root, _manifest("agy"), "app", "COD", self.FILES,
+                                      ["tests/test_f%02d.py" % i for i in range(48)],
+                                      "agy", self.bundle)
+
+    def agy(self, launcher=None):
+        runner = agy_runner.Runner("agy", runner=launcher)
+        runner.agy_home = runner.workspace_dir = self.root
+        runner.entry_timeout = 60
+        return runner
+
+    def launch(self, entry):
+        """`run_entry` with a launcher that records its argv and answers."""
+        seen = []
+
+        def launcher(cmd, **_kwargs):
+            seen.append(list(cmd))
+            return mock.Mock(stdout=json.dumps({"response": "ok"}), stderr="", returncode=0)
+        entry = {k: v for k, v in entry.items() if k not in ("enforced", "model", "effort")}
+        return self.agy(launcher).run_entry(entry, {}), seen
+
+    def test_the_fixed_part_is_the_issues_size(self):
+        self.assertGreater(prompt_budget.size(self.reviewer()["prompt"]), 93 * 1024)
+
+    def test_on_linux_the_advisor_is_cut_to_one_claim_a_part_and_still_refused(self):
+        """Unchanged, and why this issue exists."""
+        entries = self.dispatch("agy")
+        self.assertEqual(1, self.record()["app/COD/primary/part_size"])
+        self.assertEqual(verify._CELL_CLAIMS_CAP, len(entries))
+        for entry in entries:
+            result, seen = self.launch(entry)
+            self.assertTrue(base.is_oversized_refusal(result), result.error)
+            self.assertIn("98304-byte argv budget", result.error)
+            self.assertEqual([], seen)
+
+    def test_on_macos_the_advisor_is_one_whole_part_and_launches(self):
+        with _on("darwin"):
+            entries = self.dispatch("agy")
+            self.assertEqual(verify._CELL_CLAIMS_CAP,
+                             self.record()["app/COD/primary/part_size"])
+            self.assertEqual(1, len(entries))
+            prompt = entries[0]["prompt"]
+            self.assertGreater(prompt_budget.size(prompt), ONE_ARGUMENT)
+            self.assertTrue(prompt_budget.fits("agy", prompt, verify.retry_feedback_reserve()))
+            result, seen = self.launch(entries[0])
+            self.assertFalse(base.is_oversized_refusal(result), result.error)
+            self.assertTrue(result.launched)
+            self.assertEqual(1, len(seen))
+            self.assertEqual(1, seen[0].count(prompt))
+            self.assertEqual("-p", seen[0][seen[0].index(prompt) - 1])
+
+    def test_on_macos_the_reviewer_launches(self):
+        entry = self.reviewer()
+        with _on("darwin"):
+            self.assertTrue(prompt_budget.fits("agy", entry["prompt"]))
+            result, seen = self.launch(entry)
+            self.assertFalse(base.is_oversized_refusal(result), result.error)
+            self.assertEqual(1, seen[0].count(entry["prompt"]))
+        result, seen = self.launch(dict(entry, prompt=entry["prompt"] + "x" * 4096))
+        self.assertTrue(base.is_oversized_refusal(result))      # Linux
+        self.assertEqual([], seen)
+
+    def test_no_other_host_is_changed_by_the_platform(self):
+        for host in ("claude", "codex", "gemini"):
+            with self.subTest(host=host):
+                sizes = []
+                for where in ("linux", "darwin"):
+                    self.fresh(again=True)
+                    with _on(where):
+                        entries = self.dispatch(host)
+                    sizes.append((len(entries), self.record()["app/COD/primary/part_size"],
+                                  [e["prompt"].replace(self.root, "ROOT") for e in entries]))
+                self.assertEqual(sizes[0], sizes[1])
+                self.assertEqual(1, sizes[0][0])
+
+    def real_child(self, prompt):
+        """A real child through the runner's own launcher, never a real `agy`."""
+        seen = os.path.join(self.root, "seen.json")
+        argv = [sys.executable, "-c", _FAKE_AGY % seen, "-p", prompt]
+        with mock.patch.object(agy_runner, "DEFAULT_RUNNER", None), \
+                mock.patch.object(agy_runner.Runner, "command", return_value=argv):
+            result = self.agy().run_entry({"id": "verify-app-COD-primary", "prompt": prompt}, {})
+        return result, seen
+
+    def at_the_caps(self):
+        with _on("darwin"):
+            return self.dispatch("agy")[0]["prompt"]
+
+    @unittest.skipUnless(sys.platform == "darwin", "an argument over 131,071 bytes, as macOS takes it")
+    def test_a_fake_agy_binary_is_handed_the_whole_prompt_on_macos(self):
+        prompt = self.at_the_caps()
+        self.assertGreater(prompt_budget.size(prompt), ONE_ARGUMENT)
+        with _on("darwin"):
+            result, seen = self.real_child(prompt)
+        self.assertNotIn("could not launch", result.error or "")
+        with open(seen, encoding="utf-8") as fh:
+            self.assertEqual(["-p", prompt], json.load(fh)["argv"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "one argument's limit, as Linux has it")
+    def test_the_same_child_on_linux(self):
+        """The harness above, where it can run here: a prompt under the Linux
+        budget reaches the child whole, and the macOS-sized one, were the budget
+        wrongly macOS's on Linux, never starts. That is the launch failure the
+        Linux budget is there to prevent."""
+        small = self.at_the_caps().encode("utf-8")[:prompt_budget.ARGV_BUDGET_BYTES].decode(
+            "utf-8", "ignore")
+        result, seen = self.real_child(small)
+        self.assertTrue(result.ok, result.error)
+        with open(seen, encoding="utf-8") as fh:
+            self.assertEqual(["-p", small], json.load(fh)["argv"])
+        os.unlink(seen)
+        with _on("darwin"):
+            result, seen = self.real_child(self.at_the_caps())
+        self.assertIn("could not launch agy", result.error)
+        self.assertFalse(os.path.exists(seen))
+
+
+class TestARunResumedOnTheOtherPlatform(_Cell):
+    """#3871: a cell's part size is recorded at its first dispatch and kept, so
+    part N answers for the same claims wherever the run goes on."""
+
+    def setUp(self):
+        super().setUp()
+        self.cell(_claims(verify._CELL_CLAIMS_CAP,
+                          ("a na\u00efve caf\u00e9 r\u00e9sum\u00e9 \u2014 " * 100)
+                          [:verify._CLAIM_DESC_CAP]))
+
+    def test_sized_on_macos_then_linux_keeps_its_parts_and_refuses_the_large_one(self):
+        with _on("darwin"):
+            first = self.dispatch("agy")
+        size = self.record()["app/COD/primary/part_size"]
+        self.assertEqual(verify._CELL_CLAIMS_CAP, size)
+        self.assertEqual(1, len(first))
+        again = self.dispatch("agy")                    # Linux
+        self.assertEqual(size, self.record()["app/COD/primary/part_size"])
+        self.assertEqual([e["prompt"] for e in first], [e["prompt"] for e in again])
+        self.assertGreater(prompt_budget.size(again[0]["prompt"]), ONE_ARGUMENT)
+        result = agy_runner.Runner("agy", runner=_never).run_entry(again[0], {})
+        self.assertTrue(base.is_oversized_refusal(result), result.error)
+        self.assertFalse(result.launched)
+
+    def test_sized_on_linux_then_macos_keeps_its_smaller_parts_and_they_fit(self):
+        first = self.dispatch("agy")                    # Linux
+        size = self.record()["app/COD/primary/part_size"]
+        self.assertLess(size, verify._CELL_CLAIMS_CAP)
+        with _on("darwin"):
+            again = self.dispatch("agy")
+            self.assertEqual(size, self.record()["app/COD/primary/part_size"])
+            self.assertEqual([e["prompt"] for e in first], [e["prompt"] for e in again])
+            for entry in again:
+                self.assertIsNone(base.refuse_oversized_prompt("agy", entry))
 
 
 class TestAnAdvisorAtTheCapsFitsEveryHost(_Cell):
