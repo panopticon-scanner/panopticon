@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Tools closure re-resolved: eight of Dependabot #3869's nine bumps; Semgrep stays at 1.186.0.**
+  - Taken as offered, in `requirements-tools.txt`: cryptography 50.0.2 -> 51.0.1;
+    cyclonedx-python-lib 11.12.0 -> 11.14.0; filelock 4.3.1 -> 4.3.2; httpx 0.28.1 -> 0.29.0;
+    idna 3.20 -> 3.21; platformdirs 4.14.8 -> 4.14.9; pydantic-settings 2.16.3 -> 2.16.4;
+    uvicorn 0.54.0 -> 0.55.0. No other pin moves and the closure is still 92 packages.
+  - Not taken: semgrep 1.186.0 -> 1.188.0. Two reasons. It cannot move alone: 1.188.0 requires
+    OpenTelemetry 1.45 and 0.66b where 1.186.0 requires 1.37 and 0.58b, and it adds
+    `opentelemetry-instrumentation-logging`. Resolved with it, the closure moves ten OpenTelemetry
+    pins, gains three packages and loses three (`importlib-metadata`, `zipp`,
+    `ruamel-yaml-clib`). And it changes what rules match, by its own release notes: a rule's
+    `paths.include` or `paths.exclude` pattern with a slash inside it is now read from the
+    project root and no longer at any depth, `$...X` inside a list literal now binds where it
+    matched nothing, and `...` inside a list or tuple pattern stands for any number of elements.
+    In the pinned rule pack `third-party-action-not-pinned-to-commit-sha` includes
+    `.github/workflows`, which is such a pattern. That move wants a PR of its own that compares
+    the two releases' findings.
+  - So the advisories Semgrep's pins hold open are unchanged (`mcp==1.29.0`,
+    `opentelemetry-api~=1.37.0`, `wcmatch~=8.3`). Semgrep 1.188.0 keeps the `mcp` and `wcmatch`
+    pins and moves the OpenTelemetry one to `~=1.45.2`.
+  - None of the eight is on the path of a scan's findings: `cryptography` comes in through
+    `pyjwt`; `httpx`, `pydantic-settings` and `uvicorn` through `mcp`; `cyclonedx-python-lib`,
+    `platformdirs` and `filelock` through pip-audit, for its CycloneDX format and its cache;
+    `idna` through `requests` and `httpx`. The old and the new closure, each installed with
+    `--require-hashes --no-deps`, pass `pip check`, and on the same small input Semgrep's SARIF
+    is byte-identical and pip-audit's JSON names the same packages, advisories and fix versions.
+  - The closure was re-resolved with `uv pip compile` for Python 3.12 on both linux architectures
+    (identical results), and `bump_pins.py requirements --write` wrote the digests. Only the
+    eight moved pins' digests changed.
 - **Security: a target's names and a config's values are redacted before they are cut.** The
   last five places with the order the entry below describes, cut and then redact. Each bounds
   a text for a record the report or a run status carries, and the report's own redaction ran
