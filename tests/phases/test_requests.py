@@ -144,6 +144,11 @@ class TestBoundModel(unittest.TestCase):
                                return_value={"model": "SENTINEL", "alias": "x"}) as rm:
             self.assertEqual({"model": "SENTINEL"}, requests.bound_policy("claude", "domain_panel"))
         rm.assert_called_once_with("claude", "domain_panel")
+        # #3893: on Claude the effort the resolver names rides beside the model, as on Codex.
+        with mock.patch.object(model_resolver, "resolve_model",
+                               return_value={"model": "SENTINEL", "effort": "high", "alias": "x"}):
+            self.assertEqual({"model": "SENTINEL", "effort": "high"},
+                             requests.bound_policy("claude", "domain_panel"))
 
     def test_a_host_with_no_model_policy_binds_none(self):
         # generic: registry row, no profile table, no fallback table (#3494
@@ -159,16 +164,36 @@ class TestBoundModel(unittest.TestCase):
         # the owner of the value and this test must not become a second copy.
         expected = model_resolver.resolve_model("claude", "domain_panel")["model"]
         self.assertIsNotNone(expected, "fixture precondition: claude has a profile")
-        self.assertEqual({"model": expected}, requests.bound_policy("claude", "domain_panel"))
+        effort = model_resolver.resolve_model("claude", "domain_panel")["effort"]
+        self.assertEqual({"model": expected, "effort": effort},
+                         requests.bound_policy("claude", "domain_panel"))
+        self.assertIn(effort, model_resolver.CLAUDE_EFFORTS)
 
     def test_codex_binds_the_effort_beside_the_model_and_no_other_host_does(self):
         # #2879. An effort in another host's resolved config never reaches its entry.
         cfg = {"model": "M", "model_reasoning_effort": "low", "alias": "x"}
         for host, expected in (("codex", {"model": "M", "model_reasoning_effort": "low"}),
-                               ("claude", {"model": "M"}), ("kimi", {"model": "M"})):
+                               ("kimi", {"model": "M"})):
             with self.subTest(host=host), \
                     mock.patch.object(model_resolver, "resolve_model", return_value=cfg):
                 self.assertEqual(expected, requests.bound_policy(host, "scout"))
+        # #3893: Claude reads an effort key of its own now, so Codex's key there is refused
+        # at use as it is on agy, never dropped: the launch would name the wrong effort.
+        with mock.patch.object(model_resolver, "resolve_model", return_value=cfg):
+            with self.assertRaisesRegex(ValueError, "claude scout carries model_reasoning_effort, "
+                                                    "which only codex reads"):
+                requests.bound_policy("claude", "scout")
+
+    def test_claude_binds_the_effort_beside_the_model_for_every_role(self):
+        """#3893: every builder's entry carries the role's effort; the runner launches by it."""
+        for role in ("scout", "advisor", "domain_panel", "domain_advisor", "setup_scan"):
+            with self.subTest(role=role):
+                self.assertEqual("medium", requests.bound_policy("claude", role)["effort"])
+        override = '{"model": "claude-opus-5-5", "effort": "xhigh"}'
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_ADVISOR": override}):
+            self.assertEqual({"model": "claude-opus-5-5", "effort": "xhigh"},
+                             requests.bound_policy("claude", "domain_advisor"))
+            self.assertEqual("medium", requests.bound_policy("claude", "scout")["effort"])
 
     def test_every_builder_spreads_the_whole_policy_into_its_entry(self):
         # #2879: a builder that took `["model"]` alone would drop the effort silently.

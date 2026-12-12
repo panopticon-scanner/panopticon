@@ -81,15 +81,17 @@ _KIMI_FALLBACK: dict[str, dict[str, Any]] = {
                        "max_context_size": 524288, "max_output_size": 32768},
     "setup_scan": {"model": None},
 }
+# #3893: every Claude role names its effort, `setup_scan` included: it inherits the
+# session's MODEL, and its effort would otherwise be the operator's saved one.
 _CLAUDE_FALLBACK = {
-    "scout": {"model": "claude-haiku-5-5"},
-    "advisor": {"model": "claude-haiku-5-5"},  # #1029: tool-advisor is narrow
+    "scout": {"model": "claude-haiku-5-5", "effort": "medium"},
+    "advisor": {"model": "claude-haiku-5-5", "effort": "medium"},  # #1029: tool-advisor is narrow
     # #1036: the 5.0 matrix roles, moved here so model_resolver is the single
     # owner of the claude role->model map (dispatch's emit path used to keep a
     # duplicate EMIT_MODEL_POLICY dict — #1029 had to edit both).
-    "domain_panel": {"model": "claude-sonnet-5-5"},
-    "domain_advisor": {"model": "claude-opus-5-5"},
-    "setup_scan": {"model": None},
+    "domain_panel": {"model": "claude-sonnet-5-5", "effort": "medium"},
+    "domain_advisor": {"model": "claude-opus-5-5", "effort": "medium"},
+    "setup_scan": {"model": None, "effort": "medium"},
 }
 _CODEX_FALLBACK = {
     "scout": {"model": "gpt-6-luna", "model_reasoning_effort": "medium"},
@@ -221,7 +223,7 @@ def _hardcoded_fallback(host, role):
                                          "max_context_size": 131072,
                                          "max_output_size": 8192})
     if host == "claude":
-        return _CLAUDE_FALLBACK.get(role, {"model": "claude-sonnet-5-5"})
+        return _CLAUDE_FALLBACK.get(role, {"model": "claude-sonnet-5-5", "effort": "medium"})
     if host == "codex":
         return _CODEX_FALLBACK.get(role, {"model": "gpt-6.1-sol",
                                           "model_reasoning_effort": "medium"})
@@ -267,8 +269,18 @@ def is_effort_word(value):
 # ["low", "medium", "high"] for gemini-4-carbon (2026-11-11), matching the Headless page and
 # the KNOWN_MODELS Carbon slugs. A level returns here only when a capture lists it.
 AGY_EFFORTS = ("low", "medium", "high")
-# Each host's effort key; the other host's key would be silently dropped (#3571 review).
-_EFFORT_KEYS = {"codex": "model_reasoning_effort", "agy": "effort"}
+# #3893: the levels Claude Code documents for `CLAUDE_CODE_EFFORT_LEVEL`, `--effort` and an
+# agent's `effort:` (https://code.claude.com/docs/en/model-config, read 2026-12-12).
+# `ultracode` is a session mode `--effort` alone takes, and `auto`/`unset` mean "send no
+# level": none of the three is a level a role can be pinned to.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Each host's effort key; another host's key would be silently dropped (#3571 review).
+_EFFORT_KEYS = {"codex": "model_reasoning_effort", "agy": "effort", "claude": "effort"}
+# The levels an `effort` may name, by the host that reads it.
+_EFFORT_LEVELS = {"agy": AGY_EFFORTS, "claude": CLAUDE_EFFORTS}
+# The hosts whose CLI takes an effort with no model beside it. agy does not: it
+# passes the two together. No Claude model ID names an effort, either.
+_EFFORT_NEEDS_NO_MODEL = frozenset({"claude"})
 
 
 # Any effort a model ID may end in. Wider than AGY_EFFORTS on purpose: a `-xhigh` or `-max`
@@ -288,15 +300,26 @@ def effort_key_problem(host, cfg):
     The values are never echoed: an override may hold anything."""
     if not isinstance(cfg, dict):
         return None
-    for other_host, key in _EFFORT_KEYS.items():
-        if key in cfg and host is not None and host != other_host:
-            return ("carries %s, which only %s reads; %s would run at its default effort"
-                    % (key, other_host, host))
+    for key in sorted(set(_EFFORT_KEYS.values())):
+        readers = sorted(name for name, read in _EFFORT_KEYS.items() if read == key)
+        if key in cfg and host is not None and host not in readers:
+            return ("carries %s, which only %s; %s would run at its default effort"
+                    % (key, " and ".join(readers) + (" reads" if len(readers) == 1 else " read"),
+                       host))
     if "effort" in cfg:
-        if cfg["effort"] not in AGY_EFFORTS:
-            return "effort must be one of %s" % ", ".join(AGY_EFFORTS)
+        # With no host named yet, the widest set: the host's own is checked at use.
+        levels = _EFFORT_LEVELS.get(host, CLAUDE_EFFORTS)
+        if cfg["effort"] not in levels:
+            return "effort must be one of %s" % ", ".join(levels)
+        if host in _EFFORT_NEEDS_NO_MODEL:
+            # #3893: Claude Code takes an effort with no model beside it, and
+            # `resolve_model` fills in the role's own model for the launch.
+            return None
         if not cfg.get("model"):
-            return "effort is set with no model to apply it to"
+            # With no host named yet this is not decided either, so a run gets the
+            # same answer with `--host` and without: Claude accepts it, and agy
+            # refuses it at use (`entry_policy`).
+            return None if host is None else "effort is set with no model to apply it to"
         if names_effort(cfg.get("model")):
             return "effort is set beside a model ID that already names one"
     return None
@@ -411,16 +434,39 @@ def resolve_model(host, role, cli_overrides=None):
     cfg = _resolve_raw(host, role, cli_overrides)
     if host == "kimi":
         return _normalize_kimi_model(cfg, role)
+    if host == "claude":
+        return _with_the_roles_own(cfg, role)
     return cfg
+
+
+def _with_the_roles_own(cfg, role):
+    """#3893: what a Claude override leaves unnamed is the role's own, never the operator's.
+
+    An override replaces the whole row. One that names only a model would launch with no
+    effort, at the level the operator last saved; one that names only an effort would launch
+    an unenforced reviewer with no model, on the operator's default. Each key the override
+    does not carry is filled from the role's profile row. A key it carries stays as written,
+    `"model": null` included: that is the stated "inherit the session's model".
+
+    Here and not in `entry_policy`, so the model-binding probe, which compares this function's
+    answer with the registered shell, sees the model the entry will carry.
+    """
+    own = registration_config("claude", role)
+    filled = dict(cfg)
+    for key in ("model", "effort"):
+        if key not in filled and own.get(key) is not None:
+            filled[key] = own[key]
+    return filled
 
 
 def entry_policy(host, role, strict=None):
     """#2879: the resolved fields a dispatch entry carries (phases/requests.bound_policy).
 
     The model on every host; on Codex the reasoning effort beside it, which
-    codex_host binds at launch (M-7), and on agy its `effort`, which the runner
-    passes as `--effort` (#3564). The host name is decided here, in the
-    resolver that owns the per-host tables, never in a phase."""
+    codex_host binds at launch (M-7); on agy its `effort`, which the runner
+    passes as `--effort` (#3564); and on Claude its `effort`, which the runner
+    sets as CLAUDE_CODE_EFFORT_LEVEL (#3893). The host name is decided here, in
+    the resolver that owns the per-host tables, never in a phase."""
     cfg = resolve_model(host, role)
     if host in _EFFORT_KEYS:
         # #3571 review: refused at use too, for a resumed run that named no --host.
@@ -430,7 +476,8 @@ def entry_policy(host, role, strict=None):
     problem = fallbacks_problem(host, cfg)
     if problem:
         raise ValueError("model policy for %s %s %s" % (host, role, problem))
-    extra = {"codex": ("model_reasoning_effort",), "agy": ("effort",)}.get(host, ())
+    extra = {"codex": ("model_reasoning_effort",), "agy": ("effort",),
+             "claude": ("effort",)}.get(host, ())
     policy = {"model": cfg.get("model"), **{key: cfg[key] for key in extra if cfg.get(key)}}
     if host == "agy" and _env_override(role):
         # #3576: the agy runner never substitutes a model the operator named.
@@ -442,6 +489,20 @@ def entry_policy(host, role, strict=None):
         # operator-named models carry none, so nothing downstream can fall back.
         policy["fallbacks"] = {route: list(ladders[route]) for route in sorted(ladders)}
     return policy
+
+
+def unbound_entry_effort(host, role):
+    """The effort for an entry that keeps its MODEL unbound, or None (#3893).
+
+    `setup_scan` is the case: its entry says `model: None` whatever the policy resolves, so
+    the session's model runs it. On a host whose CLI takes an effort alone, the entry still
+    carries the role's effort, or the scan runs at the operator's saved level. On any other
+    host an effort cannot be applied without the model it belongs to, so there is none.
+    The override is checked as every entry's is (`entry_policy`).
+    """
+    if host not in _EFFORT_NEEDS_NO_MODEL:
+        return None
+    return entry_policy(host, role).get("effort")
 
 
 def _as_model_dict(v):

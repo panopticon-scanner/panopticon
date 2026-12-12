@@ -117,11 +117,11 @@ def probe_entry(template, run_dir, *, schema=None, prompt=None):
     payload. None when the probe schema is not published.
 
     `template` is the first pending entry of the batch that carries a stamped
-    `output_schema` -- so `agent`, `enforced` and `model` are copied off a
-    cell this run is about to launch anyway. That is what makes the
-    measurement a measurement: the probe goes out under the same registered
-    shell, the same enforcement posture and the same model a real entry will,
-    through the same `command()`. Building a bare unenforced entry instead
+    `output_schema` -- so `agent`, `enforced`, `model` and (#3893) `effort` are
+    copied off a cell this run is about to launch anyway. That is what makes
+    the measurement a measurement: the probe goes out under the same registered
+    shell, the same enforcement posture, the same model and the same effort a
+    real entry will, through the same `command()`. Building a bare unenforced entry instead
     (the first cut of this) meant codex refused it for want of a model and a
     shell BEFORE ever reaching its CLI, so the one family besides claude whose
     runner takes the flag could never be measured at all.
@@ -141,6 +141,9 @@ def probe_entry(template, run_dir, *, schema=None, prompt=None):
             "agent": template.get("agent"),
             "enforced": bool(template.get("enforced")),
             "model": template.get("model"),
+            # Only where the template names one: a host whose entries carry no
+            # `effort` gets no such key, as before.
+            **({"effort": template["effort"]} if template.get("effort") else {}),
             "scope": template.get("scope"),
             "out_file": os.path.join(run_dir, PROBE_ENTRY_ID + ".json")}
 

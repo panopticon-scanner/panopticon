@@ -172,7 +172,7 @@ a project, and the target's own `skill/` to test changes to panopticon itself.
 - **Session mode on Claude Code is templated, never ad hoc.** Dispatch the printed batch with the
   shipped workflow: `Workflow({scriptPath: "skill/workflows/dispatch.js", args: {checkpoint,
   entries}})`, `entries` being the request's entries reduced to `id, agent, enforced, model,
-  marker, prompt_file, delivery, out_file` (never the inline `prompt`; `agent` is required on an
+  effort, marker, prompt_file, delivery, out_file` (never the inline `prompt`; `agent` is required on an
   `enforced` entry — it names the shell that IS the enforcement, and the workflow refuses the batch
   when an enforced entry arrives without it, or when an unenforced one names a shell anyway —
   the loop sets `agent` to null on those). It runs one subagent per entry — inside its registered

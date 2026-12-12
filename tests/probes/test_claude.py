@@ -1534,6 +1534,33 @@ class TestTheWriteCanaryGoesThroughTheRealCli(unittest.TestCase):
         self.assertTrue(handed["text"])
         self.assertEqual([], [a for a in seen["cmd"] if "Use Read exactly once" in a])
 
+    def test_the_canary_runs_at_a_fixed_effort_set_the_three_ways_a_reviewers_is(self):
+        """#3896 review: left unnamed, the canary ran at the level the operator last saved."""
+        import scripts.probes.claude_write_canary as canary
+        import scripts.runners.claude as claude_runner
+        launch, seen = self.fake("granted")
+        read = {}
+
+        def recording(cmd, **kwargs):
+            # The sandbox is gone once the probe returns, so read its files now.
+            for flag, key in (("--settings", "settings"), ("--agents", "agents")):
+                with open(cmd[cmd.index(flag) + 1], encoding="utf-8") as fh:
+                    read[key] = json.load(fh)
+            read["settings_path"] = cmd[cmd.index("--settings") + 1]
+            return launch(cmd, **kwargs)
+        with mock.patch.dict(os.environ, {claude_runner.EFFORT_ENV: "max"}), \
+                mock.patch.object(canary, "_launch", side_effect=recording):
+            verdict, detail = canary.round_trip()
+        self.assertEqual(verdict, canary.PROVEN, detail)
+        self.assertEqual("medium", canary.CANARY_EFFORT)
+        self.assertEqual(canary.CANARY_EFFORT, seen["env"][claude_runner.EFFORT_ENV])
+        self.assertEqual(canary.CANARY_EFFORT, read["agents"][canary.CANARY_AGENT]["effort"])
+        self.assertEqual({claude_runner.EFFORT_ENV: canary.CANARY_EFFORT}, read["settings"]["env"])
+        self.assertTrue(read["settings_path"].endswith(
+            os.path.join("host-settings-effort", "medium.json")))
+        # The copy still carries both guards: the canary measures them.
+        self.assertEqual(2, len(read["settings"]["hooks"]["PreToolUse"]))
+
     def test_the_same_launch_proves_an_out_of_scope_read_was_denied(self):
         import scripts.probes.claude_write_canary as canary
         launch, seen = self.fake("granted")

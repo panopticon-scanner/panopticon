@@ -73,6 +73,12 @@ def bound_policy(host, role, manifest=None):
                                        strict=strict if isinstance(strict, bool) else None)
 
 
+def unbound_effort(host, role):
+    """The effort for an entry that keeps its model unbound, or None (#3893): the setup
+    scan's. From the one resolver, like `bound_policy`."""
+    return model_resolver.unbound_entry_effort(host, role)
+
+
 def entry_marker(entry_id):
     """Line 1 of EVERY dispatch entry's prompt, newline included (read-
     confinement design 4.4). Rendered here and prepended by each builder as

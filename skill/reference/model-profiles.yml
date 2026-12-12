@@ -27,17 +27,31 @@ hosts:
     setup_scan:
       model: null
   # models-verified: 2026-11-11 https://platform.claude.com/docs/en/models/overview https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+  # #3893: every role names its reasoning effort. Left unnamed, a Claude agent runs at
+  # whatever level its operator last saved with `/effort` for that model, so the same
+  # version and profile gave different reviews on different machines. `medium` is the
+  # documented default of all four models below, and of the session models `setup_scan`
+  # inherits (https://code.claude.com/docs/en/model-config, read 2026-12-12). A headless
+  # launch sets it as CLAUDE_CODE_EFFORT_LEVEL, in the child's environment and in the `env`
+  # of the settings file it passes, which outranks the operator's user settings. Managed
+  # settings, and a `maxEffortLevel` cap, can still override it. A registered agent carries
+  # it as `effort:` for a session-mode run.
   claude:
     scout:
       model: claude-haiku-5-5
+      effort: medium
     advisor:
       model: claude-haiku-5-5
+      effort: medium
     domain_panel:
       model: claude-sonnet-5-5
+      effort: medium
     domain_advisor:
       model: claude-opus-5-5
+      effort: medium
     setup_scan:
       model: null
+      effort: medium
   # models-verified: 2026-11-11 https://developers.openai.com/api/docs/models
   codex:
     scout:

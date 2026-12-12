@@ -81,7 +81,10 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                 {"ts", "entry_id", "checkpoint", "phase", "mode", "host", "model", "ok",
                  "failure_class", "usage", "cost_usd", "duration_ms", "session_id",
                  "denials", "error",
-                 "started_at", "finished_at", "rejected_file"}, set(row))
+                 "started_at", "finished_at", "rejected_file", "requested_effort"}, set(row))
+            # #3893: through the whole loop, every entry the phases built carried its
+            # role's effort, and the row says what the launch asked for.
+            self.assertEqual("medium", row["requested_effort"])
             self.assertIsNone(row["rejected_file"])       # a clean run keeps nothing
             self.assertIsInstance(row["duration_ms"], int)
             self.assertGreaterEqual(row["duration_ms"], 0)

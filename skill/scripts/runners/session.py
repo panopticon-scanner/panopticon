@@ -32,6 +32,12 @@ class SessionRunner(base.HostRunner):
 
     def run_batch(self, entries, concurrency, env_for):
         entries = list(entries)
+        # #3893: a session-mode run launches nothing, so what it cannot set it
+        # says. Whichever family has something to say defines `session_notes` in
+        # its own module; this one names no host.
+        family = base._headless_module(self.host)
+        for note in (family.session_notes(entries) if hasattr(family, "session_notes") else ()):
+            print("driver loop: NOTICE: %s" % note, file=sys.stderr, flush=True)
         ids = [e.get("id") for e in entries]
         rp = [e.get("id") for e in entries if e.get("delivery") == "return_json"]
         setup = " --setup" if self.namespace == base.SETUP_NAMESPACE else ""

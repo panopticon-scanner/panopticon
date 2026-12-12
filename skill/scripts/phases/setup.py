@@ -133,6 +133,11 @@ def _setup_scan_entry(review_root, prompt, host):
     The MODEL stays None either way: R-F4-2, deliberately unbound, so the
     session's model runs this one-off classification. The registered shell
     binds none either (model_resolver's `setup_scan` row).
+
+    The EFFORT does not stay unnamed (#3893): on a host whose CLI takes an effort
+    with no model beside it, the entry carries the role's, and the runner
+    launches by it. Unnamed, the scan ran at the level the operator last saved,
+    and an effort in `PANOPTICON_MODEL_SETUP_SCAN` was accepted and ignored.
     """
     out_file = os.path.abspath(runio._pano(review_root, "setup-proposal.json"))
     root = os.path.abspath(review_root)
@@ -163,6 +168,9 @@ def _setup_scan_entry(review_root, prompt, host):
              "scope": requests.scope(dirs=[root])}
     if mode:
         entry["delivery"] = mode
+    effort = requests.unbound_effort(host, "setup_scan")
+    if effort:
+        entry["effort"] = effort
     return entry
 
 def _unbound_setup_artifact(review_root, name, manifest):

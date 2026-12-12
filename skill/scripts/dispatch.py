@@ -296,11 +296,21 @@ def _render_claude(role, agent, meta, tp):
     # every host. registration_model is override-free (profiles + hardcoded
     # fallback only, never PANOPTICON_MODEL_*), so emission stays deterministic
     # policy -- env overrides shape a run's dispatch plan, never a persisted shell.
-    model = model_resolver.registration_model("claude", role)
+    cfg = model_resolver.registration_config("claude", role)
+    model, effort = cfg.get("model"), cfg.get("effort")
     fm = ["---", "name: %s" % agent, "description: %s" % meta["description"],
           "tools: %s" % ", ".join(tp["allowed"])]
     if model:
         fm.append("model: %s" % model)
+    if effort:
+        # #3893: `effort:` is how a session-mode run fixes the level, where the driver
+        # launches nothing and cannot set it. Claude Code runs the agent at this level
+        # over the session's own, though not over a CLAUDE_CODE_EFFORT_LEVEL the session
+        # was started with. A profile typo must not reach a file every later run reads.
+        problem = model_resolver.effort_key_problem("claude", cfg)
+        if problem:
+            raise ValueError("emit-host-agents: claude %s %s" % (role, problem))
+        fm.append("effort: %s" % effort)
     fm.append("---")
     return "\n".join(fm) + "\n\n" + _role_charter(role, tp)
 

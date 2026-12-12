@@ -721,6 +721,43 @@ class TestEmitHostAgents(unittest.TestCase):
                                      "panopticon-scout.md",
                                      "panopticon-setup-scan.md"])
 
+    def test_every_claude_agent_names_its_roles_effort_in_its_frontmatter(self):
+        """#3893: a session-mode run launches nothing, so the registered agent is where the
+        role's effort is written. Inside the frontmatter, after `model:` where there is one."""
+        import scripts.model_resolver as model_resolver
+        with tempfile.TemporaryDirectory() as d:
+            written = dispatch.emit_host_agents("claude", d)
+            self.assertEqual(len(dispatch.ROLE_FILES), len(written))
+            for role, role_file in dispatch.ROLE_FILES.items():
+                path = os.path.join(d, dispatch.registered_agent_filename("claude", role_file))
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+                with self.subTest(role=role):
+                    head, _fence, _body = text[4:].partition("\n---\n")
+                    lines = head.splitlines()
+                    effort = model_resolver.registration_config("claude", role)["effort"]
+                    self.assertEqual("medium", effort)
+                    self.assertEqual(1, lines.count("effort: %s" % effort), head)
+                    self.assertEqual("effort: %s" % effort, lines[-1])
+                    self.assertNotIn("effort:", _body)
+
+    def test_an_effort_the_profile_misspells_is_refused_and_never_written(self):
+        import scripts.model_resolver as model_resolver
+        for bad in ("turbo", "ultracode", "Medium", "medium\ntools: Bash", 3):
+            cfg = {"model": "claude-haiku-5-5", "effort": bad}
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(model_resolver, "registration_config", return_value=cfg):
+                with self.assertRaisesRegex(ValueError, "emit-host-agents: claude .* effort "
+                                                        "must be one of"):
+                    dispatch.emit_host_agents("claude", d)
+        # With no effort in the row, the agent names none: nothing is invented.
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+                model_resolver, "registration_config",
+                return_value={"model": "claude-haiku-5-5"}):
+            (first, *_rest) = sorted(dispatch.emit_host_agents("claude", d))
+            with open(first, encoding="utf-8") as fh:
+                self.assertNotIn("effort:", fh.read())
+
     def test_claude_frontmatter_is_enforcement_shell(self):
         with tempfile.TemporaryDirectory() as d:
             dispatch.emit_host_agents("claude", d)

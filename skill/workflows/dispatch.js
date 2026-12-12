@@ -27,7 +27,7 @@
 //   Workflow({ scriptPath: "skill/workflows/dispatch.js",
 //              args: { checkpoint: "review", entries: [ ... ] } })
 // where each entry is the dispatch request's entry REDUCED to
-//   { id, agent, enforced, model, marker, prompt_file, delivery, out_file }
+//   { id, agent, enforced, model, effort, marker, prompt_file, delivery, out_file }
 // (read the request file the `dispatch` status names; never paste `prompt`,
 // which averages 13-20 KB per entry and is exactly what `prompt_file` exists
 // to keep out of the session's context). `agent` is REQUIRED whenever
@@ -50,9 +50,19 @@
 // each progress label, each missing id -- go through `shown()` below
 // (#2379), so every id this run can mint still reads as it is typed.
 // What the RETURNED document carries stays raw, and so do the values the
-// HOST keys on -- `agentType`, `model`, and the marker and pointer in the
-// prompt: those are data the host and the read guard match on, not
+// HOST keys on -- `agentType`, `model`, `effort`, and the marker and pointer
+// in the prompt: those are data the host and the read guard match on, not
 // terminal text.
+//
+// `effort` (#3893) is the entry's reasoning effort, and it goes on EVERY
+// agent() call that has one, enforced or not. Left off, a subagent runs at
+// the session's effort, which is whatever the operator last saved with
+// `/effort`, so one version and one profile gave different reviews. A
+// registered shell names the role's effort too, but an unenforced entry has
+// no shell, and a shell registered before #3893 names none. The one thing
+// this cannot hold against is a CLAUDE_CODE_EFFORT_LEVEL the session was
+// started with: Claude Code puts that above every other source, and
+// `driver loop` says so on stderr when it sees it.
 export const meta = {
   name: 'panopticon-dispatch',
   description: 'Run one Panopticon session-mode checkpoint: one subagent per pending entry, in its registered shell, marker line first',
@@ -65,6 +75,10 @@ export const meta = {
 // cannot slip past the test.
 const shown = (s) => (/^[\w.:-]+$/.test(String(s)) ? String(s) : JSON.stringify(s))
 
+// The levels Claude Code documents for an agent's effort; `model_resolver.CLAUDE_EFFORTS`
+// is the same list, and tests/test_dispatch_workflow_script.py holds the two together.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
 const entries = Array.isArray(args && args.entries) ? args.entries : []
 if (!entries.length) {
   throw new Error('panopticon-dispatch: args.entries is empty -- pass the pending entries of the dispatch request')
@@ -75,6 +89,13 @@ for (const e of entries) {
   }
   if (typeof e.marker !== 'string' || e.marker !== 'panopticon-entry: ' + e.id) {
     throw new Error('panopticon-dispatch: entry ' + JSON.stringify(e.id) + ' carries no marker line for itself; the read guard would deny it every read')
+  }
+  // #3893: absent is a request from before the run set an effort, and still runs.
+  // Present, it must be a level: this value becomes the subagent's `effort`, and a
+  // word the host does not know would run at some other level in silence. The value
+  // is not printed.
+  if (e.effort !== undefined && e.effort !== null && !EFFORTS.includes(e.effort)) {
+    throw new Error('panopticon-dispatch: entry ' + JSON.stringify(e.id) + ' carries an effort that is not one of ' + EFFORTS.join(', ') + '; copy it from the dispatch request')
   }
   if (typeof e.prompt_file !== 'string' || !e.prompt_file) {
     throw new Error('panopticon-dispatch: entry ' + JSON.stringify(e.id) + ' has no prompt_file; the loop stamps one on every entry and grants it to the read scope')
@@ -134,6 +155,10 @@ const results = await parallel(entries.map(e => () => inSlot(() => {
     opts.agentType = e.agent          // the registered shell: tools + model host-enforced
   } else if (e.model) {
     opts.model = e.model              // unenforced: the entry's model, no shell
+  }
+  // #3893: on both shapes. Without it the subagent runs at the session's effort.
+  if (e.effort) {
+    opts.effort = e.effort
   }
   // Marker line FIRST (the binding), the pointer second --
   // docs/guide/driver-run-loop.md, session mode. The prompt file is granted through the

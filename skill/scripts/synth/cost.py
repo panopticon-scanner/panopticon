@@ -174,21 +174,39 @@ def load_verify_ledger(run_dir):
     return _verify_ledger(rows, unreadable)
 
 
+# #3893: the levels a ledger row's `requested_effort` may name, on any host that writes one.
+# Published from a file in the reviewed tree, so a word outside this set is not copied.
+_EFFORT_WORDS = frozenset(("low", "medium", "high", "xhigh", "max"))
+
+
+def _effort_word(value):
+    return value if isinstance(value, str) and value in _EFFORT_WORDS else None
+
+
 def _ledger_models(rows):
-    pairs = {}
+    """The distinct (role, model, requested effort) the ledger's rows name, first seen first.
+
+    The effort is None on a row that records none: a host that takes no effort, or a launch
+    from before the run set one (#3893). It is what the launch asked for; no host reports the
+    level it ran at.
+    """
+    triples = {}
     for row in rows:
         model = _model_name(row.get("model"))
         if model:
-            pairs[(_role_of_entry(row.get("entry_id")), model)] = True
-    return tuple(pairs)
+            triples[(_role_of_entry(row.get("entry_id")), model,
+                     _effort_word(row.get("requested_effort")))] = True
+    return tuple(triples)
 
 
 def load_ledger_models(run_dir):
-    """The distinct (role, model) pairs the run's ledger measured, first seen first (#3368).
+    """The distinct (role, model, requested effort) the run's ledger names, first seen first
+    (#3368, #3893).
 
-    Only what a host REPORTED for a launch. Never a plan entry's `model`: that is what the run
-    requested, and it is None on a host with no model policy. A session-mode run has no ledger
-    rows, so this is empty there.
+    The model is only what a host REPORTED for a launch. Never a plan entry's `model`: that is
+    what the run requested, and it is None on a host with no model policy. The effort is the
+    other way about, and named so: no host reports one, so it is what the launch asked for. A
+    session-mode run has no ledger rows, so this is empty there.
     """
     return _ledger_models(_ledger_rows(run_dir))
 
@@ -230,7 +248,10 @@ def models_used(cost):
     usage.json measured, which no dispatch is tied to, so their role is UNKNOWN_ROLE (session mode,
     `collect_usage`). With neither, empty: a run that recorded no model reports none."""
     if cost.ledger_models:
-        return [{"model": model, "role": role} for role, model in cost.ledger_models]
+        # #3893: the effort the launches asked for, beside the model that answered.
+        return [{"model": model, "role": role,
+                 **({"requested_effort": effort} if effort else {})}
+                for role, model, effort in cost.ledger_models]
     by_model = (cost.run_usage or {}).get("by_model")
     names = {_model_name(name) for name in by_model} if isinstance(by_model, dict) else ()
     return [{"model": name, "role": UNKNOWN_ROLE} for name in sorted(filter(None, names))]
@@ -238,14 +259,24 @@ def models_used(cost):
 
 def _with_ledger_models(rows, ledger_models):
     """Put the model on each row whose role ran exactly one. A role that ran two stays null, and
-    `models_used` names both: picking one would claim what the other's dispatches did not run."""
+    `models_used` names both: picking one would claim what the other's dispatches did not run.
+
+    #3893: the same rule for the effort its launches asked for. One level across the role's
+    rows is put beside the model as `requested_effort`; two, or none recorded, and the row
+    carries no such key."""
     by_role: dict[str, list[str]] = {}
-    for role, model in ledger_models:
-        by_role.setdefault(role, []).append(model)
+    efforts: dict[str, set] = {}
+    for role, model, effort in ledger_models:
+        if model not in by_role.setdefault(role, []):
+            by_role[role].append(model)
+        efforts.setdefault(role, set()).add(effort)
     for row in rows:
         models = by_role.get(row["role"], ())
         if len(models) == 1:
             row["model"] = models[0]
+        asked = efforts.get(row["role"], set())
+        if len(asked) == 1 and None not in asked:
+            (row["requested_effort"],) = asked
     return rows
 
 

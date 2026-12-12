@@ -581,6 +581,8 @@ class TestCarriedGrantConfinedToTheRunFolder(unittest.TestCase):
         stem = os.path.splitext(runners_base.SCOPE_FILE)[0]
         planted = sorted({os.path.join(run, name) for name in runners_base.GUARD_STATE}
                          | {os.path.join(run, stem, "review-Core-SEC.json"),
+                            # #3893: a per-effort copy of the settings file holds the hooks too
+                            os.path.join(run, runners_base.EFFORT_SETTINGS_DIR, "medium.json"),
                             # a case-insensitive file system opens these as the real ones
                             os.path.join(run, runners_base.ALLOWLIST_FILE.upper()),
                             os.path.join(run, stem.title(), "review-Core-SEC.json")})

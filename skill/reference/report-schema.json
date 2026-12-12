@@ -263,7 +263,7 @@
         },
         "models_used": {
           "type": "array",
-          "description": "What the run's dispatch ledger measured, one row per (model, role). With no ledger rows, the names in the host's usage.json with role `unknown`. Empty when neither recorded a model. Never what the run requested.",
+          "description": "What the run's dispatch ledger measured, one row per (model, role, requested effort). With no ledger rows, the names in the host's usage.json with role `unknown`. Empty when neither recorded a model. The model is never what the run requested; `requested_effort` is, and says so in its name.",
           "items": {
             "type": "object",
             "properties": {
@@ -275,6 +275,11 @@
               },
               "role": {
                 "type": "string"
+              },
+              "requested_effort": {
+                "type": "string",
+                "enum": ["low", "medium", "high", "xhigh", "max"],
+                "description": "#3893: the reasoning effort the role's launches asked for, from the ledger rows. No host reports the level it ran at, so this is the request beside the measured model. Absent when the rows record none: a host that takes no effort, a session-mode run, or a run from before the level was set."
               }
             }
           }
@@ -1316,6 +1321,11 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "requested_effort": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "xhigh", "max"],
+                    "description": "#3893: the reasoning effort this role's launches asked for, when every ledger row of the role names the same one. Absent when they name two, or none."
                   },
                   "count": {
                     "type": "integer",

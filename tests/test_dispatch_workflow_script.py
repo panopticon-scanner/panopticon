@@ -244,6 +244,58 @@ class TestAgentTypeVsModel(DispatchScriptTestCase):
         self.assertNotIn("model", opts)
 
 
+class TestEveryLaunchCarriesTheEntrysEffort(DispatchScriptTestCase):
+    """#3893: left off, a subagent runs at the session's effort, which is whatever the
+    operator last saved. The entry's goes on both launch shapes; an entry with none (a
+    request from before the change) is launched as it was."""
+
+    def opts_for(self, **fields):
+        out = self.run_harness({"args": {"entries": [_entry("e1", **fields)]},
+                                "replies": {"e1": "ok"}})
+        self.assertIsNone(out["error"])
+        ((call,),) = (out["calls"],)
+        return call["opts"]
+
+    def test_both_launch_shapes_carry_it(self):
+        enforced = self.opts_for(agent="panopticon-scout", enforced=True, model="haiku",
+                                 effort="medium")
+        self.assertEqual(("panopticon-scout", "medium"),
+                         (enforced["agentType"], enforced["effort"]))
+        self.assertNotIn("model", enforced)
+        unenforced = self.opts_for(enforced=False, model="sonnet", effort="xhigh")
+        self.assertEqual(("sonnet", "xhigh"), (unenforced["model"], unenforced["effort"]))
+        bare = self.opts_for(enforced=False, effort="low")
+        self.assertEqual("low", bare["effort"])
+        self.assertNotIn("model", bare)
+
+    def test_an_entry_with_no_effort_names_none(self):
+        for fields in ({}, {"effort": None}):
+            with self.subTest(fields=fields):
+                self.assertNotIn("effort", self.opts_for(enforced=False, model="sonnet", **fields))
+
+    def test_the_levels_are_the_resolvers(self):
+        import re
+        import scripts.model_resolver as model_resolver
+        with open(DISPATCH_JS, encoding="utf-8") as fh:
+            (listed,) = re.findall(r"^const EFFORTS = \[(.*)\]$", fh.read(), re.M)
+        self.assertEqual(list(model_resolver.CLAUDE_EFFORTS), re.findall(r"'([a-z]+)'", listed))
+        for level in model_resolver.CLAUDE_EFFORTS:
+            with self.subTest(level=level):
+                self.assertEqual(level, self.opts_for(enforced=False, effort=level)["effort"])
+
+    def test_an_effort_that_is_no_level_refuses_the_batch_before_any_launch(self):
+        for bad in ("ultracode", "auto", "Medium", "", "secret-sentinel", 3, True, ["medium"]):
+            entries = [_entry("e0", enforced=False, effort="medium"),
+                       _entry("e1", enforced=False, effort=bad)]
+            with self.subTest(bad=bad):
+                out = self.run_harness({"args": {"entries": entries},
+                                        "replies": {"e0": "ok", "e1": "ok"}})
+                self.assertEqual([], out["calls"])
+                self.assertIn('entry "e1" carries an effort that is not one of '
+                              "low, medium, high, xhigh, max", out["error"])
+                self.assertNotIn("secret-sentinel", out["error"])
+
+
 class TestRefusalsEscapeTheId(DispatchScriptTestCase):
     """(d2) #2166: every validation refusal that prints an id prints it
     through `JSON.stringify`, the JS register of the `%r` that

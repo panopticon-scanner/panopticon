@@ -397,7 +397,9 @@ class TestTheEntryVariesWithTheHostOnlyWhereF4SaysItDoes(unittest.TestCase):
     # host-agnostic cell: it is stamped only on a RETURN-PERSIST entry, because
     # it describes the object the controller will persist from the reply --
     # so it follows `delivery`, which is already a host field.
-    _HOST_FIELDS = {"agent", "enforced", "model", "delivery", "output_schema"}
+    # #3893 adds `effort`: Claude's role profile names one and generic's has none,
+    # so it follows `model`, which is already a host field.
+    _HOST_FIELDS = {"agent", "enforced", "model", "effort", "delivery", "output_schema"}
 
     def setUp(self):
         # ONE review root shared by both hosts -- §9.6's "one fixture, two
@@ -472,6 +474,10 @@ class TestTheEntryVariesWithTheHostOnlyWhereF4SaysItDoes(unittest.TestCase):
                 self.assertEqual(model_resolver.resolve_model("claude", "domain_panel")["model"],
                                  c["model"])
                 self.assertIsNone(g["model"])
+                # #3893: the role's effort rides beside the model; a host with no
+                # effort policy carries no such key.
+                self.assertEqual("medium", c["effort"])
+                self.assertNotIn("effort", g)
                 self.assertNotIn("delivery", c)
                 self.assertEqual("return_json", g["delivery"])
                 self.assertNotIn("output_schema", c)          # self-writes: no constrained reply
