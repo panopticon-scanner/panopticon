@@ -630,7 +630,8 @@ def credential_code(bundle, code):
 
     - no catalogue at all, for any code;
     - a domain the catalogue holds but whose entries cannot be read;
-    - an entry with no name, or one that is not text, or no category that is text.
+    - an entry with no name, or one that is not text or is blank, or no category
+      that is text and not blank.
     """
     if not isinstance(code, str) or not code:
         return False
@@ -649,7 +650,8 @@ def credential_code(bundle, code):
     if code not in entries:
         return False                    # a fallback code, or one it does not hold
     name, category = ocrdb.code_name(bundle, code), ocrdb.category_of(bundle, code)
-    if name is None or category is None:
+    # A name of nothing but spaces says nothing either.
+    if not (name and name.strip() and category and category.strip()):
         return True
     return names_a_credential(name) or names_a_credential(category)
 

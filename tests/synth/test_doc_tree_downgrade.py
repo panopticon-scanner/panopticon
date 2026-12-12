@@ -309,9 +309,10 @@ class TestACredentialKeepsItsSeverity(_Tree):
                     finding, = report["findings"]
                     self.assertEqual(("HIGH", None), (finding["severity"], finding.get("doc_policy")))
 
-    def test_a_word_that_only_starts_with_a_credential_word_is_not_one(self):
-        # `tokenizer` holds `token`. Matched anywhere in a word, this finding was
-        # exempt, kept its HIGH under `docs/` and failed the gate.
+    def test_a_word_listed_as_harmless_does_not_exempt(self):
+        # `tokenizer` holds `token`, and a credential word counts anywhere in a word.
+        # This finding was exempt for it, kept its HIGH under `docs/` and failed the
+        # gate. `tokenizer` is on the short list of words that are not about one.
         for name, bundle in _catalogs():
             for shape, override in OVERRIDES:
                 with self.subTest(catalog=name, override=shape):
@@ -322,19 +323,37 @@ class TestACredentialKeepsItsSeverity(_Tree):
                                      (finding["severity"], finding.get("doc_policy")))
                     self.assertEqual(("PASS", 0), (report["summary"]["gate"], exit_code))
 
+    # Whole words that hold a credential word and are not about a credential: the
+    # list the owner ruled, and one more this file already held (`credentialed`).
+    HARMLESS = ("tokenize", "tokenizes", "tokenized", "tokenizer", "tokenizers", "tokenizing",
+                "tokenization", "tokenizations", "tokenise", "tokenises", "tokenised",
+                "tokeniser", "tokenisers", "tokenising", "tokenisation", "tokenisations",
+                "passwordless", "secretary", "secretaries", "secretarial", "secretariat",
+                "secretive", "secrete", "secretes", "secreted", "secreting", "secretion",
+                "secretions", "credentialed")
+
     def test_the_words(self):
         yes = ("hardcoded password", "Passwords in the guide", "API key in guide", "api_key",
                "apikey", "API-KEYS", "private key", "private_key", "the secrets file",
                "AWS credentials", "a credential.", "auth_token", "authToken", "authtoken",
                "PGPASSWORD", "GITHUB_TOKEN", "clientSecret", "dbPassword", "a token", "Tokens",
-               # A capital starts a word, so the word before it has ended.
                "secretKey", "passwordField", "apiKeyValue", "tokenValue",
-               # And a digit does not carry one on (gate run 2).
-               "password1", "token123", "Hardcoded password1 in the deployment guide",
-               "apikey2", "secrets2", "PRIVATE_KEY_1")
-        no = ("tokenizer", "tokenization", "Tokenize the input", "tokenizerInput",
-              "passwordless login", "the secretary", "secretive", "credentialed scan",
-              "Live AWS access key", "keyboard", "an api keyring", "", "quality")
+               # Run together with another word, in either case (seat review of
+               # `21689805`): main kept each of these, and so does this.
+               "SECRETKEY", "secretkey", "passwordhash", "passwordfile", "tokenstore",
+               "APIKEYVALUE", "TOKENVALUE", "aws_secretkey", "secretaccesskey",
+               "credentialsfile", "tokenissuer", "tokeniv", "passwordedit",
+               "password1", "token123", "apikey2", "secrets2", "PRIVATE_KEY_1",
+               "Hardcoded SECRETKEY in the deployment guide",
+               "Hardcoded secretkey in the deployment guide",
+               "Production passwordhash in guide",
+               # A harmless word excuses only itself.
+               "tokenizer password", "a secretary's token", "passwordless API key",
+               "an api keyring")
+        no = ("Tokenize the input", "tokenizerInput", "tokenizerConfig", "TokenizerV2",
+              "passwordless login", "the secretary", "a credentialed scan",
+              "a tokenizer, a secretary and a secretion", "TOKENIZER-based", "tokenizer_config",
+              "Live AWS access key", "keyboard", "", "quality")
         for text in yes:
             with self.subTest(names_one=text):
                 self.assertTrue(findings_mod.names_a_credential(text))
@@ -344,10 +363,47 @@ class TestACredentialKeepsItsSeverity(_Tree):
         # One list: the scanner builders ask the same words (#3864).
         self.assertIs(tool_base.names_a_credential, findings_mod.names_a_credential)
 
+    def test_every_listed_word_is_harmless_in_any_case(self):
+        for word in self.HARMLESS:
+            for form in (word, word.upper(), word.capitalize()):
+                with self.subTest(word=form):
+                    self.assertFalse(findings_mod.names_a_credential(form))
+                    self.assertFalse(findings_mod.names_a_credential("the %s is slow" % form))
+
+    def test_a_listed_word_is_listed_from_its_first_letter_to_its_last(self):
+        # An exception is a whole word. With a letter or a digit on either side of it,
+        # it is another word, which nobody listed, and that keeps the severity.
+        for word in self.HARMLESS:
+            for longer in (word + "x", word + "s2", word + "2", "x" + word, "de" + word,
+                           word + "password", word.upper() + "X"):
+                if longer.lower() in self.HARMLESS:
+                    continue                # `tokenizer` + `s` is `tokenizers`
+                with self.subTest(word=longer):
+                    self.assertTrue(findings_mod.names_a_credential(longer))
+        for word in ("passwordlessness", "secretariats", "secretaryship", "secretively",
+                     "tokenizable", "HTMLTokenizer", "detokenizer", "credentialedscan"):
+            with self.subTest(word=word):
+                self.assertTrue(findings_mod.names_a_credential(word))
+
+    def test_a_credential_word_run_together_with_another_keeps_the_severity(self):
+        # Seat review of `21689805`. While a word had to END with a credential word,
+        # each of these was INFO and passed; on main each kept its HIGH and failed.
+        for name, bundle in _catalogs():
+            for title in ("Hardcoded SECRETKEY in the deployment guide",
+                          "Hardcoded secretkey in the deployment guide",
+                          "Production passwordhash in guide"):
+                with self.subTest(catalog=name, title=title):
+                    exit_code, report, _ = self.synthesize(
+                        bundle, _raw("SEC-A1A", "HIGH", title=title, category="security"))
+                    finding, = report["findings"]
+                    self.assertEqual(("HIGH", None),
+                                     (finding["severity"], finding.get("doc_policy")))
+                    self.assertEqual(("FAIL", 1), (report["summary"]["gate"], exit_code))
+
     def test_a_digit_after_a_credential_word_still_names_one(self):
-        # Gate run 2: read as another word, `password1` exempted nothing, and this was
-        # INFO and passed. With no code, and with a fallback code, so only the title
-        # can keep it.
+        # Gate run 2: while a word had to end with a credential word, `password1`
+        # exempted nothing, and this was INFO and passed. With no code, and with a
+        # fallback code, so only the title can keep it.
         for name, bundle in _catalogs():
             for code in (None, "SEC-X0X"):
                 for title in ("Hardcoded password1 in the deployment guide",
@@ -433,8 +489,10 @@ def _drop(path):
     return change
 
 
-# What a value in the catalogue can be when it is not a name.
-NOT_A_NAME = (None, "", 0, 7, ["secret"], {"name": "secret"}, True)
+# What a value in the catalogue can be when it is not text, and when it is not a name:
+# text that is blank names nothing either (seat review of `21689805`).
+NOT_TEXT = (None, "", 0, 7, ["secret"], {"name": "secret"}, True)
+NOT_A_NAME = NOT_TEXT + (" ", "\t\n")
 
 
 class TestACodeTheCatalogueCannotDescribeIsACredential(_Tree):
@@ -545,7 +603,7 @@ class TestTheCataloguesReaders(unittest.TestCase):
     def test_code_name_is_none_for_a_name_that_is_not_text(self):
         # A truthy value that is not a string is not a name: handed on, a list of
         # words or a number would be searched as its `str`.
-        for value in NOT_A_NAME:
+        for value in NOT_TEXT:
             with self.subTest(name=repr(value)):
                 changed = _sec(ocrdb.load_bundle(), _set(("entries", "SEC-B3A", "name"), value))
                 self.assertIsNone(ocrdb.code_name(changed, "SEC-B3A"))
@@ -717,10 +775,13 @@ class TestWhatWasWrittenDecidesTheMarker(_Tree):
         finding, _summary = self.governed_as_loaded("SEC-A1A", "HIGH", title=title)
         self.assertEqual(("HIGH", False), (finding["severity"], MARKER in finding))
 
-    def test_a_cut_does_not_end_a_word(self):
-        # 1,995 characters and `tokenizer`: cut at 2,000 the title ends in `token`.
-        title = "x" * 1995 + "tokenizer"
-        self.assertTrue(tool_base.inert_text(title).endswith("token" + tool_base.INERT_CUT))
+    def test_a_cut_does_not_make_a_credential_word(self):
+        # 1,994 characters, a space and `tokenizer`: cut at 2,000 the title ends in
+        # the word `token`, and whole it ends in `tokenizer`, which is not about one.
+        title = "x" * 1994 + " tokenizer"
+        self.assertTrue(tool_base.inert_text(title).endswith("x token" + tool_base.INERT_CUT))
+        self.assertTrue(findings_mod.names_a_credential(tool_base.inert_text(title)))
+        self.assertFalse(findings_mod.names_a_credential(title))
         for name, bundle in _catalogs():
             for shape, override in OVERRIDES:
                 with self.subTest(catalog=name, override=shape):

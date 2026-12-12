@@ -23,9 +23,9 @@
   credential alone. It told one by a word in the finding's title, category or source, and never
   by its code. `SEC-B3A` (embedded-credential-or-api-key-in-repo) under `docs/`, titled "Live
   AWS access key in deployment guide", holds none of the words, so it was published INFO and
-  passed the gate. That is so on main today, on the shipped catalog, with no override or with
-  one that gives a reason. Where the INFO was reset (an empty override, or any catalog with
-  ranges) the reset hid it, and making the policy's INFO stand would have taken that cover away.
+  passed the gate: on the shipped catalog, with no override or with one that gives a reason.
+  Where the INFO was reset (an empty override, or any catalog with ranges) the reset hid it, and
+  making the policy's INFO stand would have taken that cover away.
   - **By its code.** A finding whose code the catalogue files as being about a credential is
     exempt whatever its title says. The set is read off the catalogue and listed nowhere: a code
     whose name, or whose category's name, holds one of the credential words. On 0.6.0 that is 12
@@ -33,32 +33,22 @@
     `SEC-C2B`, `SEC-C3A`, `SEC-H2A`, `SEC-H3A`, `SEC-H3B` and `SEC-H3C`. The last six are there
     by the word (`csrf-missing-token-protection`, the `token-and-federation` category) and are
     not about a secret someone pasted. They keep their severity under a doc tree, which can
-    fail a gate and cannot pass one.
-  - **By a word, not by part of one.** The words (secret, credential, token, password, API key,
-    private key) were matched anywhere in a word, so a finding about a tokenizer was read as one
-    about a credential, kept its HIGH under `docs/` and failed the gate. A word now has to end
-    with one: `token`, `tokens`, `auth_token`, `authToken`, `authtoken` and `PGPASSWORD` do;
-    `tokenizer`, `passwordless` and `secretary` do not. A title that held only such a longer
-    word is now downgraded like any other. A digit does not carry a word on: `password1` and
-    `token123` are a password and a token.
-  - **What the catalogue cannot say counts as a credential.** A code is in the set unless the
-    catalogue says, in words, what it is about and the words name no credential. An entry with
-    no name, or one that is not text, a category that is gone, or a domain whose entries cannot
-    be read, used to read as "not a credential", and the finding was INFO.
-  - **One catalogue for the run, read once.** The policy now reads the catalogue, and it read
-    it first and on its own: a catalogue it could not read (cut short, not there, permission
-    denied, an I/O error) it took for none, so the finding under `SEC-B3A` was INFO, while the
-    later reads succeeded and the run finished certified. `synthesize` now reads the catalogue
+    fail a gate and cannot pass one. A code the catalogue cannot describe, because its name or
+    its category is missing, blank or not text, counts as one about a credential.
+  - **A few words that hold a credential word are not about one.** The words (secret,
+    credential, token, password, API key, private key) count anywhere in a word, as before:
+    `authtoken`, `PGPASSWORD`, `SECRETKEY`, `passwordhash`, `password1`. So a finding about a
+    tokenizer was read as one about a credential, kept its HIGH under `docs/` and failed the
+    gate. A short list of whole words no longer counts: `tokenize` and `tokenise` in their forms
+    (`tokenizer`, `tokenization`), `passwordless`, `secretary`, `secretarial`, `secretariat`,
+    `secretive`, `secrete`, `secretion` and `credentialed`. A listed word excuses only itself
+    (`tokenizer password` still names a credential), `tokenizerConfig` reads as `tokenizer`,
+    and a word nobody listed keeps the finding's severity.
+  - **One catalogue for the run.** The policy reads the catalogue now. `synthesize` reads it
     once, before any rule does, and hands that one to the policy, the verify queue and the
-    verdict stage. A catalogue that cannot be read, or is not there, refuses the run with exit
-    3, on the `--emit-verify-queue` pass as well, which used not to check. The driver's
-    tool-verify queue does the same.
-  - **Neither a cut nor a spelling decides what the policy governs.** With #3864's rule the
-    policy is answered from what was written. A credential word past a title's 2,000th
-    character keeps the severity, and a title cut in the middle of `tokenizer` does not end in
-    `token`. A path with a control character in it is not looked up under the way a report
-    spells it (`\x0a`), so a file of that name beside a link does not earn the finding the
-    policy's INFO.
+    verdict stage, and the driver's tool-verify queue does the same. A catalogue that cannot
+    be read, or is not there, refuses the run with exit 3. That now holds on the
+    `--emit-verify-queue` pass as well, which did not check.
   - **A doc path that names no file is counted whatever was written there.** An INFO at such a
     path was left out of `doc_policy.not_a_doc_file` (#3207). It is held to its code's default
     like any finding the policy does not govern, and the report did not say why.

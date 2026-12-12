@@ -476,24 +476,39 @@ AS_WRITTEN = "_as_written"
 # here because the answer has to be taken where the text is last whole, and for a
 # scanner finding that is in the builders below.
 #
-# A word has to END with one: `token`, `tokens`, `auth_token`, `authToken`,
-# `authtoken` and `PGPASSWORD` do, and a word that goes on in LETTERS is another
-# word: `tokenizer`, `passwordless`, `secretary`. Matched anywhere in a word (#3863
-# gate run 1), a finding about a tokenizer was read as one about a credential and
-# kept out of the doc-tree policy. A digit does not carry a word on (gate run 2):
-# `password1` and `token123` are a password and a token, and read as another word a
-# finding titled "Hardcoded password1 in the deployment guide" was INFO.
+# A credential word counts ANYWHERE in a word, as it always did: `authtoken`,
+# `PGPASSWORD`, `SECRETKEY`, `passwordhash`, `tokenstore`, `password1`. A few whole
+# words that hold one are not about a credential, and they are listed, each from its
+# first letter to its last: `tokenizer`, `passwordless`, `secretary`. A word nobody
+# listed keeps the finding's severity (#3868, owner ruling).
+#
+# It was the other way about for a while inside #3863: a word had to END with a
+# credential word, so that a finding about a tokenizer was not read as one about a
+# token. That also let `SECRETKEY` and `passwordhash` through, which main had kept.
 _CREDENTIAL_WORDS = re.compile(
-    r"(?:secrets?|credentials?|tokens?|passwords?|api[-_ ]?keys?|private[-_ ]keys?)"
-    r"(?![A-Za-z])", re.I)
-# `authToken` is two words to this rule: a capital after a lower-case letter or a digit
-# starts one.
+    r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
+_NOT_ABOUT_A_CREDENTIAL = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"tokeni[sz](?:e|es|ed|er|ers|ing|ation|ations)"    # tokenize, tokeniser, tokenization
+    r"|passwordless"
+    r"|secretar(?:y|ies|ial|iat)"
+    r"|secretive"
+    r"|secret(?:e|es|ed|ing|ion|ions)"                  # to secrete, a secretion
+    r"|credentialed"                                    # a credentialed scan
+    r")(?![A-Za-z0-9])", re.I)
+# `authToken` is two words, and so is `tokenizerConfig`: a capital after a lower-case
+# letter or a digit starts one.
 _CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 def names_a_credential(text: Any) -> bool:
-    """Does `text` hold a word that ends with one of the credential words?"""
-    return bool(_CREDENTIAL_WORDS.search(_CAMEL_HUMP.sub(" ", str(text))))
+    """Does `text` hold a credential word, in any word but the listed harmless ones?
+
+    A listed word is taken out whole and what is left is searched, so it excuses
+    only itself: `tokenizer password` still names a credential. It leaves a line
+    break behind, which no credential word spans."""
+    words = _CAMEL_HUMP.sub(" ", str(text))
+    return bool(_CREDENTIAL_WORDS.search(_NOT_ABOUT_A_CREDENTIAL.sub("\n", words)))
 
 
 def about_a_credential(category: Any, title: Any, source: Any) -> bool:
