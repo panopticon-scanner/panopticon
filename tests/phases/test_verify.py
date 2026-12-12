@@ -20,6 +20,7 @@ import scripts.phases.evidence_scope as evidence_scope
 import scripts.ocrdb as ocrdb
 import scripts.evidence as evidence
 import scripts.synth.backups as backups_mod
+import scripts.synth.codes as codes_mod
 import scripts.synth.verdict_scope as scope_mod
 
 
@@ -1243,3 +1244,180 @@ class TestTheBackupIsToldWhatCouldNotBeResolved(unittest.TestCase):
         prompt = self._prompt(files, [hostile])
         self.assertIn("ambiguous: config.py (2 candidates, differing)", prompt)
         self.assertNotIn("ambiguous: planted.py", prompt)
+
+
+class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
+    """#3875. Whether a cell gets a primary advisor, and whether a confirmed claim
+    gets a backup, was scored on the severity the reviewer CLAIMED. The report
+    publishes the one the range discipline leaves, so `SEC-A2A` filed LOW was
+    published CRITICAL without anyone having been asked, and one filed MEDIUM and
+    confirmed once failed the gate without its second opinion. Both gates score on
+    the higher of the two, against the run's catalog, in every place that asks:
+    execute, done, the backup round, and the reply check that re-derives its scope."""
+
+    RUN_ID = "run-3875"
+    ABSENT = object()
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self._t.name)
+        self.addCleanup(self._t.cleanup)
+        os.makedirs(runio._pano(self.root, "verdicts"), exist_ok=True)
+        self.manifest = {"run_id": self.RUN_ID, "host": "claude",
+                         "security_mode": "standard", "flags": {}}
+
+    @staticmethod
+    def _with_ranges():
+        """A catalog in which every code has a `severity_range`: the OCRDb 0.7.0
+        development cut. The shipped one has none."""
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures",
+                            "ocrdb-0.7.0-dev.json")
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _run_on(self, bundle):
+        """Every read of the catalog from here on gives `bundle`; returns the reads."""
+        reads = []
+
+        def load(path=None):
+            reads.append(path)
+            return bundle
+        patch = mock.patch.object(ocrdb, "load_bundle", load)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return reads
+
+    def _one_claim(self, severity, code="SEC-A2A", override=ABSENT, primary=None):
+        """One SEC cell holding one claim as its reviewer wrote it. `primary` is the
+        verdict its primary advisor has given, if it has answered."""
+        path = os.path.join(self.root, "src", "a.py")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("import os\n")
+        claim = {"title": "the claim", "severity": severity, "domain": "SEC", "code": code,
+                 "category": "injection", "location": {"file": "src/a.py", "line_start": 1}}
+        if override is not self.ABSENT:
+            claim["severity_override"] = override
+        runio._write_json(runio._pano(self.root, "groups.json"),
+                          {"groups": [{"name": "G", "files": ["src/a.py"]}]})
+        runio._write_json(runio._pano(self.root, "coverage-G.json"), {"effective": ["SEC"]})
+        runio._write_json(runio._pano(self.root, "findings-G-SEC.json"), {
+            "findings": [claim],
+            "_panopticon": {"run_id": self.RUN_ID, "role": "domain_panel",
+                            "domain": "SEC", "group": "G"}})
+        cell = review._load_cell_findings(self.root, self.manifest, "G", "SEC")
+        if primary:
+            runio._write_json(
+                verify._verify_out_file(self.root, "G", "SEC", "primary", 0),
+                {"verdicts": [{"finding_id": f["id"], "verdict": primary, "reasoning": "r"}
+                              for f in cell],
+                 "_panopticon": {"run_id": self.RUN_ID, "role": "domain_advisor",
+                                 "domain": "SEC", "group": "G", "stage": "primary"}})
+        return cell
+
+    def _asked(self):
+        """The stages of the round `verify_execute` puts on the table now."""
+        result = verify.verify_execute(self.root, self.manifest)
+        if result.kind != "checkpoint":
+            return []
+        with open(runio._pano(self.root, "dispatch-request.json"), encoding="utf-8") as fh:
+            return [entry["stage"] for entry in json.load(fh)["entries"]]
+
+    def test_a_claim_the_report_will_raise_is_put_to_the_primary_advisor(self):
+        """The issue's first two rows, at the phase."""
+        for code, published in (("SEC-A2A", "CRITICAL"), ("SEC-A1A", "HIGH")):
+            with self.subTest(code=code):
+                bundle = self._with_ranges()
+                self._run_on(bundle)
+                claim, = self._one_claim("LOW", code)
+                self.assertEqual(("LOW", published),
+                                 (claim["severity"],
+                                  codes_mod.severity_after_discipline(claim, bundle)))
+                self.assertFalse(verify.verify_done(self.root, self.manifest))
+                self.assertEqual(["primary"], self._asked())
+
+    def test_done_and_execute_agree_on_every_catalog(self):
+        """One decision: a round `done` says is owed is one `execute` dispatches, and
+        the other way about. With no ranges a claim below its default stands as filed,
+        and nobody is asked; with an override that gives no reason it is raised to the
+        default on any catalog, and somebody is."""
+        for name, bundle, override, owed in (
+                ("ranges", self._with_ranges(), self.ABSENT, True),
+                ("no ranges", ocrdb.load_bundle(), self.ABSENT, False),
+                ("no ranges, an override with no reason", ocrdb.load_bundle(), {}, True),
+                ("ranges, a lowering that stands", self._with_ranges(),
+                 {"reason": "test-or-fixture-scope: only the fixture's own file"}, False)):
+            with self.subTest(name):
+                self._run_on(bundle)
+                self._one_claim("LOW", override=override)
+                self.assertEqual(not owed, verify.verify_done(self.root, self.manifest))
+                self.assertEqual(["primary"] if owed else [], self._asked())
+
+    def test_a_confirmed_claim_gets_its_backup_on_the_published_severity(self):
+        """The third row. MEDIUM confirmed once scores 2.4, under the backup's floor;
+        the CRITICAL it is published at scores 24."""
+        bundle = self._with_ranges()
+        self._run_on(bundle)
+        claim, = self._one_claim("MEDIUM", primary="CONFIRMED")
+        scope = verify._cell_backup_findings(self.root, self.manifest, "G", "SEC", bundle)
+        self.assertEqual([claim["id"]], [f["id"] for f in scope])
+        self.assertFalse(verify._verify_backup_done(self.root, self.manifest, bundle))
+        self.assertFalse(verify.verify_done(self.root, self.manifest))
+        self.assertEqual(["backup"], self._asked())
+        # With no catalog to publish it by, it is MEDIUM, and has no backup.
+        self.assertEqual([], verify._cell_backup_findings(
+            self.root, self.manifest, "G", "SEC", None))
+
+    def test_the_reply_check_scopes_the_backup_as_the_phase_does(self):
+        """`persist` re-derives the backup round's scope to hold a reply to it. It
+        holds no catalog of its own, so the scope reads the run's: scored as claimed
+        there, the part the phase dispatched had no claims to answer and its reply was
+        refused as part 0 of a cell with no parts."""
+        bundle = self._with_ranges()
+        reads = self._run_on(bundle)
+        claim, = self._one_claim("MEDIUM", primary="CONFIRMED")
+        self.assertEqual(["backup"], self._asked())
+        del reads[:]
+        handed = persist._verify_claims(self.root, self.manifest, "G", "SEC", "backup")
+        self.assertEqual([claim["id"]], [f["id"] for f in handed])
+        self.assertEqual(1, len(reads), "the catalog, read where no caller holds one")
+        with open(runio._pano(self.root, "dispatch-request.json"), encoding="utf-8") as fh:
+            entry, = json.load(fh)["entries"]
+        reply = {"verdicts": [{"finding_id": claim["id"], "verdict": "CONFIRMED",
+                               "reasoning": "checked"}],
+                 "_panopticon": {"run_id": self.RUN_ID, "role": "domain_advisor",
+                                 "domain": "SEC", "group": "G", "stage": "backup"}}
+        self.assertEqual((True, ""), persist.accepts(entry, reply))
+        self.assertFalse(persist.is_done(entry))
+        runio._write_json(entry["out_file"], reply)
+        self.assertTrue(persist.is_done(entry))
+        self.assertTrue(verify.verify_done(self.root, self.manifest))
+
+    def test_a_claim_the_report_will_lower_is_asked_about_as_before(self):
+        """The higher of the two, never the published alone. `COD-A1A` filed CRITICAL
+        with no override is published MEDIUM where there are ranges. Scored as
+        published, its backup (2.4 against a floor of 8) would no longer be summoned."""
+        bundle = self._with_ranges()
+        self._run_on(bundle)
+        claim, = self._one_claim("CRITICAL", "COD-A1A")
+        self.assertEqual("MEDIUM", codes_mod.severity_after_discipline(claim, bundle))
+        self.assertEqual(["primary"], self._asked())
+        self._one_claim("CRITICAL", "COD-A1A", primary="CONFIRMED")
+        self.assertEqual(["backup"], self._asked())
+
+    def test_done_reads_the_catalog_once_and_names_one_it_cannot_read(self):
+        reads = self._run_on(self._with_ranges())
+        self._one_claim("MEDIUM", primary="CONFIRMED")
+        del reads[:]
+        self.assertFalse(verify.verify_done(self.root, self.manifest))
+        self.assertEqual(1, len(reads))
+
+        def unreadable(path=None):
+            raise ValueError("OCRDb bundle x unreadable: gone")
+        with mock.patch.object(ocrdb, "load_bundle", unreadable):
+            for ask in (lambda: verify.verify_done(self.root, self.manifest),
+                        lambda: verify._verify_backup_done(self.root, self.manifest),
+                        lambda: verify._cell_backup_findings(
+                            self.root, self.manifest, "G", "SEC")):
+                with self.assertRaisesRegex(runio.DriverError, "OCRDb bundle unreadable"):
+                    ask()

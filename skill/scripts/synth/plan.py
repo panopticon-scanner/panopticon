@@ -14,6 +14,7 @@ import scripts.findings_contract as findings_contract
 import scripts.group_runner as group_runner
 import scripts.inert as inert
 import scripts.ingest_tools as ingest_tools
+import scripts.ocrdb as ocrdb
 import scripts.plan_contract as plan_contract
 import scripts.safe_glob as safe_glob
 import scripts.score_gate as score_gate
@@ -152,10 +153,14 @@ DISPATCH_PLAN_GLOB = "dispatch-plan*.json"
 # validate it against; any OTHER dispatch-plan*.json is rejected as stray.
 DRIVER_DISPATCH_PLAN = "dispatch-plan-driver.json"
 
-def engaged_matrix_cells(findings):
+def engaged_matrix_cells(findings, bundle=ocrdb.LOAD):
     """Matrix (group, domain) cells scoring >= F_p — the cells a primary advisor
     engages. Called BEFORE verdicts are derived, so the score uses the unverified
     evidence factor, the same as phases.verify.verify_execute's own engagement decision.
+
+    #3875: and the same severity, the higher of the claimed and the one the report
+    would publish, on `bundle`: the run's catalog (left out, the vendored one is
+    read; None is no catalog).
 
     `findings` here is the DEDUPED/aggregated list (prepare_for_queue has
     already run), whereas phases.verify.verify_execute/verify_done score
@@ -172,7 +177,10 @@ def engaged_matrix_cells(findings):
         if grp is None or dom is None:
             continue
         cells.setdefault((grp, dom), []).append(f)
-    return {key for key, cf in cells.items() if score_gate.should_engage_primary(cf)}
+    if bundle is ocrdb.LOAD:
+        bundle = ocrdb.load_bundle()
+    return {key for key, cf in cells.items()
+            if score_gate.should_engage_primary(cf, bundle)}
 
 def _finding_owed_verification(finding, engaged):
     """Was this finding owed an advisor verdict? A matrix finding is owed only when

@@ -12,6 +12,7 @@ import scripts.claim_scope as claim_scope
 import scripts.dispatch as dispatch
 import scripts.evidence as evidence
 import scripts.findings_contract as findings_contract
+import scripts.ocrdb as ocrdb
 import scripts.score_gate as score_gate
 # #1720: ONE owner for the enforcement posture -- the loop re-derives it
 # to CHECK the dispatch request this module writes, so both sides must
@@ -526,7 +527,7 @@ def verify_execute(review_root, manifest):
         pending: list[dict[str, Any]] = []
         for domain in coverage._effective_domains(review_root, group):
             cell = review._load_cell_findings(review_root, manifest, group, domain)
-            if cell is None or not score_gate.should_engage_primary(cell):
+            if cell is None or not score_gate.should_engage_primary(cell, bundle):
                 continue   # unreviewed, or below-gate: unverified + disclosed at synth
             if _verify_cell_done(review_root, manifest, group, domain, "primary"):
                 continue
@@ -570,23 +571,32 @@ def verify_execute(review_root, manifest):
     return engine.PhaseResult(kind="advanced", message="verify: all cells verified")
 
 def verify_done(review_root, manifest):
+    # #3875: the catalog `verify_execute` scores on, read the same way. Scored
+    # without it here, a cell the round was owed read as done before it was asked.
+    bundle = runio._load_ocrdb_bundle()
     for group, _files in coverage._discovered_groups(review_root):
         for domain in coverage._effective_domains(review_root, group):
             cell = review._load_cell_findings(review_root, manifest, group, domain)
-            if cell is None or not score_gate.should_engage_primary(cell):
+            if cell is None or not score_gate.should_engage_primary(cell, bundle):
                 continue
             if not _verify_cell_done(review_root, manifest, group, domain, "primary"):
                 return False
-    return (_verify_backup_done(review_root, manifest)
+    return (_verify_backup_done(review_root, manifest, bundle)
             and verify_tools._verify_tools_done(review_root, manifest))
 
-def _cell_backup_findings(review_root, manifest, group, domain):
+def _cell_backup_findings(review_root, manifest, group, domain, bundle=ocrdb.LOAD):
     """The cell's primary-CONFIRMED findings that sit in a category scoring
     >= F_b on primary-stage evidence — the adversarial backup's scope. [] when
-    the primary bundle is absent or no category clears F_b."""
+    the primary bundle is absent or no category clears F_b.
+
+    #3875: `bundle` is the catalog the score is read against. Left out, it is read
+    here (`runio._load_ocrdb_bundle`), so a caller with none of its own (the reply
+    check, `persist._verify_claims`) scores as the phase does."""
     cell = review._load_cell_findings(review_root, manifest, group, domain)
     if not cell:
         return []
+    if bundle is ocrdb.LOAD:
+        bundle = runio._load_ocrdb_bundle()
     # #1521: merged across the primary round's parts -- a chunked cell keeps its
     # later parts' verdicts in sibling files, and reading only part 0 would
     # silently narrow the backup's scope to the first slice.
@@ -611,7 +621,7 @@ def _cell_backup_findings(review_root, manifest, group, domain):
         by_cat.setdefault(f.get("category") or "general", []).append(f)
     out = []
     for cat_findings in by_cat.values():
-        if score_gate.should_summon_backup(cat_findings):
+        if score_gate.should_summon_backup(cat_findings, bundle):
             out += [f for f in cat_findings
                     if (f["evidence"].get("status") == "advisor_confirmed")]
     return out
@@ -703,7 +713,7 @@ def _verify_backup_execute(review_root, manifest, host, bundle, guide_path=None)
         group_record: dict[str, Any] = {}
         skipped = False
         for domain in coverage._effective_domains(review_root, group):
-            scope = _cell_backup_findings(review_root, manifest, group, domain)
+            scope = _cell_backup_findings(review_root, manifest, group, domain, bundle)
             if not scope:
                 continue
             if _verify_cell_done(review_root, manifest, group, domain, "backup",
@@ -761,13 +771,15 @@ def _verify_backup_execute(review_root, manifest, host, bundle, guide_path=None)
                            % (len(all_entries), ngroups))
     return None
 
-def _verify_backup_done(review_root, manifest):
+def _verify_backup_done(review_root, manifest, bundle=ocrdb.LOAD):
+    if bundle is ocrdb.LOAD:
+        bundle = runio._load_ocrdb_bundle()
     for group, files in coverage._discovered_groups(review_root):
         # N2: a cell that will never be dispatched must not hold the phase open.
         if not files:
             continue
         for domain in coverage._effective_domains(review_root, group):
-            scope = _cell_backup_findings(review_root, manifest, group, domain)
+            scope = _cell_backup_findings(review_root, manifest, group, domain, bundle)
             if scope and not _verify_cell_done(review_root, manifest, group,
                                                domain, "backup", cell=scope):
                 return False
