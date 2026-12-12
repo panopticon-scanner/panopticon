@@ -313,10 +313,16 @@ def _codex_surface_problem(surface, shell):
     changes = []
     if _known_surface(surface, shell) is None:
         changes += _tool_list_changes(surface, shell)
-    changes += _changed("forbidden-global measurements", set(forbidden), _FORBIDDEN_GLOBALS)
-    defined = {name for name, value in forbidden.items() if value != "undefined"}
-    if defined:
-        changes.append("forbidden globals defined: %s" % _names(defined))
+    if not isinstance(forbidden, dict):
+        # Nothing was measured of the six names, so nothing is known undefined.
+        changes.append("the forbidden-global measurement is not an object")
+    else:
+        changes += _changed("forbidden-global measurements", set(forbidden), _FORBIDDEN_GLOBALS)
+        # Anything but "undefined" is defined: "function", "object", or a value
+        # that is not a `typeof` answer at all.
+        defined = {name for name, value in forbidden.items() if value != "undefined"}
+        if defined:
+            changes.append("forbidden globals defined: %s" % _names(defined))
     if changes:
         return ("effective Codex surface is not the confined read-only tool set (%s)"
                 % "; ".join(changes))

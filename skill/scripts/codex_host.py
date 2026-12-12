@@ -41,13 +41,21 @@ DEFAULT_RUNNER = children.launch
 # unenforced fallback, so an unregistered machine has to be told what to run.
 REGISTER_REMEDY = "run: python3 skill/scripts/dispatch.py --emit-host-agents codex"
 # #3892: the refusal for the OTHER reason no reviewer can launch. The shells are
-# all there and the tool-policy check still did not prove -- a Codex CLI whose
-# tool surface this version does not know reads exactly so. It must not name
-# REGISTER_REMEDY: the operator has run that, and running it again changes nothing.
+# all there and the tool-policy check still did not prove. Two things read so,
+# and the remedy differs. A shell that is there but stale or damaged (an older
+# version's, an edited one, one that no longer parses) is fixed by
+# REGISTER_REMEDY, and the refusal names it. With every shell current, a Codex
+# CLI whose tool surface this version does not know reads so, and then the
+# refusal must NOT name that command: running it again changes nothing. Presence
+# alone tells the two apart no better than a guess, so the bytes are compared.
 TOOL_POLICY_UNPROVEN = (
     "Codex is enforced-only, and this run's tool-policy check is %s, so no reviewer can "
-    "launch. The registered shells are all present, so registering them again changes "
-    "nothing. What the check (%s) found: %s")
+    "launch. %s What the check (%s) found: %s")
+SHELLS_CURRENT = ("The registered shells are all present and are the ones this version "
+                  "emits, so registering them again changes nothing.")
+SHELLS_NOT_CURRENT = "%d registered shell(s) are not the ones this version emits (%s); %s."
+SHELLS_NOT_COMPARED = ("The registered shells are all present, but they could not be compared "
+                       "with the ones this version emits (%s), so they may be stale; %s.")
 # The check's own detail ends in the whole measured surface; what differs is
 # named before that, and this much of it is shown.
 TOOL_POLICY_DETAIL_SHOWN = 900
@@ -166,13 +174,16 @@ def _shell(entry, registration_dir):
             # #3892: an entry is built with no shell whenever the run's
             # tool-policy check is not proven. Missing shells are one cause, and
             # `require_registered_shells` names them and the command that emits
-            # them. With every shell present that command is no remedy, and
-            # saying it sent an operator to register what was registered.
+            # them. A shell that is present can still be stale or damaged, and
+            # only comparing its bytes tells; `require_proven_tool_policy` does
+            # that once, before the first launch. This refusal compares nothing,
+            # so it names no remedy and points at the line that has one.
             require_registered_shells(registration_dir)
             raise ValueError(
-                "Codex reviewer entry names no registered shell, and the shells are all "
-                "registered: this run's tool-policy check is not proven, and Codex is "
-                "enforced-only. The run's posture line says what the check found")
+                "Codex reviewer entry names no registered shell, and every shell file is "
+                "present: this run's tool-policy check is not proven, and Codex is "
+                "enforced-only. The run's posture line says what the check found and "
+                "what to do")
         return safety_config()
     if not isinstance(agent, str) or not re.fullmatch(r"panopticon-[a-z0-9-]+", agent):
         raise ValueError("invalid Codex registered shell name")
@@ -229,16 +240,39 @@ def require_registered_shells(registration_dir=None):
             % (len(missing), directory, ", ".join(missing), REGISTER_REMEDY))
 
 
-def require_proven_tool_policy(state, row):
+def _shells_sentence(compare_shells):
+    """What the refusal may say of the shells, which are all present: that they
+    are current, or which are not and the command that emits them.
+
+    `compare_shells()` answers `(stale, missing)` by registered name, as
+    `dispatch.compare_shells` does. If it cannot answer, the
+    refusal claims neither: it says the comparison failed and still names the
+    command, because a stale shell is then not ruled out.
+    """
+    try:
+        stale, missing = compare_shells()
+    except Exception as exc:                # noqa: BLE001 -- a refusal, never a traceback
+        return SHELLS_NOT_COMPARED % (
+            redact.redact_diagnostic("%s: %s" % (type(exc).__name__, exc), 200),
+            REGISTER_REMEDY)
+    not_current = sorted({*stale, *missing})
+    if not_current:
+        return SHELLS_NOT_CURRENT % (len(not_current), ", ".join(not_current), REGISTER_REMEDY)
+    return SHELLS_CURRENT
+
+
+def require_proven_tool_policy(state, row, compare_shells):
     """Refuse ONCE, before any launch, when the shells are registered and the
     tool-policy check still did not prove (#3892).
 
     Every entry of such a run is built with no shell, and `_shell` refuses each
     one, three launches' worth of attempts per entry. Codex 0.177.3 was the
     case: its tool surface was not the known one, the check refuted, and the
-    run told the operator to register shells that were all there. The runner
-    calls this from `prepare`, after `require_registered_shells`, with this
-    run's own verdict (`state`) and evidence row for the capability.
+    run told the operator to register shells that were all there and current.
+    The runner calls this from `prepare`, after `require_registered_shells`,
+    with this run's own verdict (`state`), its evidence row for the capability,
+    and a way to compare the shells (`_shells_sentence`), which is only called
+    when this refuses.
 
     No row is not this refusal: nothing was measured, so there is nothing to
     name, and `_shell` still refuses each entry. The row is a file on disk, so
@@ -251,7 +285,7 @@ def require_proven_tool_policy(state, row):
     shown = redact.redact_diagnostic(detail, TOOL_POLICY_DETAIL_SHOWN)
     if len(shown) < len(redact.redact_before_cut(detail)):
         shown += " [...]"
-    raise ValueError(TOOL_POLICY_UNPROVEN % (state, by, shown))
+    raise ValueError(TOOL_POLICY_UNPROVEN % (state, _shells_sentence(compare_shells), by, shown))
 
 
 def _overrides(config, prefix=""):

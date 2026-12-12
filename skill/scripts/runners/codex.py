@@ -181,9 +181,11 @@ class Runner(base.HostRunner):
             codex_host.require_registered_shells()
             # #3892: the shells are all there. If this run's tool-policy check
             # still did not prove, every entry was built with no shell and would
-            # be refused one launch attempt at a time, for a reason the operator
-            # cannot act on. Say it once, with what the check found.
-            codex_host.require_proven_tool_policy(*self._tool_policy(review_root))
+            # be refused one launch attempt at a time, each naming a remedy that
+            # may not be one. Say it once: whether the shells are current, and
+            # what the check found.
+            state, row = self._tool_policy(review_root)
+            codex_host.require_proven_tool_policy(state, row, self._compare_shells)
         self.run_dir = os.path.abspath(run_dir)
         self.review_root = os.path.abspath(review_root)
 
@@ -195,6 +197,12 @@ class Runner(base.HostRunner):
         evidence = loop_batch.evidence_for(review_root, self.namespace)
         return (hosts.posture(self.host, evidence)[hosts.TOOL_POLICY_ENFORCED],
                 evidence.get(hosts.TOOL_POLICY_ENFORCED))
+
+    def _compare_shells(self):
+        """`(stale, missing)` for this host's registered shells, from the one
+        owner of that comparison, which `driver readiness` reports through."""
+        from scripts import dispatch, hosts
+        return dispatch.compare_shells(self.host, hosts.spec(self.host).registration_dir)
 
     @staticmethod
     def parse_envelope(entry_id, stdout, returncode, stderr=None):

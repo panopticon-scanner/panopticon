@@ -860,6 +860,37 @@ class TestARefusedRegistrationNamesItselfAsTheRemedy(unittest.TestCase):
         for line in out:
             self.assertIn("fix:", line)
 
+    def test_codex_has_its_own_tool_policy_remedy(self):
+        """#3892, #3894 review. The shared text is Claude's: it names the emit
+        command outright, "a fresh session", and `--allow-unenforced`, which
+        lets no reviewer launch on a host that is enforced-only. On Codex a
+        stale shell and a CLI whose tool surface is not known read the same,
+        so the line says how to tell them apart."""
+        text = host_disclosure.remedy(hosts.TOOL_POLICY_ENFORCED, "codex")
+        self.assertTrue(text.startswith("if a shell is missing, stale or damaged "
+                                        "(`driver readiness` says which), run "
+                                        "`python3 skill/scripts/dispatch.py "
+                                        "--emit-host-agents codex`; with current shells, "), text)
+        self.assertIn("tool surface is not one this version has measured", text)
+        self.assertIn("--allow-unenforced does not help a review run: Codex is "
+                      "enforced-only", text)
+        self.assertNotIn("fresh session", text)
+        self.assertNotIn("or re-run with --allow-unenforced", text)
+        # The other hosts keep the shared text, where both halves are true.
+        for host in ("claude", "kimi"):
+            with self.subTest(host=host):
+                shared = host_disclosure.remedy(hosts.TOOL_POLICY_ENFORCED, host)
+                self.assertIn("--emit-host-agents %s` and start a fresh session" % host, shared)
+                self.assertIn("or re-run with --allow-unenforced", shared)
+
+    def test_codex_read_scope_does_not_order_a_registration_that_may_be_current(self):
+        text = host_disclosure.remedy(hosts.READ_SCOPE_CONFINED, "codex")
+        self.assertNotIn("register the shells with", text)
+        self.assertIn("with registered shells (`python3 skill/scripts/dispatch.py "
+                      "--emit-host-agents codex` emits them)", text)
+        self.assertIn("If tool_policy_enforced is not proven either, one measurement "
+                      "failed for both and its line says what to do", text)
+
     def test_codex_with_no_refusal_still_gets_the_emit_remedy(self):
         text = host_disclosure.remedy(hosts.READ_SCOPE_CONFINED, "codex")
         self.assertIn("--emit-host-agents codex", text)

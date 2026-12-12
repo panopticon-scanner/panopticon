@@ -22,7 +22,14 @@
   - **One refusal, before any launch, that says what is true.** When every shell is registered
     and the run's tool-policy check is not proven, `driver loop --host codex` now stops once and
     says so, with what the check found: the nearest known surface and each tool or global that
-    differs from it. It no longer names `--emit-host-agents codex` unless a shell is missing.
+    differs from it. It compares each shell with the one this version emits. A stale or damaged
+    shell is named with `--emit-host-agents codex`, which fixes it; with every shell current it
+    says that registering them again changes nothing.
+  - **The posture line has a Codex remedy for the tool policy.** It printed Claude's: the emit
+    command outright, "start a fresh session", and `--allow-unenforced`, which lets no reviewer
+    launch on a host that is enforced-only. It now says how to tell a stale shell from a CLI
+    whose tool surface is not known, and that `--allow-unenforced` does not help a review run.
+    The read-scope line beside it no longer orders a registration that may be current.
   - The probe change is a commit of its own and applies alone to a checkout from before it. No
     Codex was launched for this; the live check on 0.177.3 is still to be run.
 - **Tools closure re-resolved: eight of Dependabot #3869's nine bumps; Semgrep stays at 1.186.0.**

@@ -292,6 +292,36 @@ def test_a_defined_or_unmeasured_forbidden_global_is_named(tmp_path):
     assert "nearest known surface" not in detail
 
 
+@pytest.mark.parametrize("since", SINCE)
+@pytest.mark.parametrize("value", ["object", "function", "string", "", None, 0, ["undefined"]])
+def test_a_forbidden_global_that_is_anything_but_undefined_refutes_every_claim(
+        since, value, tmp_path):
+    """#3894 review: `process` is an object where it exists, not a function, so
+    "defined" cannot mean "is a function"."""
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    surface["forbidden"]["process"] = value
+    assert _states(measured, tmp_path) == (hosts.REFUTED,) * 3
+    assert 'forbidden globals defined: "process"' in _tool_policy_detail(measured, tmp_path)
+
+
+@pytest.mark.parametrize("since", SINCE)
+@pytest.mark.parametrize("forbidden", [
+    ["exec", "patch", "spawn", "fetch", "process", "require"], "undefined", 7, True,
+    None, {}, [],
+])
+def test_a_forbidden_measurement_that_is_no_object_refutes_and_does_not_raise(
+        since, forbidden, tmp_path):
+    """#3894 review: a list of the six names used to refute; it must not raise now."""
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    surface["forbidden"] = forbidden
+    assert _states(measured, tmp_path) == (hosts.REFUTED,) * 3
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert ("the forbidden-global measurement is not an object" in detail
+            or "missing forbidden-global measurements" in detail)
+
+
 @pytest.mark.parametrize("tools,globals_of,expected", [
     ("0.162.1", "0.177.3", ("the Codex 0.162.1 surface's", 'unexpected globals: "content"')),
     ("0.177.3", "0.162.1", ("the Codex 0.177.3 surface's", 'missing globals: "content"')),

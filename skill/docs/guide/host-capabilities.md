@@ -101,8 +101,9 @@ scoped allowed and denied accesses; and `codex-write-surface-absent` proves
 and the shell-less setup fallback. These are real offline CLI checks, not paid reviewer turns, and
 their details name the inspected registration/runtime surfaces. Removing a tool restriction,
 widening a tested read grant or exposing one write route on one role refutes the corresponding
-probe. The tool surface must be one this version has measured whole (#3892): the one Codex had
-through 0.162.1, or Codex 0.177.3's, where the "ask the user" tool is the Code Mode tool
+probe. The tool surface must be one this version has measured whole (#3892): the older one, first
+measured on Codex 0.162.1, or the one first measured on Codex 0.177.3, where the "ask the user" tool
+is the Code Mode tool
 `message_user__request_user_input` and no longer a direct one, and `content` is one more output
 global beside `text` and `image`. The parts of two surfaces are never joined: both "ask the user"
 tools, neither, or one surface's tools under the other's globals are each refuted, and so is any

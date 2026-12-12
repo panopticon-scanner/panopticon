@@ -520,8 +520,16 @@ def _refuted_by_one_more_tool(registered):
     return by, detail
 
 
-def test_prepare_refuses_once_when_the_shells_are_there_and_the_tool_policy_is_refuted(
+def _emit_current(registered):
+    """The shells this install emits, in place of the fixture's empty files."""
+    from scripts import dispatch
+    dispatch.emit_host_agents("codex", str(registered))
+    return registered / dispatch.registered_agent_filename("codex", "scout.md")
+
+
+def test_prepare_refuses_once_when_the_shells_are_current_and_the_tool_policy_is_refuted(
         tmp_path, registered):
+    _emit_current(registered)
     by, detail = _refuted_by_one_more_tool(registered)
     _evidence(tmp_path, "refuted", detail, by)
     launcher = mock.Mock(side_effect=AssertionError("must not launch"))
@@ -531,7 +539,7 @@ def test_prepare_refuses_once_when_the_shells_are_there_and_the_tool_policy_is_r
     message = str(caught.value)
     assert "enforced-only" in message
     assert "tool-policy check is refuted" in message
-    assert "registered shells are all present" in message
+    assert "are the ones this version emits, so registering them again changes nothing" in message
     # What changed, in the probe's own words, and the probe that said it.
     assert "codex-effective-tools" in message
     assert "nearest known surface: Codex 0.177.3" in message
@@ -542,6 +550,66 @@ def test_prepare_refuses_once_when_the_shells_are_there_and_the_tool_policy_is_r
     assert runner.run_dir is None
 
 
+def _without_search(text):
+    assert '["read_file", "search", "list_files"]' in text
+    return text.replace('["read_file", "search", "list_files"]', '["read_file", "list_files"]')
+
+
+def _with_the_shell_tool(text):
+    assert "features.shell_tool = false" in text
+    return text.replace("features.shell_tool = false", "features.shell_tool = true")
+
+
+@pytest.mark.parametrize("damage", [
+    _without_search, _with_the_shell_tool, lambda text: text + "\nname = = broken [\n",
+], ids=["a-tool-removed", "the-shell-tool-enabled", "toml-that-does-not-parse"])
+def test_a_damaged_shell_gets_the_emit_command_and_not_the_sentence_that_it_is_no_use(
+        tmp_path, registered, damage):
+    """#3894 review. Each of these was refused with "registering them again
+    changes nothing", and re-emitting fixed each one: the file was there, which
+    is all that had been checked."""
+    scout = _emit_current(registered)
+    scout.write_text(damage(scout.read_text(encoding="utf-8")), encoding="utf-8")
+    _evidence(tmp_path, "refuted", "what the check found")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError) as caught:
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    message = str(caught.value)
+    assert ("1 registered shell(s) are not the ones this version emits (%s); %s."
+            % (scout.name, codex_host.REGISTER_REMEDY)) in message
+    assert "changes nothing" not in message
+    assert "what the check found" in message
+    # Re-emitting is the remedy: after it the same refusal says the shells are current.
+    _emit_current(registered)
+    with pytest.raises(ValueError, match="registering them again changes nothing"):
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+
+
+def test_shells_from_another_version_are_all_named(tmp_path, registered):
+    """The fixture's shells are empty files: present, and none of them current."""
+    _evidence(tmp_path, "refuted", "what the check found")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError) as caught:
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    message = str(caught.value)
+    assert "5 registered shell(s) are not the ones this version emits" in message
+    assert codex_host.REGISTER_REMEDY in message and "changes nothing" not in message
+
+
+def test_a_comparison_that_fails_claims_neither(tmp_path, registered, monkeypatch):
+    from scripts import dispatch
+    _emit_current(registered)
+    _evidence(tmp_path, "refuted", "what the check found")
+    monkeypatch.setattr(dispatch, "compare_shells",
+                        mock.Mock(side_effect=OSError("no temp directory")))
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError) as caught:
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    message = str(caught.value)
+    assert "could not be compared with the ones this version emits (OSError: no temp" in message
+    assert "changes nothing" not in message and codex_host.REGISTER_REMEDY in message
+
+
 def test_prepare_refuses_an_unknown_tool_policy_that_was_measured(tmp_path, registered):
     _evidence(tmp_path, "unknown", "effective Codex inspection could not run: timed out")
     runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
@@ -549,11 +617,17 @@ def test_prepare_refuses_an_unknown_tool_policy_that_was_measured(tmp_path, regi
         runner.prepare(str(tmp_path / "run"), str(tmp_path))
 
 
-def test_prepare_accepts_a_proven_tool_policy(tmp_path, registered):
+def test_prepare_accepts_a_proven_tool_policy_and_compares_nothing(
+        tmp_path, registered, monkeypatch):
+    from scripts import dispatch
+    compare = mock.Mock(return_value=([], []))
+    monkeypatch.setattr(dispatch, "compare_shells", compare)
     _evidence(tmp_path, "proven", "effective Codex V8 ALL_TOOLS inspected")
     runner = codex.Runner(runner=mock.Mock())
     runner.prepare(str(tmp_path / "run"), str(tmp_path))
     assert runner.run_dir == str(tmp_path / "run")
+    # The shells are rendered and read only when there is a refusal to word.
+    compare.assert_not_called()
 
 
 def test_a_proven_row_from_evidence_this_host_cannot_read_is_still_unproven(

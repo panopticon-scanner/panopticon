@@ -747,8 +747,10 @@ def test_an_entry_with_no_shell_is_not_told_to_register_shells_that_are_there(tm
     with pytest.raises(ValueError) as caught:
         codex_host.command(entry, env, root, root, registration_dir=str(registered))
     message = str(caught.value)
-    assert "the shells are all registered" in message
+    assert "every shell file is present" in message
     assert "tool-policy check is not proven" in message
+    # It compared nothing, so it names no remedy: the posture line has one.
+    assert "posture line says what the check found and what to do" in message
     assert "--emit-host-agents" not in message
     # One shell gone: that IS the remedy again, and the missing shell is named.
     missing = registered / dispatch.registered_agent_filename("codex", "scout.md")
@@ -759,26 +761,82 @@ def test_an_entry_with_no_shell_is_not_told_to_register_shells_that_are_there(tm
     assert codex_host.REGISTER_REMEDY in str(caught.value)
 
 
+def _current():
+    return [], []
+
+
 @pytest.mark.parametrize("state", [hosts.REFUTED, hosts.UNKNOWN])
-def test_an_unproven_tool_policy_is_refused_with_what_the_check_found(state):
+def test_an_unproven_tool_policy_with_current_shells_is_not_told_to_register_them(state):
     row = {"state": state, "by": "codex-effective-tools",
            "detail": 'panopticon-scout.toml: not the confined set (unexpected globals: "content")'}
     with pytest.raises(ValueError) as caught:
-        codex_host.require_proven_tool_policy(state, row)
+        codex_host.require_proven_tool_policy(state, row, _current)
     message = str(caught.value)
     assert "tool-policy check is %s" % state in message
-    assert "registered shells are all present" in message
+    assert ("The registered shells are all present and are the ones this version emits, "
+            "so registering them again changes nothing.") in message
     assert "codex-effective-tools" in message
     assert row["detail"] in message and not message.endswith("[...]")
     assert "--emit-host-agents" not in message
 
 
+@pytest.mark.parametrize("stale,missing,said", [
+    (["panopticon-scout.toml"], [],
+     "1 registered shell(s) are not the ones this version emits (panopticon-scout.toml); "),
+    (["panopticon-scout.toml", "panopticon-advisor.toml"], ["panopticon-scout.toml"],
+     "2 registered shell(s) are not the ones this version emits "
+     "(panopticon-advisor.toml, panopticon-scout.toml); "),
+    ([], ["panopticon-setup-scan.toml"],
+     "1 registered shell(s) are not the ones this version emits (panopticon-setup-scan.toml); "),
+])
+def test_an_unproven_tool_policy_with_a_stale_shell_names_it_and_the_emit_command(
+        stale, missing, said):
+    """#3894 review: a shell that is present can be an older version's, an edited
+    one or one that no longer parses. Re-emitting fixes each, so that is the remedy."""
+    row = {"state": hosts.REFUTED, "by": "codex-effective-tools", "detail": "what it found"}
+    with pytest.raises(ValueError) as caught:
+        codex_host.require_proven_tool_policy(hosts.REFUTED, row, lambda: (stale, missing))
+    message = str(caught.value)
+    assert said + codex_host.REGISTER_REMEDY + ". What the check" in message
+    assert "changes nothing" not in message
+    assert "what it found" in message
+
+
+def test_shells_that_could_not_be_compared_are_not_called_current():
+    token = "ghp_" + "a1B2" * 9
+
+    def cannot():
+        raise PermissionError("cannot read /home/op/.codex/agents " + token + " " + "y" * 500)
+
+    row = {"state": hosts.UNKNOWN, "by": "codex-effective-tools", "detail": "what it found"}
+    with pytest.raises(ValueError) as caught:
+        codex_host.require_proven_tool_policy(hosts.UNKNOWN, row, cannot)
+    message = str(caught.value)
+    assert "could not be compared with the ones this version emits (PermissionError: " in message
+    assert "so they may be stale; " + codex_host.REGISTER_REMEDY in message
+    assert "changes nothing" not in message
+    assert token not in message and "y" * 201 not in message
+
+
 def test_a_proven_tool_policy_or_one_never_measured_is_not_this_refusal():
+    # Counted, not raised: `_shells_sentence` turns any error into a sentence.
+    compared = []
+
+    def compare():
+        compared.append(1)
+        return [], []
+
     row = {"state": hosts.REFUTED, "by": "codex-effective-tools", "detail": "anything"}
-    assert codex_host.require_proven_tool_policy(hosts.PROVEN, row) is None
+    assert codex_host.require_proven_tool_policy(hosts.PROVEN, row, compare) is None
     for nothing_measured in (None, "refuted", ["refuted"]):
-        assert codex_host.require_proven_tool_policy(hosts.REFUTED, nothing_measured) is None
-        assert codex_host.require_proven_tool_policy(hosts.UNKNOWN, nothing_measured) is None
+        for state in (hosts.REFUTED, hosts.UNKNOWN):
+            assert codex_host.require_proven_tool_policy(
+                state, nothing_measured, compare) is None
+    # The shells are rendered and read only when there is a refusal to word.
+    assert compared == []
+    with pytest.raises(ValueError):
+        codex_host.require_proven_tool_policy(hosts.REFUTED, row, compare)
+    assert compared == [1]
 
 
 def test_the_tool_policy_refusal_shows_a_bounded_and_redacted_detail():
@@ -788,15 +846,15 @@ def test_the_tool_policy_refusal_shows_a_bounded_and_redacted_detail():
     filler = "x" * (codex_host.TOOL_POLICY_DETAIL_SHOWN - len(lead) - 11)
     row = {"state": hosts.REFUTED, "by": "b" * 500, "detail": lead + filler + " " + token + " tail"}
     with pytest.raises(ValueError) as caught:
-        codex_host.require_proven_tool_policy(hosts.REFUTED, row)
+        codex_host.require_proven_tool_policy(hosts.REFUTED, row, _current)
     message = str(caught.value)
     assert lead in message and message.endswith(" [...]")
     assert token[:10] not in message and "tail" not in message
     assert "b" * 81 not in message
-    assert len(message) < codex_host.TOOL_POLICY_DETAIL_SHOWN + 400
+    assert len(message) < codex_host.TOOL_POLICY_DETAIL_SHOWN + 500
     # A row with nothing in it still refuses, and says so.
     with pytest.raises(ValueError, match="no probe named.*no detail recorded"):
-        codex_host.require_proven_tool_policy(hosts.UNKNOWN, {})
+        codex_host.require_proven_tool_policy(hosts.UNKNOWN, {}, _current)
 
 
 def test_registered_shell_preflight_checks_every_role_and_sorted_missing_names(tmp_path, monkeypatch):
