@@ -195,21 +195,23 @@ class TestModelResolver(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL": "gemini-4-argon"}):
             self.assertEqual({"model": "gemini-4-argon", "model_override": True},
                              mr.entry_policy("agy", "domain_panel"))
+            # The mark is agy's alone.
+            self.assertNotIn("model_override", mr.entry_policy("gemini", "domain_panel"))
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL":
                                           '{"model": "gemini-4-carbon", "effort": "medium"}'}):
             self.assertEqual({"model": "gemini-4-carbon", "effort": "medium",
                               "model_override": True},
                              mr.entry_policy("agy", "domain_panel"))
-            self.assertNotIn("model_override", mr.entry_policy("gemini", "domain_panel"))
-            # Only agy's and Claude's runners take `effort` (#3893): on gemini and kimi it
-            # never reaches the entry, and codex, which has its own effort key, refuses it
-            # rather than drop it.
-            for host in ("gemini", "kimi"):
-                self.assertNotIn("effort", mr.entry_policy(host, "domain_panel"), host)
+            # Only agy's and Claude's runners take `effort` (#3893). Every other host refuses
+            # it at use rather than drop it: codex, which has its own effort key, and (#3897)
+            # gemini, kimi and generic, which read none.
             self.assertEqual("medium", mr.entry_policy("claude", "domain_panel")["effort"])
-            with self.assertRaisesRegex(ValueError,
-                                        "carries effort, which only agy and claude read"):
-                mr.entry_policy("codex", "domain_panel")
+            for host in ("codex", "gemini", "kimi", "generic"):
+                with self.subTest(host=host), self.assertRaisesRegex(
+                        ValueError, "model policy for %s domain_panel carries effort, which "
+                                    "only agy and claude read; %s would run at its default "
+                                    "effort" % (host, host)):
+                    mr.entry_policy(host, "domain_panel")
 
     # --- #3571 review: an effort the host would drop or refuse is refused up front ---------------
     def _refused(self, value, host, why):
@@ -340,6 +342,40 @@ class TestModelResolver(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN": '{"effort": "max"}'}):
             self.assertEqual({"model": None, "effort": "max"},
                              mr.entry_policy("claude", "setup_scan"))
+
+    def test_an_effort_only_override_is_refused_at_use_on_a_host_that_reads_no_effort(self):
+        """#3897: with no `--host` named the start check cannot know the host, and it lets an
+        effort alone through for Claude's sake. `entry_policy` ran its own check only for
+        hosts that read an effort key, so gemini and kimi ignored the effort AND lost the
+        role's model: the reviewer ran on the CLI's default model, with nothing said."""
+        key = "PANOPTICON_MODEL_DOMAIN_PANEL"
+        for value in ('{"effort": "high"}', '{"model": "some-model", "effort": "high"}'):
+            with mock.patch.dict(os.environ, {key: value}):
+                mr.validate_env_overrides(None)             # no host yet: not decided here
+                for host in ("gemini", "kimi", "generic"):
+                    with self.subTest(value=value, host=host):
+                        with self.assertRaisesRegex(
+                                ValueError, "model policy for %s domain_panel carries effort, "
+                                            "which only agy and claude read" % host):
+                            mr.entry_policy(host, "domain_panel")
+                        # The start check says the same once the host is known.
+                        self._refused(value, host, "carries effort, which only agy and claude read")
+        # Codex's key on those hosts is the same case from the other side.
+        with mock.patch.dict(os.environ, {key: '{"model": "m", "model_reasoning_effort": "low"}'}):
+            for host in ("gemini", "kimi", "generic"):
+                with self.subTest(host=host), self.assertRaisesRegex(
+                        ValueError, "carries model_reasoning_effort, which only codex reads"):
+                    mr.entry_policy(host, "domain_panel")
+
+    def test_an_override_with_no_effort_key_is_as_it_was_on_every_host(self):
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL": "some-model"}):
+            for host in ("gemini", "generic"):
+                with self.subTest(host=host):
+                    self.assertEqual({"model": "some-model"}, mr.entry_policy(host, "domain_panel"))
+            self.assertEqual("secondary", mr.entry_policy("kimi", "domain_panel")["model"])
+        for host in ("gemini", "kimi", "generic", "codex", "agy", "claude"):
+            with self.subTest(host=host):
+                mr.entry_policy(host, "domain_panel")       # the shipped profiles all pass
 
     def test_only_a_host_that_takes_an_effort_alone_has_one_for_an_unbound_entry(self):
         self.assertEqual("medium", mr.unbound_entry_effort("claude", "setup_scan"))

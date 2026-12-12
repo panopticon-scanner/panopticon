@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -420,6 +421,9 @@ SETUP_PHASES = (
 _SETUP_ARTIFACTS = ("setup-scan-brief.md", "setup-spine.json", "setup-proposal.json",
                     "setup-report.md", "setup-report.json",
                     "setup-complete.json", SETUP_MANIFEST, runio.HOST_CAPABILITIES, "host-settings.json")
+# #3897: what `--reset` clears that is a FOLDER. The per-effort copies of the guard
+# settings file above (#3893) are setup's own too, and `os.remove` cannot take a folder.
+_SETUP_ARTIFACT_DIRS = (runners_base.EFFORT_SETTINGS_DIR,)
 
 def _stale_batch_records(run_dir):
     """The `batch-<n>.json` records in `run_dir` that `--reset` may delete.
@@ -541,7 +545,10 @@ def _clear_setup_artifacts(review_root):
     into some review run's `runs/<tag>/`, where the record belongs to that run
     and may name a process that is still going. Left behind, it met
     `Batch.open`'s O_EXCL on the next `--setup` run -- and since `--reset`
-    skips recovery, the remedy the refusal names raised FileExistsError."""
+    skips recovery, the remedy the refusal names raised FileExistsError.
+
+    And the folder of per-effort settings copies (#3897, `_SETUP_ARTIFACT_DIRS`),
+    which goes with the settings file it is copied from."""
     draft = repo_config.draft_path(review_root)
     setup_dir = os.path.dirname(_setup_manifest_path(review_root))
     # #1737: an acceptance is this invocation's, not a standing one. `--reset`
@@ -565,6 +572,14 @@ def _clear_setup_artifacts(review_root):
                  + ([draft] if os.path.isfile(draft) else [])):
         try:
             os.remove(path)
+        except OSError:
+            pass
+    for path in (os.path.join(setup_dir, name) for name in _SETUP_ARTIFACT_DIRS):
+        try:
+            if os.path.islink(path):
+                os.remove(path)         # a link planted there: drop it, never follow it
+            else:
+                shutil.rmtree(path)     # which unlinks a link inside it, and follows none
         except OSError:
             pass
 

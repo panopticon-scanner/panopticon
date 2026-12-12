@@ -172,17 +172,16 @@ class TestBoundModel(unittest.TestCase):
     def test_codex_binds_the_effort_beside_the_model_and_no_other_host_does(self):
         # #2879. An effort in another host's resolved config never reaches its entry.
         cfg = {"model": "M", "model_reasoning_effort": "low", "alias": "x"}
-        for host, expected in (("codex", {"model": "M", "model_reasoning_effort": "low"}),
-                               ("kimi", {"model": "M"})):
-            with self.subTest(host=host), \
-                    mock.patch.object(model_resolver, "resolve_model", return_value=cfg):
-                self.assertEqual(expected, requests.bound_policy(host, "scout"))
-        # #3893: Claude reads an effort key of its own now, so Codex's key there is refused
-        # at use as it is on agy, never dropped: the launch would name the wrong effort.
         with mock.patch.object(model_resolver, "resolve_model", return_value=cfg):
-            with self.assertRaisesRegex(ValueError, "claude scout carries model_reasoning_effort, "
-                                                    "which only codex reads"):
-                requests.bound_policy("claude", "scout")
+            self.assertEqual({"model": "M", "model_reasoning_effort": "low"},
+                             requests.bound_policy("codex", "scout"))
+            # #3893, #3897: on every other host Codex's key is refused at use, never dropped
+            # in silence: the launch would run at an effort nobody asked for.
+            for host in ("claude", "kimi", "gemini", "agy"):
+                with self.subTest(host=host), self.assertRaisesRegex(
+                        ValueError, "%s scout carries model_reasoning_effort, which only "
+                                    "codex reads" % host):
+                    requests.bound_policy(host, "scout")
 
     def test_claude_binds_the_effort_beside_the_model_for_every_role(self):
         """#3893: every builder's entry carries the role's effort; the runner launches by it."""
