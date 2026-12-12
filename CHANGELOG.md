@@ -36,6 +36,14 @@
     rungs, and points at an all-domain routing guide that the review phase now writes into
     the run folder. Every code has criteria, where 129 had. The largest menu and criteria
     together are 87 KB (COD), where they were 12 KB (DAT).
+  - **A COD cell no longer fits an argument host on Linux.** agy and kimi take the prompt as
+    one argument, with a budget of 96 KiB there (#3861). The COD reviewer of a 48-file cell is
+    98 KB, at that budget and over it for all but the shortest review root, and the COD
+    advisor's prompt is over it with a single claim. Both are refused by name
+    (`prompt-too-large`), not launched. On macOS agy has 176 KiB (#3871): the reviewer fits
+    with 80 KB to spare, and an advisor cell of 25 claims is cut into one to five parts that
+    each fit with the room a retry needs. Hosts that read the prompt on stdin (claude, codex,
+    gemini) are not affected.
   - **Seventeen codes are about a credential, where twelve were (#3863).** The set is read off
     the catalog's names. `SEC-B3D`, `SEC-B3E`, `SEC-B3F`, `SEC-C3E` and `SEC-H3D` join it, and
     a finding under one of them keeps its severity under a doc tree.
