@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Tests: the run-lock tests no longer share a state folder (#3873).** A lock file is named
+  by its root's device and inode and is never removed, and a folder made after another is
+  deleted is handed the same inode. With one state folder for the whole suite, one test
+  failed once in CI on a lock file an earlier test had left under its root's name. Each test
+  in the file now has its own. No product code changed, beyond one sentence of documentation.
+  - A real run was checked for the same thing. A leftover lock file that nobody holds refuses
+    nothing: the next run on a folder with that inode takes it and writes its own record.
+  - One case does refuse, and `run_lock` now lists it under what the lock does not cover: a
+    process still running on a deleted target holds the lock of a new folder that reuses its
+    inode. The run is refused until that process exits, and the refusal names it. Both cases
+    have a test.
 - **Tests: six guards in redaction and the CI runners are pinned (#3758).** Each guard was
   right, and removing it left every test green. Tests only; no product code changed.
   - The fixture runner exits with pytest's exit code: `main()` returning 0 whatever the tests
