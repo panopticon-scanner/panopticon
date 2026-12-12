@@ -480,7 +480,7 @@ def end_retries(review_root, checkpoint, entries, errors):
     killed process left overrode it. The parts of a chunked verify cell share one
     budget, so one part that cannot fit ends the cell for all of them. A part is
     that large in two cases, and no retry repairs either. ONE claim with the menu
-    is over the budget. Or the cell was sized on macOS, where an argument's budget
+    is over the budget. Or the cell was sized for agy on macOS, where its budget
     is larger, and the run was resumed on Linux (#3871): its part size is kept, so
     a part can be refused there that a smaller split would have fitted.
 

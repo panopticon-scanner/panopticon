@@ -35,30 +35,49 @@ STDIN = "stdin"
 # One argument's limit on Linux is 131,071 bytes. 96 KiB leaves a quarter of that as
 # headroom: a budget set at the limit itself would make any byte a runner adds
 # between this measurement and the launch a failed launch again. This is the
-# budget on every platform but macOS.
+# budget of every argument host on every platform, but for agy on macOS.
 ARGV_BUDGET_BYTES = 96 * 1024
 
-# macOS has no limit on one argument. It has one limit, `ARG_MAX` (1,048,576
-# bytes), on the arguments, the environment and their pointer tables together.
-# The budget is half of it (#3871): the other half is for the environment and the
-# rest of the argv (agy's schema is an argument too). Nothing measures those at
-# launch. An environment that fills that half still fails in `execve` with
-# `E2BIG`, reported as a failed launch, as loudly as before #3861.
+# agy cuts a long prompt itself, and says nothing (#3871). Measured by the owner
+# on 2026-12-11, on macOS, with `--model gemini-4-carbon --effort high`: a
+# 520,142-byte `-p` argument launched and the envelope said SUCCESS, but the model
+# was handed the first 191,985 bytes of it and then `<truncated 328562 bytes>`,
+# and gave the cut as 192,000 bytes. The truncated count is about 420 bytes more
+# than the prompt alone explains, so agy counts some text of its own against the
+# same limit. A prompt cut without a word is worse than one refused, so no agy
+# prompt may reach this figure on any platform, by any channel.
+AGY_PROMPT_CUT_BYTES = 192000
+
+# agy's budget on macOS: 176 KiB, which leaves 11,776 bytes under the cut for
+# whatever agy adds. Measured end to end the same day, same platform and model:
+# a 180,222-byte `-p` argument with a marker at each end came back with both
+# (47,201 input tokens). macOS has no limit on one argument, only `ARG_MAX`
+# (1,048,576 bytes) on the arguments, the environment and their pointer tables
+# together, so `execve` is not what bounds this: agy's cut is. Nothing measures
+# the environment at launch. One that fills what is left of `ARG_MAX` still
+# fails in `execve` with `E2BIG`, reported as a failed launch, as loudly as
+# before #3861.
 #
-# So the argument budget is NOT the same everywhere, and a run splits its parts
+# So agy's budget is NOT the same everywhere, and an agy run splits its parts
 # by the platform it was first dispatched on. A part's size is recorded then and
 # kept (`phases.verify._part_size`), so a run resumed on the other platform cuts
 # its parts where it did; a part sized on macOS that is over the Linux budget is
 # refused there by name (`problem`), never launched.
-MACOS_ARGV_BUDGET_BYTES = 512 * 1024
+AGY_MACOS_ARGV_BUDGET_BYTES = 176 * 1024
 
-#: `sys.platform` values that get a budget of their own for an argument.
-_ARGV_BUDGETS_BY_PLATFORM = {"darwin": MACOS_ARGV_BUDGET_BYTES}
+#: (host, `sys.platform`) pairs with a measured budget of their own for an
+#: argument. One CLI's measurement moves that CLI only: kimi has never been
+#: measured past Linux's limit, and keeps 96 KiB everywhere.
+_ARGV_BUDGETS_MEASURED = {("agy", "darwin"): AGY_MACOS_ARGV_BUDGET_BYTES}
 
 # A STATED bound, not a measured limit of any CLI: none documents one. It is
 # here so that "on stdin" does not mean "of any size": a prompt this large is a
 # defect upstream (a menu, a file list or a claim nobody capped), and it should
-# fail by name before it is paid for.
+# fail by name before it is paid for. What has been shown (#3871, the owner on
+# macOS, 2026-12-11): claude (claude-fable-5-2) and codex 0.177.3
+# (gpt-6.2-astra) each returned both end markers of a 300,143-byte prompt on
+# stdin. Above that the budget is still stated, not measured, and gemini has
+# not been checked at any size.
 STDIN_BUDGET_BYTES = 1024 * 1024
 
 #: The channel each headless family uses. A host that is not named is handed
@@ -76,7 +95,8 @@ STDIN_BUDGET_BYTES = 1024 * 1024
 #: - agy: argument. Its help gives stdin one use, `--input-format stream-json`,
 #:   which also changes the envelope; the default `text` format documents none.
 #:   With the OCRDb 0.7.0 catalogue an empty COD prompt is about 95 KB, so on
-#:   Linux most COD cells are refused until #3871's second part.
+#:   Linux most COD cells are refused until #3871's second part. Whatever
+#:   channel that part takes, it stays under `AGY_PROMPT_CUT_BYTES`.
 #: - kimi: argument. The owner no longer runs it; it keeps the byte split and
 #:   gets no capture.
 CHANNELS = {
@@ -132,10 +152,10 @@ def platform():
 
 def budget(host):
     """The most bytes one prompt for this host may be, on this platform. Only an
-    argument's budget differs by platform."""
+    argument's budget can differ by platform, and only where it was measured."""
     how = channel(host)
     if how == ARGV:
-        return _ARGV_BUDGETS_BY_PLATFORM.get(platform(), _BUDGETS[ARGV])
+        return _ARGV_BUDGETS_MEASURED.get((host, platform()), _BUDGETS[ARGV])
     return _BUDGETS[how]
 
 
