@@ -18,13 +18,11 @@ import scripts.discovery as discovery
 import scripts.dispatch as dispatch
 import scripts.probes.common as probes_common
 import scripts.redact as redact
-import scripts.safe_write as safe_write
 from scripts import hosts
 from scripts.tools import ONLINE_ONLY
 from . import runio
 
 _DETAIL_MAX = 300
-_SHELL_MAX = 1024 * 1024
 _CHUNK = re.compile(r"_[0-9]+\Z")
 SKILL_ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                            os.pardir, os.pardir))
@@ -108,7 +106,8 @@ def groups_row(review_root, plan):
 
 def shells_row(host):
     """Whether the registered enforcement shells are the ones this install would emit, compared
-    under their registered names. The render goes to a temp directory; the real one is only read."""
+    under their registered names (`dispatch.compare_shells`). The render goes to a temp directory;
+    the real one is only read."""
     row = hosts.spec(host)
     if not row or not row.shell_format:
         return {"ok": None, "stale": [], "missing": [],
@@ -119,25 +118,11 @@ def shells_row(host):
                 "detail": row.registration_refusal or "host %s has no registration directory"
                 % host}
     remedy = "`python3 skill/scripts/dispatch.py --emit-host-agents %s`" % host
-    tmp = tempfile.mkdtemp(prefix="panopticon-shells-")
-    stale, missing = [], []
     try:
-        for rendered in sorted(dispatch.emit_host_agents(host, tmp)):
-            name = os.path.basename(rendered)
-            with open(rendered, "rb") as fh:
-                want = fh.read()
-            try:
-                have = safe_write.read_regular_bytes(os.path.join(directory, name), _SHELL_MAX)
-            except FileNotFoundError:
-                missing.append(name)
-                continue
-            if have != want:
-                stale.append(name)
+        stale, missing = dispatch.compare_shells(host, directory)
     except Exception as exc:                     # noqa: BLE001 -- a row, never a traceback
         return {"ok": None, "stale": [], "missing": [],
                 "detail": "could not compare with %s: %s" % (directory, _said(exc))}
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     if not (stale or missing):
         return {"ok": None, "stale": [], "missing": [], "detail": "current in %s" % directory}
     return {"ok": "warn", "stale": stale, "missing": missing,

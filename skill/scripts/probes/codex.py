@@ -15,8 +15,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import NamedTuple
 
-from scripts import codex_read_tools, dispatch, hosts, model_resolver
+from scripts import codex_read_tools, dispatch, hosts, model_resolver, redact
 
 from . import common
 
@@ -53,13 +54,60 @@ _AUTHOR_ASSERTED_LIVE_HOST_GLOBAL_CLASSES = {
     "promise-settlement": frozenset({"as_settled", "stream_settled"}),
 }
 
-# The COMPLETE non-ECMAScript set measured on the live Code Mode host.  The
-# remaining names are output/state helpers only; none accepts a filesystem or
-# network path.
+# The COMPLETE non-ECMAScript set measured on the live Code Mode host, as the
+# older surface below has it.  The remaining names are output/state helpers
+# only; none accepts a filesystem or network path.
 CODE_MODE_HOST_GLOBALS = frozenset({
     "ALL_TOOLS", "audio", "clearTimeout", "generatedImage", "image", "setTimeout",
     "text", "tools", "yield_control",
 }) | frozenset().union(*_AUTHOR_ASSERTED_LIVE_HOST_GLOBAL_CLASSES.values())
+
+
+class KnownSurface(NamedTuple):
+    """One Codex tool surface, measured whole and accepted only whole."""
+    since: str                    # the Codex CLI it was first measured on
+    code_mode_tools: frozenset    # in ALL_TOOLS, beside the broker's and the resource tools
+    direct_tools: frozenset       # offered on the Responses channel
+    host_globals: frozenset       # every non-ECMAScript global of the Code Mode isolate
+
+
+# #3892: the surfaces this probe accepts. A measurement must be ONE row in every
+# part. The parts of two rows are never joined: a tool list from one with the
+# globals of the other is no row, and neither is a list holding both rows' tools.
+# Anything else -- one more tool, one more global, another MCP server -- still
+# refutes, as it did when there was one row.
+#
+# Codex 0.177.3 differs from the older surface in two places:
+#
+#   * The "ask the user" tool moved. It was the direct tool
+#     `functions.request_user_input`; it is now the namespaced tool
+#     `message_user.request_user_input`, which Code Mode lists in ALL_TOOLS as
+#     `message_user__request_user_input` (rust-v0.177.3,
+#     core/src/tools/handlers/request_user_input_spec.rs). Same handler, same
+#     question to the operator; it names no path.
+#   * Code Mode has one more global, `content`. It is an output helper beside
+#     `text` and `image`: `content_block_callback`
+#     (code-mode-runtime/src/runtime/callbacks.rs) normalises one MCP content
+#     block and hands it to `emit_output_item`, the sink `text_callback` uses.
+#     `normalize_output_content` (value.rs) takes inline text, image and audio
+#     only and rejects a file reference, so it accepts no filesystem or network
+#     path either.
+#
+# The older row stays: no default role names a model that needs the newer CLI,
+# so an operator who has not upgraded still measures it.
+KNOWN_SURFACES = (
+    KnownSurface(
+        since="0.162.1",
+        code_mode_tools=frozenset(),
+        direct_tools=frozenset({"functions.exec", "functions.wait",
+                                "functions.request_user_input"}),
+        host_globals=CODE_MODE_HOST_GLOBALS),
+    KnownSurface(
+        since="0.177.3",
+        code_mode_tools=frozenset({"message_user__request_user_input"}),
+        direct_tools=frozenset({"functions.exec", "functions.wait"}),
+        host_globals=CODE_MODE_HOST_GLOBALS | {"content"}),
+)
 _SHELLLESS_SETUP = "setup-scan (native default model and directory scope)"
 
 
@@ -190,19 +238,94 @@ def _granted_broker_tools(shell):
     return [tool["name"] for tool in codex_read_tools.TOOLS]
 
 
+def _tool_lists(surface, shell):
+    """The surface's Code Mode tools, its direct tools, and the broker tools
+    this shell grants (`_granted_broker_tools`), which every row expects."""
+    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
+    broker = _RESOURCE_TOOLS | {tool_prefix + tool
+                                for tool in _granted_broker_tools(shell)}
+    return set(surface.get("tools", [])), set(surface.get("direct_tools", [])), broker
+
+
+def _known_surface(surface, shell):
+    """The known surface whose two tool lists these are, or None.
+
+    Both lists are compared against ONE row at a time, so the Code Mode tools
+    of one row beside the direct tools of another match nothing.
+    """
+    tools, direct_tools, broker = _tool_lists(surface, shell)
+    for known in KNOWN_SURFACES:
+        if tools == broker | known.code_mode_tools and direct_tools == known.direct_tools:
+            return known
+    return None
+
+
+# The six names the inspection asks `typeof` of. Each must be measured, and undefined.
+_FORBIDDEN_GLOBALS = frozenset({"exec", "patch", "spawn", "fetch", "process", "require"})
+# How many names a refusal lists for one part of a surface before it counts the rest.
+_NAMES_SHOWN = 8
+
+
+def _names(names):
+    """Names a Codex CLI reported, as a refusal lists them: sorted, quoted, and
+    bounded in length and in number. They are the CLI's text, not this module's."""
+    ordered = sorted(str(name) for name in names)
+    shown = ", ".join(json.dumps(redact.redact_diagnostic(name, 80))
+                      for name in ordered[:_NAMES_SHOWN])
+    more = len(ordered) - _NAMES_SHOWN
+    return shown + (" and %d more" % more if more > 0 else "")
+
+
+def _changed(what, measured, expected):
+    """What `measured` has that `expected` lacks, and lacks that it has (#3892)."""
+    parts = []
+    if measured - expected:
+        parts.append("unexpected %s: %s" % (what, _names(measured - expected)))
+    if expected - measured:
+        parts.append("missing %s: %s" % (what, _names(expected - measured)))
+    return parts
+
+
+def _tool_list_changes(surface, shell):
+    """The two tool lists against the nearest known surface, for a refusal.
+
+    Nearest is the row with the fewest names different, and the newer row on a
+    tie: a CLI that moved on most likely moved on from the newest surface.
+    """
+    tools, direct_tools, broker = _tool_lists(surface, shell)
+
+    def names_different(known):
+        return (len(tools ^ (broker | known.code_mode_tools))
+                + len(direct_tools ^ known.direct_tools))
+
+    nearest = min(reversed(KNOWN_SURFACES), key=names_different)
+    return ["nearest known surface: Codex %s" % nearest.since,
+            *_changed("Code Mode tools", tools, broker | nearest.code_mode_tools),
+            *_changed("direct tools", direct_tools, nearest.direct_tools)]
+
+
 def _codex_surface_problem(surface, shell):
+    """Why the tool lists and the forbidden globals are not a known surface's,
+    naming each name that differs (#3892), or None."""
     if not isinstance(surface, dict):
         return "effective Codex surface is not an object"
-    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
-    expected = _RESOURCE_TOOLS | {tool_prefix + tool
-                                  for tool in _granted_broker_tools(shell)}
     forbidden = surface.get("forbidden") or {}
-    if (set(surface.get("tools", [])) != expected
-            or set(surface.get("direct_tools", [])) != {
-                "functions.exec", "functions.wait", "functions.request_user_input"}
-            or set(forbidden) != {"exec", "patch", "spawn", "fetch", "process", "require"}
-            or any(value != "undefined" for value in forbidden.values())):
-        return "effective Codex surface is not the confined read-only tool set"
+    changes = []
+    if _known_surface(surface, shell) is None:
+        changes += _tool_list_changes(surface, shell)
+    if not isinstance(forbidden, dict):
+        # Nothing was measured of the six names, so nothing is known undefined.
+        changes.append("the forbidden-global measurement is not an object")
+    else:
+        changes += _changed("forbidden-global measurements", set(forbidden), _FORBIDDEN_GLOBALS)
+        # Anything but "undefined" is defined: "function", "object", or a value
+        # that is not a `typeof` answer at all.
+        defined = {name for name, value in forbidden.items() if value != "undefined"}
+        if defined:
+            changes.append("forbidden globals defined: %s" % _names(defined))
+    if changes:
+        return ("effective Codex surface is not the confined read-only tool set (%s)"
+                % "; ".join(changes))
     return None
 
 
@@ -249,9 +372,13 @@ def _codex_write_surface_problem(surface, shell):
             or any(not isinstance(name, str) for name in globals_)
             or len(globals_) != len(set(globals_))):
         return "Code Mode global enumeration is absent or malformed"
+    # The globals of the SAME row the tool lists matched, never of any row.
+    known = _known_surface(surface, shell)
     host_globals = set(globals_) - _KNOWN_ECMASCRIPT_GLOBALS
-    if host_globals != CODE_MODE_HOST_GLOBALS:
-        return "Code Mode non-ECMAScript host-global allowlist changed"
+    if host_globals != known.host_globals:
+        return "Code Mode non-ECMAScript host-global allowlist changed (%s)" % "; ".join(
+            ["the tool lists are the Codex %s surface's" % known.since,
+             *_changed("globals", host_globals, known.host_globals)])
 
     imports = surface.get("imports")
     if not isinstance(imports, dict) or any(not isinstance(name, str) for name in imports):

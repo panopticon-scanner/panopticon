@@ -81,6 +81,20 @@ _REMEDY = {
 # remedy rather than a silently wrong one.
 _REMEDY_BY_HOST = {
     "codex": {
+        # #3892: the shared text is Claude's here too. "Start a fresh session"
+        # names nothing a headless Codex run has, and `--allow-unenforced` lets
+        # no reviewer launch on a host that is enforced-only. Three things leave
+        # this unproven on Codex and this line cannot tell which, so it says how
+        # to tell: the shells first, then what the detail names.
+        hosts.TOOL_POLICY_ENFORCED:
+            "if a shell is missing, stale or damaged (`driver readiness` says "
+            "which), run `python3 skill/scripts/dispatch.py --emit-host-agents "
+            "codex`; with current shells, a tool or global the detail names as "
+            "unexpected or missing means this Codex CLI's tool surface is not one "
+            "this version has measured, and it needs a version that has; if the "
+            "reviewed tree ships its own panopticon-* agent files, remove them. "
+            "--allow-unenforced does not help a review run: Codex is "
+            "enforced-only, so no reviewer launches while this is not proven",
         hosts.ARTIFACT_WRITE_GUARD:
             "run headless with the Codex CLI on PATH and freshly emitted shells so "
             "codex-write-surface-absent can inspect every role; remove or classify "
@@ -96,13 +110,18 @@ _REMEDY_BY_HOST = {
         # would send the operator to Claude's settings file and transcript,
         # neither of which exists here. The primitive is the scope-bound MCP
         # read broker, and only a headless launch arms it.
+        # #3892: this said "register the shells" outright. On Codex one
+        # measurement answers this and the tool policy, so when both are
+        # unproven the cause is the same one, and that line says how to tell
+        # stale shells from a CLI whose surface is not known.
         hosts.READ_SCOPE_CONFINED:
             "Codex confines reads through its scope-bound MCP read broker, "
-            "which only a headless launch arms: register the shells with "
-            "`python3 skill/scripts/dispatch.py --emit-host-agents codex` and "
-            "run `driver loop --host codex --mode headless` -- a parent "
-            "session can override a child's native permissions, so session "
-            "mode cannot prove it",
+            "which only a headless launch arms: run `driver loop --host codex "
+            "--mode headless` with registered shells (`python3 "
+            "skill/scripts/dispatch.py --emit-host-agents codex` emits them) -- "
+            "a parent session can override a child's native permissions, so "
+            "session mode cannot prove it. If tool_policy_enforced is not proven "
+            "either, one measurement failed for both and its line says what to do",
     },
 }
 

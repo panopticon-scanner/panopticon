@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import tomllib
 
@@ -63,6 +64,65 @@ class TestHeadlessLoop(_HeadlessLoopCase):
         self.assertIsNone(namespace)                     # a review run
         self.assertIsNotNone(request)                    # ...but both were handed over
         self.assertTrue(request.endswith("dispatch-request.json"), request)
+
+    def test_a_codex_run_whose_tool_policy_is_refuted_stops_once_and_launches_nothing(self):
+        """#3892: with Codex 0.177.3 the isolation checks were refuted, every entry
+        was built with no shell, and each was attempted three times and told to
+        register shells that were registered. The whole loop, with the real Codex
+        runner: one refusal, before any launch, saying what the check found."""
+        import dataclasses
+
+        import scripts.hosts as hosts
+        import scripts.runners.codex as codex_runner
+
+        registered = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(registered, ignore_errors=True))
+        dispatch.emit_host_agents("codex", registered)
+        found = ('panopticon-scout.toml: effective Codex surface is not the confined read-only '
+                 'tool set (nearest known surface: Codex 0.177.3; unexpected Code Mode tools: '
+                 '"message_user__send_message_to_user_async")')
+
+        def refuted(host, target, **kw):
+            artifact = _all_proven_artifact(host)
+            for capability in (hosts.TOOL_POLICY_ENFORCED, hosts.READ_SCOPE_CONFINED,
+                               hosts.ARTIFACT_WRITE_GUARD):
+                artifact["capabilities"][capability] = {
+                    "state": hosts.REFUTED, "by": "codex-effective-tools", "detail": found}
+            return artifact
+
+        launcher = mock.Mock(side_effect=AssertionError("must not launch"))
+        d, floor = self._repo()
+        err = io.StringIO()
+        with mock.patch("scripts.host_probes.run_probes", side_effect=refuted), \
+             mock.patch.dict(hosts.HOSTS, {"codex": dataclasses.replace(
+                 hosts.spec("codex"), registration_dir=registered)}), \
+             contextlib.redirect_stderr(err):
+            status = self._run(d, floor, codex_runner.Runner(runner=launcher),
+                               "--allow-unenforced", "--host", "codex")
+        self.assertEqual(status["status"], "error", status)
+        said = json.dumps(status)
+        self.assertEqual(said.count("tool-policy check is refuted"), 1, status)
+        # The shells were emitted a moment ago by this version: they are current.
+        self.assertIn("are the ones this version emits, so registering them again "
+                      "changes nothing", said)
+        self.assertIn("message_user__send_message_to_user_async", said)
+        self.assertNotIn("--emit-host-agents", said)
+        launcher.assert_not_called()
+        # #3894 review: the run's posture line is the other thing the operator
+        # reads, and it printed Claude's remedy: the emit command unconditionally,
+        # "start a fresh session", and `--allow-unenforced`, which this run was
+        # given and which let no reviewer launch.
+        printed = err.getvalue()
+        policy = [line for line in printed.splitlines()
+                  if hosts.TOOL_POLICY_ENFORCED + " is refuted" in line]
+        self.assertTrue(policy, printed)
+        for line in policy:
+            self.assertIn("fix: if a shell is missing, stale or damaged", line)
+            self.assertIn("with current shells, a tool or global the detail names", line)
+            self.assertIn("--allow-unenforced does not help a review run", line)
+            self.assertIn("message_user__send_message_to_user_async", line)
+        self.assertNotIn("start a fresh session", printed)
+        self.assertNotIn("or re-run with --allow-unenforced", printed)
 
     def test_max_turns_warns_when_the_runner_cannot_honour_it(self):
         # M-9: orchestrate sets `runner.max_turns` unconditionally and the

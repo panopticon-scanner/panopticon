@@ -107,7 +107,7 @@ ln -s "$(pwd)/skill" ~/.agents/skills/panopticon
 python3 skill/scripts/dispatch.py --emit-host-agents codex
 ```
 
-Invoke with `$panopticon`, select it from `/skills`, or run `python3 skill/scripts/driver.py loop <target> --host codex`. Codex is enforced-only: every reviewer launches through the registered shell, and the loop refuses up front when a role's shell is missing.
+Invoke with `$panopticon`, select it from `/skills`, or run `python3 skill/scripts/driver.py loop <target> --host codex`. Codex is enforced-only: every reviewer launches through the registered shell, and the loop refuses up front when a role's shell is missing, or when the shells are there and the tool-policy check is not proven (a Codex CLI whose tool surface it does not know).
 
 ### Any other SKILL.md host
 

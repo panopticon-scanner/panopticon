@@ -13,7 +13,9 @@ import functools
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 # #5.0-01: a documented entrypoint run by path (`python3 skill/scripts/dispatch.py
 # --emit-host-agents <host>`, the remedy several readiness messages print), so
@@ -26,6 +28,7 @@ if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
 # target. The `from scripts import ...` line just below already requires
 # `scripts` to resolve, and the bootstrap above guarantees it when run by path.
 from scripts import claim_scope, codex_read_tools, evidence, hosts, model_resolver, plan_contract, toml_values
+import scripts.safe_write as safe_write
 import scripts.runners.gemini_home as gemini_home
 
 
@@ -210,6 +213,39 @@ def _shell_suffix(host):
 def registered_agent_filename(host, role_file):
     """Host-native filename for one registered enforcement profile."""
     return registered_agent_name(role_file) + _shell_suffix(host)
+
+
+# The most of one registered shell `compare_shells` reads. The emitted ones are a few kilobytes.
+SHELL_MAX_BYTES = 1024 * 1024
+
+
+def compare_shells(host, directory):
+    """`(stale, missing)`: the shells in `directory` that are not, byte for byte, the ones this
+    install would emit for `host`, and the ones that are not there, by registered name.
+
+    An edited or damaged shell is stale, and so is one another version emitted. One owner for
+    two readers: `driver readiness` reports it (`phases.readiness_plan.shells_row`), and the Codex
+    runner words its refusal by it (#3892). The render goes to a temp directory, removed on every
+    exit path; the real one is only read. Raises what the render or a read raises.
+    """
+    tmp = tempfile.mkdtemp(prefix="panopticon-shells-")
+    stale, missing = [], []
+    try:
+        for rendered in sorted(emit_host_agents(host, tmp)):
+            name = os.path.basename(rendered)
+            with open(rendered, "rb") as fh:
+                want = fh.read()
+            try:
+                have = safe_write.read_regular_bytes(os.path.join(directory, name),
+                                                     SHELL_MAX_BYTES)
+            except FileNotFoundError:
+                missing.append(name)
+                continue
+            if have != want:
+                stale.append(name)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return stale, missing
 
 
 def emit_host_agents(host, out_dir):

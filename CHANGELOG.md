@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Codex CLI 0.177.3 runs again, and a refuted tool-policy check says what changed (#3892).**
+  With 0.177.3 every Codex run stopped before its first model call. The CLI changed two names on
+  its tool surface, so the three isolation checks were refuted, as they should be for a surface
+  nobody had read. The run then told the operator to register shells that were registered, and
+  attempted every entry three times.
+  - **The probe accepts the 0.177.3 surface, whole.** The "ask the user" tool is no longer the
+    direct tool `functions.request_user_input`; Code Mode lists it as
+    `message_user__request_user_input`. And Code Mode has one more global, `content`, an output
+    helper beside `text` and `image`: in Codex's source at `rust-v0.177.3` it normalises one MCP
+    content block and hands it to the sink `text` uses, taking inline text, image and audio only
+    and rejecting a file reference.
+  - **A measurement must be one known surface in every part.** The older surface is still
+    accepted, since no default role names a model that needs the newer CLI. The two are never
+    joined: both "ask the user" tools, neither of them, or one surface's tools under the other's
+    globals are each refuted. One more tool, global or MCP server refutes as before. What each
+    check reads is unchanged: one more global alone refutes the write-surface proof, as it always
+    has, and not the other two.
+  - **One refusal, before any launch, that says what is true.** When every shell is registered
+    and the run's tool-policy check is not proven, `driver loop --host codex` now stops once and
+    says so, with what the check found: the nearest known surface and each tool or global that
+    differs from it. It compares each shell with the one this version emits. A stale or damaged
+    shell is named with `--emit-host-agents codex`, which fixes it; with every shell current it
+    says that registering them again changes nothing.
+  - **The posture line has a Codex remedy for the tool policy.** It printed Claude's: the emit
+    command outright, "start a fresh session", and `--allow-unenforced`, which lets no reviewer
+    launch on a host that is enforced-only. It now says how to tell a stale shell from a CLI
+    whose tool surface is not known, and that `--allow-unenforced` does not help a review run.
+    The read-scope line beside it no longer orders a registration that may be current.
+  - The probe change is a commit of its own and applies alone to a checkout from before it. No
+    Codex was launched for this; the live check on 0.177.3 is still to be run.
 - **Tools closure re-resolved: eight of Dependabot #3869's nine bumps; Semgrep stays at 1.186.0.**
   - Taken as offered, in `requirements-tools.txt`: cryptography 50.0.2 -> 51.0.1;
     cyclonedx-python-lib 11.12.0 -> 11.14.0; filelock 4.3.1 -> 4.3.2; httpx 0.28.1 -> 0.29.0;
