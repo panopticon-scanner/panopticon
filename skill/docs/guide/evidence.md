@@ -170,21 +170,28 @@ HIGH, and code quality (QAL) at MEDIUM: the highest ceiling of each domain's cod
   the four and it is rated above that ceiling, it carries `severity_outside_range: {domain,
   ceiling}` (ids in `meta.severity_outside_range`).
 - Scanner findings are never touched.
+- The terminal summary has one line for each list, and the finding's card on the page says it.
 
-**An advisor is asked about a claim on the severity it is published at (#3875).** A review cell
-gets a primary advisor, and a confirmed claim its backup, when a score of the cell's claims
-reaches a floor. The score weighs each claim's severity, and it reads the higher of two: the
-severity the reviewer wrote, and the one the report publishes after the rules above.
+**Whether an advisor is asked about a claim is decided on the higher of its claimed and its
+published severity (#3875).** A review cell gets a primary advisor, and a confirmed claim its
+backup, when a score of the cell's claims reaches a floor. The score weighs each claim's
+severity, and it reads the higher of two: the severity the reviewer wrote, and the one the
+report publishes after the rules above. Only the decision to ask reads it: the advisor is shown
+the claim as its reviewer filed it, with the severity claimed.
 - A claim the rules raise is asked about as what it will be published at. `SEC-A2A` (default
-  CRITICAL) filed LOW with a `severity_override` that gives no reason is published CRITICAL. It
-  goes to the primary advisor and, once confirmed, to the backup. Scored as LOW it went to
-  neither, and was published CRITICAL and unverified in a run that passed.
+  CRITICAL) filed LOW, with no `severity_override` or with one that gives no reason, is
+  published CRITICAL. It goes to the primary advisor and, once confirmed, to the backup. Scored
+  as LOW it went to neither, and was published CRITICAL and unverified in a run that passed.
 - A claim the rules lower is asked about as before, on the severity its reviewer wrote. Nothing
   that was verified stops being verified.
+- A claim under a planning-doc tree (#487) is scored before the doc-tree policy has spoken:
+  the verify phase scores a cell as it was filed, and the policy's INFO is applied in the
+  report. `SEC-A1A` (default HIGH) filed LOW under `src/plans/` is asked about as HIGH, and is
+  still published INFO. That fails closed: an advisor is asked about a claim that could not
+  have gated, and never the other way about.
 - The report counts what was owed an answer by the same score (`coverage_certified`, and the
   `INCONCLUSIVE` gate for a claim that was owed one and has none).
 - The published severity is not changed by any of this.
-- The terminal summary has one line for each list, and the finding's card on the page says it.
 
 **A severity nobody could read is CRITICAL, and stays CRITICAL (#2990, #3210, #3860).** A
 reviewer finding whose severity is not one of the five words, or is missing, is read as CRITICAL.
