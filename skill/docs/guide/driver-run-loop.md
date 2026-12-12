@@ -806,8 +806,10 @@ on Claude hooks, and always uses the return-persist path.
   `ARG_MAX`, the one limit macOS has, on the arguments and the environment together (#3871). So a
   run started on macOS and resumed on Linux can hold a part that Linux refuses; a cell's part size
   is kept from its first dispatch. An advisor's claims are split into smaller, equal parts until
-  each part's prompt fits with about 3 KB to spare for a retry's note, so this is only reached when the menu and one
-  claim are over the budget. The size counted is the text as the host is handed it, and only the
+  each part's prompt fits with about 3 KB to spare for a retry's note. So this is reached in two
+  cases: the menu and one claim are over the budget, or the cell was sized on macOS and the run
+  resumed on Linux, where a smaller split would have fitted but the part size is kept. The size
+  counted is the text as the host is handed it, and only the
   runner's own refusal ends the retries: a host that prints `prompt-too-large` itself failed a
   launch, and is retried like any other.
   The per-entry cap is not a flag — re-run to resume from disk, which starts every

@@ -2486,9 +2486,10 @@ class MainLoaderOrderTest(unittest.TestCase):
         real_emit = verdicts_mod.emit_verify_queue
         real_load_queue = integrity_mod.load_verify_queue
 
-        def spy_emit(findings, run_dir, max_verify):
+        def spy_emit(findings, run_dir, max_verify, **more):
+            # `more`: the run's catalogue (#3868), handed on as main() gave it.
             calls.append("emit")
-            return real_emit(findings, run_dir, max_verify)
+            return real_emit(findings, run_dir, max_verify, **more)
 
         def spy_load_queue(run_dir):
             calls.append("load_queue")
