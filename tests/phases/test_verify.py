@@ -1,6 +1,7 @@
 """Tests for scripts.phases.verify: cell, backup and tool verification.
 """
 import contextlib
+import fnmatch
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import scripts.ocrdb as ocrdb
 import scripts.evidence as evidence
 import scripts.synth.backups as backups_mod
 import scripts.synth.codes as codes_mod
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 import scripts.synth.verdict_scope as scope_mod
 
 
@@ -1246,6 +1248,10 @@ class TestTheBackupIsToldWhatCouldNotBeResolved(unittest.TestCase):
         self.assertNotIn("ambiguous: planted.py", prompt)
 
 
+#: The catalog's real loader, kept before any test of the class below replaces it.
+_SHIPPED_CATALOG = ocrdb.load_bundle
+
+
 class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
     """#3875. Whether a cell gets a primary advisor, and whether a confirmed claim
     gets a backup, was scored on the severity the reviewer CLAIMED. The report
@@ -1268,12 +1274,15 @@ class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
 
     @staticmethod
     def _with_ranges():
-        """A catalog in which every code has a `severity_range`: the OCRDb 0.7.0
-        development cut. The shipped one has none."""
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures",
-                            "ocrdb-0.7.0-dev.json")
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        """A catalog in which every code has a `severity_range`: the shipped one, since
+        OCRDb 0.7.0 (#3856). Read by the real loader, whatever a test has put in its
+        place."""
+        return _SHIPPED_CATALOG()
+
+    @staticmethod
+    def _without_ranges():
+        """The shipped catalog with every `severity_range` taken out."""
+        return shipped_catalog_with_ranges_stripped()
 
     def _run_on(self, bundle):
         """Every read of the catalog from here on gives `bundle`; returns the reads."""
@@ -1287,19 +1296,20 @@ class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
         self.addCleanup(patch.stop)
         return reads
 
-    def _one_claim(self, severity, code="SEC-A2A", override=ABSENT, primary=None):
-        """One SEC cell holding one claim as its reviewer wrote it. `primary` is the
-        verdict its primary advisor has given, if it has answered."""
-        path = os.path.join(self.root, "src", "a.py")
+    def _one_claim(self, severity, code="SEC-A2A", override=ABSENT, primary=None,
+                   where="src/a.py"):
+        """One SEC cell holding one claim as its reviewer wrote it, at `where`.
+        `primary` is the verdict its primary advisor has given, if it has answered."""
+        path = os.path.join(self.root, *where.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("import os\n")
         claim = {"title": "the claim", "severity": severity, "domain": "SEC", "code": code,
-                 "category": "injection", "location": {"file": "src/a.py", "line_start": 1}}
+                 "category": "injection", "location": {"file": where, "line_start": 1}}
         if override is not self.ABSENT:
             claim["severity_override"] = override
         runio._write_json(runio._pano(self.root, "groups.json"),
-                          {"groups": [{"name": "G", "files": ["src/a.py"]}]})
+                          {"groups": [{"name": "G", "files": [where]}]})
         runio._write_json(runio._pano(self.root, "coverage-G.json"), {"effective": ["SEC"]})
         runio._write_json(runio._pano(self.root, "findings-G-SEC.json"), {
             "findings": [claim],
@@ -1343,8 +1353,8 @@ class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
         default on any catalog, and somebody is."""
         for name, bundle, override, owed in (
                 ("ranges", self._with_ranges(), self.ABSENT, True),
-                ("no ranges", ocrdb.load_bundle(), self.ABSENT, False),
-                ("no ranges, an override with no reason", ocrdb.load_bundle(), {}, True),
+                ("no ranges", self._without_ranges(), self.ABSENT, False),
+                ("no ranges, an override with no reason", self._without_ranges(), {}, True),
                 ("ranges, a lowering that stands", self._with_ranges(),
                  {"reason": "test-or-fixture-scope: only the fixture's own file"}, False)):
             with self.subTest(name):
@@ -1404,6 +1414,22 @@ class TestTheVerifyGatesScoreOnThePublishedSeverity(unittest.TestCase):
         self.assertEqual(["primary"], self._asked())
         self._one_claim("CRITICAL", "COD-A1A", primary="CONFIRMED")
         self.assertEqual(["backup"], self._asked())
+
+    def test_a_claim_under_a_doc_tree_is_asked_about_before_the_policy_has_spoken(self):
+        """The seat's note on #3879, accepted as it is. The phase scores a cell as it
+        was filed; the doc-tree policy (#487) answers later, in the report, where the
+        claim is published INFO (`tests/synth/test_doc_tree_downgrade.py`). So
+        `SEC-A1A` filed LOW under `src/plans/` is asked about as its default, HIGH.
+        It fails closed: an advisor is asked about a claim that could not have gated."""
+        import scripts.synth.findings as findings_mod
+        bundle = self._with_ranges()
+        self._run_on(bundle)
+        claim, = self._one_claim("LOW", "SEC-A1A", where="src/plans/notes.md")
+        self.assertTrue(any(fnmatch.fnmatch(claim["location"]["file"], glob)
+                            for glob in findings_mod.DOC_PATH_GLOBS))
+        self.assertFalse(findings_mod.governed_by_doc_policy(claim))    # not yet
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(claim, bundle))
+        self.assertEqual(["primary"], self._asked())
 
     def test_done_reads_the_catalog_once_and_names_one_it_cannot_read(self):
         reads = self._run_on(self._with_ranges())

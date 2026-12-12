@@ -135,14 +135,34 @@ Certification is unchanged.
   unknown and the row is left out.
 - To have an unpinned requirement audited, pin it.
 
-**A reviewer's severity is held to its code's domain (#3754).** The shipped OCRDb catalog (0.6.0)
-has no severity ranges, so a reviewer's claimed severity stood whatever its code: a copy-pasted
-docstring rated CRITICAL failed the gate. Until the 0.7 catalog ships, four domains have a ceiling,
-the highest of their codes' 0.7 ceilings: test quality (TST), accessibility (ACC) and operations
-and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
-- An agent finding whose code the catalog knows, in one of the four domains, rated above the
-  ceiling, is published at the ceiling, with `severity_ceiling: {from, domain, ceiling}`; the
-  ids are in `meta.severity_ceiling`. A `severity_override` does not lift it past the ceiling.
+**A reviewer's severity is held to its code's range (#3330, #3856).** Since OCRDb 0.7.0 every
+code in the shipped catalog has a `severity_range`: a floor, a ceiling, and the conditions under
+which a finding may sit above its code's default (`raise_when`) or below it (`lower_when`). The
+reviewer's menu shows them. A reviewer's coded finding is published at:
+- its code's default, when that is the severity it claims, and also when it claims another and
+  has no `severity_override` beside it, or one that gives no reason;
+- its code's default again, when the override gives a reason and no rung, or a rung the code
+  does not have. This is the commonest case: a reason alone moves nothing. `COD-A1A` (default
+  MEDIUM) claimed HIGH with `{"reason": "any client can reach it"}` is published MEDIUM;
+- the severity it claims, when its override gives a reason and cites the rung that reaches it
+  (`"rung": "raise_when[0]"`). A claim that goes further than the cited rung is published at
+  the rung's severity, and none goes above the ceiling or below the floor;
+- the severity it claims, when that is below the default and the override's reason is one of
+  the controlled modifiers (`test-or-fixture-scope: ...`).
+
+Not held to a range: a scanner's finding, a finding with no code or with one the catalog does not
+know, a severity nobody could read (below), and the doc-tree policy's INFO. Until 0.7.0 no shipped
+code had a range, so of these rules only the one about an override with no reason applied.
+
+**Four domains also have a ceiling (#3754).** It was written for the 0.6.0 catalog, where a
+reviewer's claimed severity stood whatever its code: a copy-pasted docstring rated CRITICAL failed
+the gate. Test quality (TST), accessibility (ACC) and operations and CI hygiene (OPS) stop at
+HIGH, and code quality (QAL) at MEDIUM: the highest ceiling of each domain's codes.
+- Since 0.7.0 a code's own range is applied first and is at or under its domain's ceiling, so the
+  ceiling lowers no coded finding further and writes no `severity_ceiling` record for one. On a
+  catalog whose code has no range, a finding rated above the ceiling is published at the
+  ceiling, with `severity_ceiling: {from, domain, ceiling}` and its id in
+  `meta.severity_ceiling`, and a `severity_override` does not lift it past the ceiling.
 - The code's domain decides, not the reviewer's: a SEC code filed by a TST reviewer keeps
   CRITICAL.
 - A claim with no code, or a code the catalog does not know, keeps its severity: lowering it
@@ -150,21 +170,28 @@ and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
   the four and it is rated above that ceiling, it carries `severity_outside_range: {domain,
   ceiling}` (ids in `meta.severity_outside_range`).
 - Scanner findings are never touched.
+- The terminal summary has one line for each list, and the finding's card on the page says it.
 
-**An advisor is asked about a claim on the severity it is published at (#3875).** A review cell
-gets a primary advisor, and a confirmed claim its backup, when a score of the cell's claims
-reaches a floor. The score weighs each claim's severity, and it reads the higher of two: the
-severity the reviewer wrote, and the one the report publishes after the rules above.
+**Whether an advisor is asked about a claim is decided on the higher of its claimed and its
+published severity (#3875).** A review cell gets a primary advisor, and a confirmed claim its
+backup, when a score of the cell's claims reaches a floor. The score weighs each claim's
+severity, and it reads the higher of two: the severity the reviewer wrote, and the one the
+report publishes after the rules above. Only the decision to ask reads it: the advisor is shown
+the claim as its reviewer filed it, with the severity claimed.
 - A claim the rules raise is asked about as what it will be published at. `SEC-A2A` (default
-  CRITICAL) filed LOW with a `severity_override` that gives no reason is published CRITICAL. It
-  goes to the primary advisor and, once confirmed, to the backup. Scored as LOW it went to
-  neither, and was published CRITICAL and unverified in a run that passed.
+  CRITICAL) filed LOW, with no `severity_override` or with one that gives no reason, is
+  published CRITICAL. It goes to the primary advisor and, once confirmed, to the backup. Scored
+  as LOW it went to neither, and was published CRITICAL and unverified in a run that passed.
 - A claim the rules lower is asked about as before, on the severity its reviewer wrote. Nothing
   that was verified stops being verified.
+- A claim under a planning-doc tree (#487) is scored before the doc-tree policy has spoken:
+  the verify phase scores a cell as it was filed, and the policy's INFO is applied in the
+  report. `SEC-A1A` (default HIGH) filed LOW under `src/plans/` is asked about as HIGH, and is
+  still published INFO. That fails closed: an advisor is asked about a claim that could not
+  have gated, and never the other way about.
 - The report counts what was owed an answer by the same score (`coverage_certified`, and the
   `INCONCLUSIVE` gate for a claim that was owed one and has none).
 - The published severity is not changed by any of this.
-- The terminal summary has one line for each list, and the finding's card on the page says it.
 
 **A severity nobody could read is CRITICAL, and stays CRITICAL (#2990, #3210, #3860).** A
 reviewer finding whose severity is not one of the five words, or is missing, is read as CRITICAL.

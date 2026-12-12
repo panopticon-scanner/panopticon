@@ -7,7 +7,8 @@ on any catalog, and with none at all on a catalog whose codes have a
 `severity_range`. The finding was published HIGH again and failed the gate, with
 `doc_policy.downgraded_from` still on it.
 
-Every test runs on the shipped catalog and on one that has ranges.
+Every test runs on the shipped catalog, whose codes have had ranges since OCRDb 0.7.0
+(#3856), and on the same catalog with them stripped, as it was before.
 """
 import contextlib
 import copy
@@ -16,7 +17,6 @@ import functools
 import io
 import json
 import os
-from pathlib import Path
 import re
 import tempfile
 import unittest
@@ -28,6 +28,7 @@ import scripts.synth.codes as codes_mod
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 import scripts.tools.base as tool_base
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 
 # A code of each default severity, one of them in a ceilinged domain (TST).
 DEFAULTS = {"SEC-A1A": "HIGH", "COD-A1A": "MEDIUM", "COD-B2B": "LOW", "TST-B1A": "MEDIUM"}
@@ -45,15 +46,16 @@ MARKER = findings_mod.DOC_TREE_FIELD
 
 
 @functools.lru_cache(maxsize=1)
-def _ranged():
-    """A catalog whose every code has a `severity_range`, as OCRDb 0.7.0 does."""
-    path = Path(__file__).parent.parent / "fixtures" / "ocrdb-0.7.0-dev.json"
-    with path.open(encoding="utf-8") as fh:
-        return json.load(fh)
+def _no_ranges():
+    """The shipped catalog with its ranges stripped: as it was until 0.7.0 (#3856)."""
+    return shipped_catalog_with_ranges_stripped()
 
 
 def _catalogs():
-    return (("the shipped catalog", ocrdb.load_bundle()), ("a catalog with ranges", _ranged()))
+    """The shipped catalog, whose every code has a `severity_range`, and the same one
+    without them. The fault this file is about took a different input on each."""
+    return (("the shipped catalog", ocrdb.load_bundle()),
+            ("the shipped catalog with its ranges stripped", _no_ranges()))
 
 
 def _raw(code, written, override=ABSENT, path="docs/guide.md", **more):
@@ -216,7 +218,7 @@ class TestTheMarker(_Tree):
                 for key in (MARKER, "doc_policy"):
                     self.assertIn("stripped self-asserted %r" % key, err)
         # And with no override object: reset on the catalog that has ranges.
-        _, report, _ = self.synthesize(_ranged(), _raw("COD-A1A", "CRITICAL", path="src/app.py", **forged),
+        _, report, _ = self.synthesize(ocrdb.load_bundle(), _raw("COD-A1A", "CRITICAL", path="src/app.py", **forged),
                                        "COD")
         self.assertEqual("MEDIUM", report["findings"][0]["severity"])
 
@@ -232,7 +234,7 @@ class TestWhatThePolicyDoesNotGovernIsStillHeldToTheRule(_Tree):
     def test_a_finding_in_a_source_file_written_info_is_still_reset(self):
         # An INFO off its code's default with no override object is reset wherever the
         # doc-tree policy has not answered.
-        _, report, _ = self.synthesize(_ranged(), _raw("SEC-A1A", "INFO", path="src/app.py"))
+        _, report, _ = self.synthesize(ocrdb.load_bundle(), _raw("SEC-A1A", "INFO", path="src/app.py"))
         finding, = report["findings"]
         self.assertEqual("HIGH", finding["severity"])
         self.assertEqual(1, report["meta"]["coverage"]["ocrdb"]["overrides"]["missing"])
@@ -241,7 +243,7 @@ class TestWhatThePolicyDoesNotGovernIsStillHeldToTheRule(_Tree):
         # #3207: only a real file under the root borrows the policy.
         for written in ("LOW", "INFO"):
             with self.subTest(written=written):
-                _, report, _ = self.synthesize(_ranged(), _raw("SEC-A1A", written,
+                _, report, _ = self.synthesize(ocrdb.load_bundle(), _raw("SEC-A1A", written,
                                                                path="docs/missing.md"))
                 self.assertEqual("HIGH", report["findings"][0]["severity"])
 
@@ -254,7 +256,7 @@ class TestWhatThePolicyDoesNotGovernIsStillHeldToTheRule(_Tree):
                 finding, = report["findings"]
                 self.assertEqual(("HIGH", None), (finding["severity"], finding.get("doc_policy")))
         # Off its default with an empty override it is reset, as anywhere else.
-        _, report, _ = self.synthesize(_ranged(), _raw("SEC-A1A", "LOW", {}, **secret))
+        _, report, _ = self.synthesize(ocrdb.load_bundle(), _raw("SEC-A1A", "LOW", {}, **secret))
         self.assertEqual("HIGH", report["findings"][0]["severity"])
 
     def test_redteam_mode_leaves_the_rule_in_force(self):

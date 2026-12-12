@@ -1,15 +1,15 @@
-"""OCRDb 0.7 guide/range compatibility without changing the shipped bundle.
+"""OCRDb 0.7 guides and ranges, on the shipped bundle.
 
-The fixture is the byte-identical ``tools/build_bundle.py`` output from OCRDb
-commit d5221444229a2af8b73c4ae80c0d75e36a56d0b4 (SHA-256 999f73112e73b77d),
-the coordinator-pinned 0.7 schema snapshot for #3330.
+#3330 wrote these against a development snapshot of the 0.7 schema while 0.6.0
+shipped. #3856 vendored the 0.7.0 release, so they run on the catalog a review
+uses. A bundle that predates guides still takes the legacy menu path, which is
+tested on the shipped bundle with its guides removed.
 """
 
 import copy
 import hashlib
 import json
 import os
-from pathlib import Path
 import tempfile
 from unittest import mock
 
@@ -19,28 +19,46 @@ from scripts import dispatch, ocrdb, safe_write
 from scripts.phases import review, runio, verify
 
 
-FIXTURE = Path(__file__).parent / "fixtures" / "ocrdb-0.7.0-dev.json"
-
-
 def _bundle_07():
-    with FIXTURE.open(encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def test_vendored_06_tst_menu_is_byte_for_byte_legacy():
-    """#3330: a pre-guide bundle keeps the exact menu reviewers see today."""
+    """The shipped bundle, a copy the test may change."""
     bundle = ocrdb.load_bundle()
-    assert bundle is not None
-    assert bundle["version"] == "0.6.0"
+    assert bundle is not None and bundle["version"] == "0.7.0"
+    return bundle
+
+
+def _bundle_without_guides():
+    """The shipped bundle as a catalog that predates guides, which 0.6.0 was: no
+    domain, area or category guide. Its ranges stay, and the legacy menu ignores them."""
+    bundle = _bundle_07()
+    for block in bundle["domains"].values():
+        block.pop("guide", None)
+        for area in block["areas"].values():
+            area.pop("guide", None)
+            area.pop("category_guides", None)
+    return bundle
+
+
+def test_a_bundle_without_guides_keeps_the_legacy_menu_line_for_line():
+    """#3330: a pre-guide bundle keeps the menu 0.6.0 reviewers saw, one
+    `CODE name (SEVERITY)` line per code and nothing else."""
+    bundle = _bundle_without_guides()
+    assert ocrdb.domain_outline(bundle, "TST") is None
     rendered = review._render_menu(bundle, "TST")
-    assert len(rendered) == 3759
-    assert rendered.count("\n") + 1 == 76
-    assert hashlib.sha256(rendered.encode()).hexdigest() == (
+    entries = bundle["domains"]["TST"]["entries"]
+    assert rendered.split("\n") == [
+        "%s %s (%s)" % (code, entries[code]["name"], entries[code]["default_severity"])
+        for code in sorted(entries)]
+    # The 76 codes 0.6.0 had are unchanged in 0.7.0, so their lines are the bytes
+    # #3330 pinned for the 0.6.0 menu. TST-F1G is the one code 0.7.0 added.
+    legacy = "\n".join(line for line in rendered.split("\n")
+                       if not line.startswith("TST-F1G "))
+    assert len(legacy) == 3759
+    assert hashlib.sha256(legacy.encode()).hexdigest() == (
         "252ed791a4a6efc2a6f1f33788285024a8bcd7dc2ef0dfcdcfd788a1a698bcad"
     )
 
 
-def test_07_tst_prompt_keeps_only_the_domain_guide_before_all_76_codes():
+def test_07_tst_prompt_keeps_only_the_domain_guide_before_every_code():
     bundle = _bundle_07()
     rendered = review._render_menu(bundle, "TST")
     domain = "Domain guide — " + bundle["domains"]["TST"]["guide"]
@@ -53,7 +71,7 @@ def test_07_tst_prompt_keeps_only_the_domain_guide_before_all_76_codes():
     assert category_line not in rendered
 
     codes = list(bundle["domains"]["TST"]["entries"])
-    assert len(codes) == 76
+    assert len(codes) == 77
     lines = rendered.splitlines()
     assert all(sum(line.startswith(code + " ") for line in lines) == 1 for code in codes)
 
@@ -74,7 +92,8 @@ def test_07_menu_names_ranges_and_citable_conditions():
         in rendered
     )
     assert ocrdb.severity_range(bundle, "TST-A2E") == severity_range
-    assert ocrdb.severity_range(ocrdb.load_bundle(), "TST-A2E") is None
+    del bundle["domains"]["TST"]["entries"]["TST-A2E"]["severity_range"]
+    assert ocrdb.severity_range(bundle, "TST-A2E") is None
 
 
 def test_07_guide_tsv_is_deterministic_one_record_per_line_and_all_domain():
@@ -159,15 +178,16 @@ def test_07_code_rows_are_compact_and_omit_criteria_but_keep_cross_references():
         "code",
         "Icon only control missing accessible name",
         "HIGH (MEDIUM-HIGH)",
-        "see_also: ACC-A1B, ACC-B1A, ACC-C1A, LNG-A1A",
+        "see_also: ACC-A1B, ACC-A2A, ACC-A2B, ACC-B1A, ACC-B1C, ACC-C1A, LNG-A1A",
     ]
     criteria = _bundle_07()["domains"]["ACC"]["entries"]["ACC-A1A"]["criteria"]
     assert criteria not in row
 
 
-def test_06_has_no_guide_document_or_pointer(tmp_path):
-    bundle = ocrdb.load_bundle()
+def test_a_bundle_without_guides_has_no_guide_document_or_pointer(tmp_path):
+    bundle = _bundle_without_guides()
     assert ocrdb.render_guide_tsv(bundle) is None
+    assert review._ensure_ocrdb_guide(str(tmp_path), bundle) is None
     absent = tmp_path / "ocrdb-guide.tsv"
     rendered = review._render_menu(bundle, "TST", str(absent))
     assert "ocrdb-guide.tsv" not in rendered

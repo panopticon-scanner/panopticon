@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import scripts.evidence as evidence_mod
 import scripts.ocrdb as ocrdb
@@ -13,6 +14,7 @@ import scripts.strain_report as strain_mod
 import scripts.synth.findings as findings_mod
 import scripts.synth.codes as codes_mod
 import scripts.synth.report as report_mod
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 
 
 def _bundle():
@@ -23,9 +25,10 @@ def _bundle():
 
 @functools.lru_cache(maxsize=1)
 def _bundle_07():
-    path = Path(__file__).parent / "fixtures" / "ocrdb-0.7.0-dev.json"
-    with path.open(encoding="utf-8") as fh:
-        return json.load(fh)
+    """The shipped catalog: since #3856 it is 0.7.0, and every code has a range."""
+    bundle = ocrdb.load_bundle()
+    assert bundle is not None and bundle["version"] == "0.7.0"
+    return bundle
 
 
 class TestVerdictQuality(unittest.TestCase):
@@ -323,15 +326,22 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------------------
 # #3754: test-quality, accessibility, CI-hygiene and code-quality findings rated
-# CRITICAL. The shipped catalog (0.6.0) has no severity ranges, so an agent's
-# claimed severity stood whatever its code. Until 0.7 ships, each of the four
-# domains has a ceiling, the highest of its codes' 0.7 ceilings; it applies to the
-# domain of a VALID code only. A claim with no code or an unknown one keeps its
-# severity (a clamp CRITICAL -> HIGH flips the default gate, and a real injection
-# must not be silenced by which cell wrote it up) and is flagged.
+# CRITICAL. The 0.6.0 catalog had no severity ranges, so an agent's claimed severity
+# stood whatever its code. Each of the four domains has a ceiling, the highest of its
+# codes' ceilings in 0.7.0; it applies to the domain of a VALID code only. A claim
+# with no code or an unknown one keeps its severity (a clamp CRITICAL -> HIGH flips
+# the default gate, and a real injection must not be silenced by which cell wrote it
+# up) and is flagged. #3856: 0.7.0 is the shipped catalog now, and each code's own
+# range answers before the ceiling can (see `TestTheDomainCeiling`).
 
 def _real_bundle():
     return ocrdb.load_bundle()
+
+
+@functools.lru_cache(maxsize=1)
+def _no_ranges():
+    """The shipped catalog with its ranges stripped, as it was until 0.7.0 (#3856)."""
+    return shipped_catalog_with_ranges_stripped()
 
 
 def _claim(code=None, severity="CRITICAL", cell="TST", source=None, **more):
@@ -347,12 +357,18 @@ def _claim(code=None, severity="CRITICAL", cell="TST", source=None, **more):
 
 
 class TestTheDomainCeiling(unittest.TestCase):
-    """The rule, on the shipped catalog."""
+    """The rule on its own: on the shipped catalog with its ranges stripped.
 
-    def apply(self, finding, verdict=None):
+    #3856: the rule was written for 0.6.0, where no code had a range. Since 0.7.0
+    every code has one, at or under its domain's ceiling and applied first, so on the
+    shipped catalog the ceiling lowers no coded finding further (the two tests that
+    say "on the shipped catalogue" hold that). What it does to a claimed severity is
+    seen here, without the ranges."""
+
+    def apply(self, finding, verdict=None, bundle=None):
         with contextlib.redirect_stderr(io.StringIO()):
             codes_mod.apply_verdict_quality([finding], {id(finding): verdict} if verdict else {},
-                                            _real_bundle())
+                                            bundle or _no_ranges())
         return finding
 
     def test_the_table_is_the_0_7_catalogue_s_highest_ceiling_per_domain(self):
@@ -371,13 +387,58 @@ class TestTheDomainCeiling(unittest.TestCase):
         # Only domains whose codes stop below CRITICAL can have a ceiling at all.
         self.assertNotIn("CRITICAL", ocrdb.DOMAIN_CEILINGS.values())
 
-    def test_the_shipped_catalogue_has_no_ranges(self):
-        # Why the table exists. When this fails, 0.7 has shipped and the table goes.
+    def test_on_the_shipped_catalogue_every_code_has_a_range_at_or_under_the_table(self):
+        # 0.7.0 has shipped (#3856). The table stays: it still decides
+        # `outside_range`, for a claim with no code and so no range of its own.
         bundle = _real_bundle()
-        self.assertEqual("0.6.0", ocrdb.BUNDLE_VERSION)
-        self.assertFalse([code for block in bundle["domains"].values()
-                          for code, entry in block["entries"].items()
-                          if ocrdb.severity_range(bundle, code)])
+        self.assertEqual("0.7.0", ocrdb.BUNDLE_VERSION)
+        codes = [code for block in bundle["domains"].values() for code in block["entries"]]
+        self.assertEqual([], [code for code in codes if not ocrdb.severity_range(bundle, code)])
+        self.assertEqual([], [
+            code for domain, ceiling in ocrdb.DOMAIN_CEILINGS.items()
+            for code in bundle["domains"][domain]["entries"]
+            if codes_mod._SEV_ORDINAL[ocrdb.severity_range(bundle, code)["ceiling"]]
+            > codes_mod._SEV_ORDINAL[ceiling]])
+        # And the catalog these tests run on has none.
+        self.assertEqual([], [code for code in codes if ocrdb.severity_range(_no_ranges(), code)])
+
+    def test_on_the_shipped_catalogue_a_code_s_own_range_answers_first(self):
+        # A claim off its code's default with no rung cited is held to the default,
+        # which is at or under the ceiling: the ceiling has nothing left to lower, and
+        # leaves no record. With the rung, the claim goes as far as the rung says.
+        for code, claimed, override, published in (
+                ("TST-A1B", "CRITICAL", None, "MEDIUM"),
+                (_first_code("ACC"), "CRITICAL", None, "HIGH"),
+                (_first_code("OPS"), "CRITICAL", None, "HIGH"),
+                (_first_code("QAL"), "HIGH", None, "INFO"),
+                (_first_code("QAL"), "HIGH", {"reason": "the condition holds",
+                                              "rung": "raise_when[0]"}, "LOW")):
+            with self.subTest(code=code, claimed=claimed, override=override):
+                more = {"severity_override": override} if override else {}
+                f = self.apply(_claim(code, claimed, **more), bundle=_real_bundle())
+                self.assertEqual(published, f["severity"])
+                self.assertNotIn("severity_ceiling", f)
+                self.assertNotIn("severity_outside_range", f)
+
+    def test_on_the_shipped_catalogue_a_reason_alone_moves_nothing(self):
+        """#3856, the commonest case, and the guide says it: a claim off its code's
+        default with a reason and no rung, or a rung the code does not have, is
+        published at the default. `COD-A1A` defaults to MEDIUM, with one rung up to
+        HIGH and one down to LOW."""
+        why = "any client can reach it"
+        for claimed, override, published in (
+                ("HIGH", {"reason": why}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "raise_when[9]"}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "lower_when[0]"}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "raise_when[0]"}, "HIGH"),
+                ("LOW", {"reason": "it looked minor"}, "MEDIUM"),
+                ("LOW", {"reason": "it looked minor", "rung": "raise_when[0]"}, "MEDIUM"),
+                ("LOW", {"reason": "it looked minor", "rung": "lower_when[0]"}, "LOW"),
+                ("LOW", {"reason": "test-or-fixture-scope: the fixture's own file"}, "LOW")):
+            with self.subTest(claimed=claimed, override=override):
+                f = self.apply(_claim("COD-A1A", claimed, cell="COD", severity_override=override),
+                               bundle=_real_bundle())
+                self.assertEqual(published, f["severity"])
 
     def test_a_coded_claim_above_its_domain_s_ceiling_is_lowered_and_says_so(self):
         for code, claimed, ceiling in (("TST-A1B", "CRITICAL", "HIGH"),
@@ -413,7 +474,7 @@ class TestTheDomainCeiling(unittest.TestCase):
     def test_a_ceiling_is_not_counted_as_a_missing_override(self):
         f = _claim("TST-A1B", "CRITICAL")
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            counts = codes_mod.apply_verdict_quality([f], {}, _real_bundle())
+            counts = codes_mod.apply_verdict_quality([f], {}, _no_ranges())
         self.assertEqual(0, counts["overrides"]["missing"])
         self.assertNotIn("without severity_override", err.getvalue())
         self.assertIn("above the TST ceiling", err.getvalue())
@@ -436,7 +497,7 @@ class TestTheDomainCeiling(unittest.TestCase):
     def test_the_merge_ranks_by_the_same_answer(self):
         # #3727: one decision, read by the merge before anything is applied.
         self.assertEqual("HIGH", codes_mod.severity_after_discipline(
-            _claim("TST-A1B", "CRITICAL"), _real_bundle()))
+            _claim("TST-A1B", "CRITICAL"), _no_ranges()))
 
     def test_dedupe_keeps_the_claim_that_is_published_higher(self):
         # Seat review of 38d42e88: the merge ranks by the ceilinged severity, for a code
@@ -444,13 +505,13 @@ class TestTheDomainCeiling(unittest.TestCase):
         # CERTAIN test-quality CRITICAL would win and then be published at HIGH, with
         # the security CRITICAL under it.
         import scripts.synth.corroborate as corroborate_mod
-        hygiene = sorted(c for c in _real_bundle()["domains"]["TST"]["entries"]
+        hygiene = sorted(c for c in _no_ranges()["domains"]["TST"]["entries"]
                          if not c.startswith("TST-A1"))[0]
         loud = dict(_claim(hygiene, "CRITICAL"), id="T", confidence="CERTAIN")
         real = dict(_claim("SEC-A2A", "CRITICAL", cell="SEC"), id="S", confidence="POSSIBLE")
-        self.assertEqual("HIGH", codes_mod.severity_after_discipline(loud, _real_bundle()))
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(loud, _no_ranges()))
         for order in ([loud, real], [real, loud]):
-            (kept,) = corroborate_mod.dedupe([dict(f) for f in order], _real_bundle())
+            (kept,) = corroborate_mod.dedupe([dict(f) for f in order], _no_ranges())
             self.assertEqual("S", kept["id"])
             self.assertEqual(["T"], [m["id"] for m in kept[corroborate_mod.ABSORBED_FIELD]])
 
@@ -499,7 +560,8 @@ def _first_code(domain):
 class TestTheReportSaysSo(unittest.TestCase):
     """End to end: the gate, the letter and what the operator reads."""
 
-    def run_synth(self, claims, cell="TST", extra=()):
+    def run_synth(self, claims, cell="TST", extra=(), bundle=None):
+        """`bundle`: the catalog the run reads, when it is not the shipped one."""
         import scripts.synthesize as syn
         with tempfile.TemporaryDirectory() as d:
             fp = os.path.join(d, "findings-app-%s.json" % cell)
@@ -507,7 +569,9 @@ class TestTheReportSaysSo(unittest.TestCase):
                 json.dump({"findings": claims}, fh)
             out = os.path.join(d, "r.json")
             self.stdout, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(err):
+            catalog = (mock.patch("scripts.ocrdb.load_bundle", return_value=bundle)
+                       if bundle is not None else contextlib.nullcontext())
+            with contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(err), catalog:
                 self.rc = syn.main(["--repo", "--target", "src", "--gate-unverified",
                                     "--fail-on", "critical", "--out", out, *extra, fp])
             with open(out, encoding="utf-8") as fh:
@@ -525,8 +589,21 @@ class TestTheReportSaysSo(unittest.TestCase):
             c["code"] = code
         return c
 
-    def test_a_coded_test_quality_critical_does_not_fail_the_default_gate(self):
+    def test_on_the_shipped_catalogue_the_code_s_own_range_holds_it_first(self):
+        # #3856: `TST-A1B` goes no higher than MEDIUM by its own range, so the claim
+        # never reaches the ceiling and no ceiling record is written.
         report = self.run_synth([self.claim("TST-A1B")])
+        finding, = report["findings"]
+        self.assertEqual("MEDIUM", finding["severity"])
+        for key in ("severity_ceiling", "severity_outside_range"):
+            self.assertNotIn(key, finding)
+            self.assertNotIn(key, report["meta"])
+        self.assertNotEqual("FAIL", report["summary"]["gate"])
+        self.assertNotIn("domain's ceiling", self.stdout.getvalue())
+
+    def test_a_coded_test_quality_critical_does_not_fail_the_default_gate(self):
+        # The ceiling on its own: on the catalog with its ranges stripped.
+        report = self.run_synth([self.claim("TST-A1B")], bundle=_no_ranges())
         finding, = report["findings"]
         self.assertEqual("HIGH", finding["severity"])
         self.assertEqual({"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
@@ -562,7 +639,8 @@ class TestTheReportSaysSo(unittest.TestCase):
         # Seat review of 38d42e88, MEDIUM: none of the three was a forbidden field, so a
         # forged record was published (meta, the terminal, the page), and a forged
         # reason over the schema's bound ended the run rc 4.
-        forged = dict(self.claim("SEC-A2A", severity="MEDIUM"),
+        # At its code's default, so nothing but the forged records could move it.
+        forged = dict(self.claim("SEC-A1A", severity="HIGH"),
                       severity_ceiling={"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
                       severity_outside_range={"domain": "TST", "ceiling": "HIGH"},
                       severity_assessed={"severity": "INFO", "reason": "x" * 900})
@@ -580,7 +658,10 @@ class TestTheReportSaysSo(unittest.TestCase):
         import scripts.synth.validate_schema as validate_schema_mod
         schema = json.loads((Path(validate_schema_mod.REFERENCE_DIR)
                              / validate_schema_mod.REPORT_SCHEMA).read_text(encoding="utf-8"))
-        jsonschema.validate(self.run_synth([self.claim("TST-A1B"), self.claim(line=9)]), schema)
+        report = self.run_synth([self.claim("TST-A1B"), self.claim(line=9)], bundle=_no_ranges())
+        self.assertIn("severity_ceiling", report["meta"])
+        self.assertIn("severity_outside_range", report["meta"])
+        jsonschema.validate(report, schema)
 
 
 class TestTheAdvisorAssessesSeverityOnRecord(unittest.TestCase):

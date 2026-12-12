@@ -2,24 +2,93 @@
 
 ## Unreleased
 
-- **An advisor is asked about a claim on the severity it is published at (#3875).** Whether a
-  review cell gets a primary advisor, and a confirmed claim a backup, was scored on the severity
-  the reviewer claimed. The report publishes the severity the override rules leave, which can be
-  higher, and it is raised after the verify phase has passed the claim by. The score now reads
-  the higher of the two, in every place that scores: the verify phase's primary and backup
-  rounds, its check that the phase is done, the check of a backup reply against the claims it
-  was handed, and the report's count of what was owed an answer.
-  - **On the shipped catalog (OCRDb 0.6.0) one kind of claim moves:** a claim filed below its
+- **The OCRDb catalog is 0.7.0 (#3856).** `skill/reference/ocrdb-0.7.0.json` is the release
+  asset, byte for byte, in place of 0.6.0. It has 457 codes, 59 more than before, among them the
+  new area `COD-H`. Every code now has a `severity_range` and `criteria`, and every domain, area
+  and category has a guide. No code that 0.6.0 had changed its name or its default severity.
+  The bump changes the catalog and one constant, `ocrdb.BUNDLE_VERSION`. No prompt, phase or
+  synthesis code changed. What follows is the catalog taking effect through code that was
+  already there:
+  - **A reviewer's severity is held to its code's range (#3330).** Until now no shipped code
+    had a range, so a claimed severity stood unless it sat beside a `severity_override` with
+    no reason. Now a coded reviewer finding whose severity is not its code's default is
+    published at the default, unless its override gives a reason and cites the rung that
+    reaches the severity it claims; it never goes above the range's ceiling or below its
+    floor, except down by one of the controlled modifiers. `COD-A1A` claimed HIGH with
+    nothing beside it is MEDIUM; with `"rung": "raise_when[0]"` and a reason it is HIGH.
+    Scanner findings, findings with no code, a severity nobody could read and the doc-tree
+    policy's INFO are as they were. `skill/docs/guide/evidence.md` has the rule. Two things
+    follow for anyone comparing runs across the bump:
+    - **Claims move at every level, HIGH as well as CRITICAL.** A coded claim with no
+      `severity_override` goes back to its code's default, and 5 codes default to CRITICAL,
+      75 to HIGH, 247 to MEDIUM, 118 to LOW and 12 to INFO.
+    - **Only 21 of the 457 codes can be published at CRITICAL:** 16 in SEC, 3 in COD and 2 in
+      AGT. No code in ARC, DAT, LNG, TST, ACC, OPS or QAL has a ceiling of CRITICAL. So at the
+      default gate (`--fail-on critical`) a reviewer finding under a catalog code of those
+      seven domains, with a severity that could be read, cannot fail a run, whatever its
+      reviewer claims. Three kinds still can: a finding with no code, one whose code the
+      catalog does not hold (a `-X0X` code among them), and one whose severity nobody could
+      read (#3860).
+  - **The domain ceilings (#3754) lower no coded finding further.** Each code's own range is at
+    or under its domain's ceiling and is applied first, so `severity_ceiling` is no longer
+    written for a coded finding. The table stays for what it still decides: a claim with no
+    code from one of the four domains, rated above the ceiling, is flagged
+    `severity_outside_range`.
+  - **The reviewer's and the advisor's prompts carry more of the catalog.** The code menu
+    opens with the domain's guide, shows each code's default with its permitted range and
+    rungs, and points at an all-domain routing guide that the review phase now writes into
+    the run folder. Every code has criteria, where 129 had. The largest menu and criteria
+    together are 87 KB (COD), where they were 12 KB (DAT).
+  - **On Linux a COD cell fits an argument host only well under the caps.** agy and kimi take
+    the prompt as one argument, with a budget of 96 KiB (98,304 bytes) there (#3861). The COD
+    prompt is about 96 KB before its first file or claim. Measured under a 16-character review
+    root; the prompt names each file by its full path, so a longer root leaves less:
+    - **The reviewer.** A 10-file cell is 96,205 bytes and fits. A cell at the caps, 48 files
+      and 48 tests, is 98,292 bytes: 12 under the budget, and over it under a longer root.
+    - **The advisor.** No COD part fits with the room a retry's note needs (3,155 bytes), so
+      every COD cell is cut to one claim a part. With 10 files a part fits while its claim's
+      description is under about 1,500 characters, and is over at the 2,000-character cap.
+      With 48 files it fits only under about 360 characters.
+    - A prompt that is over is refused by name (`prompt-too-large`), not launched. A part that
+      fits has no room left for a retry's note.
+    - On macOS agy has 176 KiB (#3871): the reviewer at the caps fits with 80 KB to spare, and
+      an advisor cell of 25 claims at the caps is cut into one to five parts that each fit
+      with the room a retry needs.
+    - Hosts that read the prompt on stdin (claude, codex, gemini) are not affected.
+  - **Seventeen codes are about a credential, where twelve were (#3863).** The set is read off
+    the catalog's names. `SEC-B3D`, `SEC-B3E`, `SEC-B3F`, `SEC-C3E` and `SEC-H3D` join it, and
+    a finding under one of them keeps its severity under a doc tree.
+  - **Reports are stamped `meta.ocrdb_version: 0.7.0`.**
+  - **Finish a run that is in flight, or start it again with `--reset`, before updating.**
+    Nothing pins a run to the catalog it started on. A run begun on 0.6.0 and resumed after
+    the update goes on with 0.7.0 and says nothing: cells already reviewed were shown the old
+    menu, and their findings are then held to the new ranges.
+- **Whether an advisor is asked about a claim is decided on the higher of its claimed and its
+  published severity (#3875).** Whether a review cell gets a primary advisor, and a confirmed
+  claim a backup, was scored on the severity the reviewer claimed. The report publishes the
+  severity the override rules leave, which can be higher, and it is raised after the verify
+  phase has passed the claim by. The score now reads the higher of the two, in every place that
+  scores: the verify phase's primary and backup rounds, its check that the phase is done, the
+  check of a backup reply against the claims it was handed, and the report's count of what was
+  owed an answer. Only the decision to ask changed: the advisor is still shown the claim as
+  its reviewer filed it, with the severity claimed.
+  - **On OCRDb 0.6.0, which had no ranges, one kind of claim moved:** a claim filed below its
     code's default with a `severity_override` that gives no reason. The override is dropped and
     the claim is published at the default. `SEC-A2A` (default CRITICAL) filed LOW that way was
     published CRITICAL and unverified, no advisor was asked, and the gate passed with
     `coverage_certified: true`. It now goes to the primary advisor and, confirmed, to the
     backup. Filed MEDIUM that way and confirmed by one advisor, it failed the gate without the
     second opinion a CRITICAL gets; it now gets one, and a backup that rejects it discards it.
-  - **On a catalog with severity ranges** the same holds for every claim filed below its code's
-    default without a valid override, which the range rule raises to the default (#3330).
+  - **With OCRDb 0.7.0 (#3856, above) it is the common case.** Every claim filed below its
+    code's default without a valid override is raised to the default by the range rule
+    (#3330), and is asked about as that.
   - **Nothing that was verified stops being verified.** A claim the rules lower is scored on the
     severity its reviewer wrote, as before.
+  - **A claim under a planning-doc tree (#487) is scored on a severity the report will not
+    publish.** The verify phase scores a cell as it was filed, and the doc-tree policy's INFO
+    is applied in the report. `SEC-A1A` (default HIGH) filed LOW under `src/plans/` is asked
+    about as HIGH and is still published INFO. That fails closed: an advisor is asked about
+    a claim that could not have gated.
   - **A claim that was owed an answer and has none makes the run INCONCLUSIVE** and its coverage
     not certified, where it passed as certified.
   - The published severity does not change. A run that holds such claims launches more advisors.
@@ -175,8 +244,8 @@
     the default `--fail-on critical`. On a QAL code it was MEDIUM and passed at `high` too.
   - **The coverage-absence cap (#3231).** On a `TST-A1*` code it was capped at MEDIUM wherever
     a claimed HIGH would be.
-  - **A code's `severity_range`.** The shipped catalog (0.6.0) has none. On a catalog that has,
-    the finding was reset to its code's default with no override object at all.
+  - **A code's `severity_range`.** The 0.6.0 catalog had none. On one that has, as 0.7.0
+    does (#3856), the finding was reset to its code's default with no override object at all.
 
   None of the four reads such a finding now. It is published CRITICAL, and it ranks as CRITICAL
   when the findings at one line are merged. A `severity_override` beside it is dropped, with a
@@ -737,13 +806,16 @@
   and names what to set. The model named is the model requested: Codex reports no model identity,
   so `model_binding` stays unclaimed and `unknown`.
 - **A test-quality or hygiene finding can no longer be rated CRITICAL by its reviewer alone
-  (#3754).** The shipped OCRDb catalog (0.6.0) has no severity ranges, so a reviewer's severity
-  stood whatever its code. In the 5.4.0 sweep one run rated four test-quality findings CRITICAL
-  (one a copy-pasted docstring), the advisor confirmed three, and the run graded F.
+  (#3754).** The OCRDb 0.6.0 catalog had no severity ranges, so a reviewer's severity stood
+  whatever its code. In the 5.4.0 sweep one run rated four test-quality findings CRITICAL
+  (one a copy-pasted docstring), the advisor confirmed three, and the run graded F. With 0.7.0
+  (#3856, above) each code's own range now answers first; what this entry describes is what
+  the ceiling still does where a code has no range.
   - **This changes results.** An agent finding whose catalog code is in test quality (TST),
     accessibility (ACC) or operations and CI hygiene (OPS) is published at HIGH at most, and one
     in code quality (QAL) at MEDIUM at most. These are the highest ceilings of those domains'
-    codes in the 0.7 catalog; the table goes when 0.7 ships. Such a finding carries
+    codes in the 0.7 catalog. The table stays now that 0.7.0 has shipped: it still decides
+    `severity_outside_range` for a claim with no code. Such a finding carries
     `severity_ceiling` and is listed in `meta.severity_ceiling`; the summary and the page say so.
     A TST-coded CRITICAL no longer fails the default gate (`--fail-on critical`).
   - A claim with no code, or one the catalog does not know, keeps its severity, so a real defect

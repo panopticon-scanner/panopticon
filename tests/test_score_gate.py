@@ -12,6 +12,7 @@ import scripts.ocrdb as ocrdb
 import scripts.score_gate as sg
 import scripts.synth.codes as codes
 import scripts.synth.findings as findings_mod
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 
 
 def test_the_evidence_module_is_the_package_one_not_a_second_copy():
@@ -173,10 +174,15 @@ ABSENT = object()
 
 
 def _with_ranges():
-    """A catalog in which every code has a `severity_range`: the OCRDb 0.7.0
-    development cut."""
-    path = Path(__file__).parent / "fixtures" / "ocrdb-0.7.0-dev.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    """A catalog in which every code has a `severity_range`: the shipped one, since
+    OCRDb 0.7.0 (#3856)."""
+    return ocrdb.load_bundle()
+
+
+def _without_ranges():
+    """The shipped catalog with every `severity_range` taken out: what a catalog was
+    until 0.7.0."""
+    return shipped_catalog_with_ranges_stripped()
 
 
 def _claim(code, severity, override=ABSENT, **more):
@@ -220,18 +226,17 @@ def test_a_claim_is_scored_on_the_higher_of_the_claimed_and_the_published(
         code, severity, override, ranged, unranged):
     claim = _claim(code, severity, override)
     assert sg.scored_weight(claim, _with_ranges()) == ranged
-    assert sg.scored_weight(claim, ocrdb.load_bundle()) == unranged
+    assert sg.scored_weight(claim, _without_ranges()) == unranged
     # With no catalog there is nothing to publish it by: as claimed.
     assert sg.scored_weight(claim, NO_CATALOG) == sg.SEVERITY_WEIGHT[severity]
     assert claim == _claim(code, severity, override), "scoring changes nothing"
 
 
-def test_the_shipped_catalog_of_these_tests_has_no_ranges_and_the_other_has():
-    """The two columns above are two rules only while this holds. When the shipped
-    catalog gains ranges, the second column is to be read on a catalog without."""
-    assert ocrdb.severity_range(ocrdb.load_bundle(), "SEC-A2A") is None
+def test_one_catalog_of_these_tests_has_ranges_and_the_other_has_none():
+    """The two columns above are two rules only while this holds."""
+    assert ocrdb.severity_range(_without_ranges(), "SEC-A2A") is None
     assert ocrdb.severity_range(_with_ranges(), "SEC-A2A")
-    for bundle in (ocrdb.load_bundle(), _with_ranges()):
+    for bundle in (_without_ranges(), _with_ranges()):
         assert [ocrdb.default_severity(bundle, code)
                 for code in ("SEC-A2A", "SEC-A1A", "COD-A1A")] == ["CRITICAL", "HIGH", "MEDIUM"]
 

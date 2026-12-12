@@ -11,7 +11,8 @@ Four later rules lowered that CRITICAL again, and the gate passed:
 * the domain ceiling lowered it to HIGH or MEDIUM (#3754);
 * the coverage-absence cap lowered a `TST-A1*` one to MEDIUM (#3231).
 
-Every test runs on the shipped catalog and on one that has ranges. One exception
+Every test runs on the shipped catalog, whose codes have had ranges since OCRDb 0.7.0
+(#3856), and on the same catalog with them stripped, as it was before. One exception
 is kept and pinned here: a finding under a doc tree is INFO whatever severity was
 written (#487).
 """
@@ -20,7 +21,6 @@ import functools
 import io
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
@@ -33,7 +33,7 @@ import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 import scripts.synth.report as report_mod
 import scripts.synth.severity_cap as severity_cap_mod
-from tests._test_helpers import record_verify_scope
+from tests._test_helpers import record_verify_scope, shipped_catalog_with_ranges_stripped
 from tests.synth.helpers import _chdir
 
 ABSENT = object()
@@ -65,15 +65,16 @@ NO_OVERRIDES = {"count": 0, "up": 0, "down": 0, "clamped": 0, "missing": 0}
 
 
 @functools.lru_cache(maxsize=1)
-def _ranged():
-    """A catalog whose every code has a `severity_range`, as OCRDb 0.7.0 does."""
-    path = Path(__file__).parent.parent / "fixtures" / "ocrdb-0.7.0-dev.json"
-    with path.open(encoding="utf-8") as fh:
-        return json.load(fh)
+def _no_ranges():
+    """The shipped catalog with its ranges stripped: as it was until 0.7.0 (#3856)."""
+    return shipped_catalog_with_ranges_stripped()
 
 
 def _catalogs():
-    return (("the shipped catalog", ocrdb.load_bundle()), ("a catalog with ranges", _ranged()))
+    """The shipped catalog, whose every code has a `severity_range`, and the same one
+    without them. The fault this file is about took a different input on each."""
+    return (("the shipped catalog", ocrdb.load_bundle()),
+            ("the shipped catalog with its ranges stripped", _no_ranges()))
 
 
 def _raw(code, written, override=ABSENT, path="src/app.py", line=1, title="the finding"):
@@ -110,13 +111,15 @@ class TestTheCatalogsUnderTest(unittest.TestCase):
                 with self.subTest(catalog=name, code=code):
                     self.assertEqual(default, ocrdb.default_severity(bundle, code))
 
-    def test_only_the_second_catalog_has_ranges(self):
-        # When the shipped catalog gains ranges (#3856) the two are one, and this says so.
-        shipped, ranged = (bundle for _name, bundle in _catalogs())
+    def test_only_the_shipped_catalog_has_ranges(self):
+        # #3856: the shipped catalog gained them. The other is that catalog altered.
+        shipped, stripped = (bundle for _name, bundle in _catalogs())
         for code in DEFAULTS:
             with self.subTest(code=code):
-                self.assertIsNone(ocrdb.severity_range(shipped, code))
-                self.assertIsNotNone(ocrdb.severity_range(ranged, code))
+                self.assertIsNotNone(ocrdb.severity_range(shipped, code))
+                self.assertIsNone(ocrdb.severity_range(stripped, code))
+                self.assertEqual(ocrdb.default_severity(shipped, code),
+                                 ocrdb.default_severity(stripped, code))
 
 
 class TestNoRuleLowersIt(unittest.TestCase):
@@ -195,11 +198,13 @@ class TestAReadableSeverityIsStillHeldToTheRule(unittest.TestCase):
                 self.assertEqual("MEDIUM", finding["severity"])
 
     def test_the_range_rule_still_resets_an_off_default_severity(self):
-        finding, counters = self.apply(_loaded("COD-A1A", "CRITICAL"), _ranged())
+        finding, counters = self.apply(_loaded("COD-A1A", "CRITICAL"), ocrdb.load_bundle())
         self.assertEqual(("MEDIUM", 1), (finding["severity"], counters["missing"]))
 
     def test_the_domain_ceiling_still_lowers_a_claimed_critical(self):
-        finding, _ = self.apply(_loaded("TST-B1A", "CRITICAL"), ocrdb.load_bundle())
+        # Where the code has no range of its own. On the shipped catalog its range
+        # holds the claim to the code's default first, under the ceiling (#3856).
+        finding, _ = self.apply(_loaded("TST-B1A", "CRITICAL"), _no_ranges())
         self.assertEqual("HIGH", finding["severity"])
         self.assertEqual({"from": "CRITICAL", "domain": "TST", "ceiling": "HIGH"},
                          finding["severity_ceiling"])

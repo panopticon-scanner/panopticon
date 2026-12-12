@@ -26,6 +26,7 @@ import random
 import re
 import types
 import unittest
+from unittest import mock
 
 import jsonschema
 
@@ -41,8 +42,34 @@ import scripts.synth.report as report_mod
 import scripts.synth.severity_cap as severity_cap_mod
 import scripts.synth.verdict_scope as scope_mod
 import scripts.synth.verdicts as verdicts_mod
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 from tests.synth.helpers import _target_with_files
 from tests.synth.test_verdict_scope import SCHEMA_PATH, _Verdicts, record, verdict
+
+# #3856: EVERY TEST IN THIS FILE RUNS ON THE SHIPPED CATALOG WITH ITS RANGES STRIPPED.
+#
+# The file is about which of several claims a merge keeps and which verdict speaks for
+# it, and its cells file claims at whatever severity makes the case: a copied CRITICAL,
+# a LOW decoy, a HIGH beside a scanner's finding. Until OCRDb 0.7.0 a claimed severity
+# stood whatever its code. Since then every code has a `severity_range`, which holds a
+# claim to its code's default unless the reviewer cites a rung, so on the shipped
+# catalog nearly all of these claims would be the same HIGH and the cases would not
+# arise. What a range does to a claim is tested where it belongs
+# (`tests/test_verdict_quality.py`, `tests/synth/test_unread_severity.py`); the tests
+# here that need a range put one on a code themselves (`ranged`).
+NO_RANGES = shipped_catalog_with_ranges_stripped()
+#: The shipped catalog as it is, for the tests that say they want its ranges.
+WITH_RANGES = ocrdb.load_bundle()
+_catalog = mock.patch("scripts.ocrdb.load_bundle", return_value=NO_RANGES)
+
+
+def setUpModule():
+    _catalog.start()
+
+
+def tearDownModule():
+    _catalog.stop()
+
 
 GROUPS = [{"name": "g1", "files": ["a.py"]}, {"name": "g2", "files": ["b.py"]}]
 G1, G2 = ("g1", "SEC"), ("g2", "SEC")
@@ -986,13 +1013,13 @@ class TestTheSeverityIsDecidedOnceAndApplied(unittest.TestCase):
     at before anything is applied. They read it from the function that applies it, so
     what is predicted and what is published cannot drift apart."""
 
-    BUNDLE = ocrdb.load_bundle()
+    BUNDLE = NO_RANGES
 
     @classmethod
     def ranged(cls):
-        """The catalog as OCRDb 0.7 will ship it for one code: `ARC-A2D` (default LOW)
-        with a `severity_range`. No shipped code has one today, and with one an agent
-        severity that differs from the default needs no override at all to be reset."""
+        """One code with a `severity_range` again, as every code has had since OCRDb
+        0.7.0: `ARC-A2D` (default LOW). With one, an agent severity that differs from
+        the default needs no override at all to be reset."""
         bundle = copy.deepcopy(cls.BUNDLE)
         bundle["domains"]["ARC"]["entries"]["ARC-A2D"]["severity_range"] = {
             "floor": "INFO", "ceiling": "MEDIUM"}
@@ -1281,10 +1308,8 @@ class TestOwedFollowsWhatTheControllerAsked(_Verdicts):
         catalog. `SEC-A2A` filed LOW with no override is published CRITICAL where
         there are ranges; scored as claimed, it owed nothing and the run passed as
         certified. By the file's cell and by the declared cell alike."""
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures",
-                            "ocrdb-0.7.0-dev.json")
-        with open(path, encoding="utf-8") as fh:
-            ranged = json.load(fh)
+        ranged = WITH_RANGES
+        self.assertIs(NO_RANGES, ocrdb.load_bundle())      # the module's catalog
         filed = {"id": "SEC-1", "severity": "LOW", "code": "SEC-A2A", "domain": "SEC",
                  "_group": "g3", evidence_mod.CELL_DOMAIN_FIELD: "SEC"}
         declared = {"id": "SEC-2", "severity": "LOW", "code": "SEC-A2A", "domain": "SEC",

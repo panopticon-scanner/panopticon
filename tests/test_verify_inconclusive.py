@@ -46,20 +46,18 @@ def test_a_cell_owed_on_the_published_severity_is_inconclusive_when_unanswered(t
     and the report passed and called its coverage certified. Owed and unanswered, it
     is INCONCLUSIVE, and the cell is named."""
     import copy
-    import os
     import scripts.ocrdb as ocrdb
+    from tests._test_helpers import shipped_catalog_with_ranges_stripped
     fp = tmp_path / "findings-app-SEC.json"
     fp.write_text(json.dumps({"findings": [
         {"domain": "SEC", "code": "SEC-A2A", "severity": "LOW", "title": "t",
          "description": "x", "location": {"file": "a.py", "line_start": 1},
          "category": "injection"}]}))
-    with open(os.path.join(os.path.dirname(__file__), "fixtures", "ocrdb-0.7.0-dev.json"),
-              encoding="utf-8") as fh:
-        ranged = json.load(fh)
+    ranged = ocrdb.load_bundle()
     loaded = findings_mod.load_findings([str(fp)])
     for bundle, severity, gate, certified, unverified in (
             (ranged, "CRITICAL", "INCONCLUSIVE", False, [["app", "SEC"]]),
-            (ocrdb.load_bundle(), "LOW", "PASS", True, [])):
+            (shipped_catalog_with_ranges_stripped(), "LOW", "PASS", True, [])):
         report = report_mod.build_report(report_mod.ReportInputs(
             run=report_mod.RunConfig(target="src", fail_on="critical",
                                      timestamp="2026-08-15T00:00:00Z"),

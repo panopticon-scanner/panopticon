@@ -776,7 +776,7 @@ groups:
       - skill/reference/verify-backup-generation-schema.json
       - skill/reference/verify-primary-generation-schema.json
       - skill/reference/cwe-catalog.json
-      - skill/reference/ocrdb-0.6.0.json
+      - skill/reference/ocrdb-0.7.0.json
       tests:
       - tests/test_citations.py
       - tests/test_ocrdb.py

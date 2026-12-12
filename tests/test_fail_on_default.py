@@ -53,9 +53,15 @@ class _Synthesized(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, _chdir(d):
             adopt_panopticon(d)
             run_dir = os.path.join(d, ".panopticon")
+            # `SEC-A1A` defaults to HIGH. Since OCRDb 0.7.0 its range holds a claim to
+            # that unless the reviewer cites the rung that raises it, as this one does.
+            raised = {"reason": "the injected input is reachable without authentication",
+                      "rung": "raise_when[0]"}
             findings = [_agentic(fid="AG-%03d" % n, sev=sev, code="SEC-A1A", domain="SEC",
                                  exploit_scenario="a request reaches it",
-                                 location={"file": "app.py", "line_start": 10 * n})
+                                 location={"file": "app.py", "line_start": 10 * n},
+                                 **({"severity_override": dict(raised)}
+                                    if sev == "CRITICAL" else {}))
                         for n, sev in enumerate(severities, 1)]
             cell = os.path.join(run_dir, "findings-g1-SEC.json")
             with open(cell, "w", encoding="utf-8") as fh:

@@ -19,6 +19,7 @@ import scripts.phases.coverage as coverage
 
 from tests._test_helpers import all_proven_artifact as _all_proven_artifact
 from tests._test_helpers import adopt_panopticon, docker_probe_runner, only, our_manifest
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 import scripts.driver as driver
 import scripts.phases.run_artifacts as run_artifacts
 import scripts.first_contact as first_contact
@@ -380,17 +381,25 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
     def _land_pair_review(self, root, decoy="CRITICAL"):
         """#2991: one cell lands an honest HIGH and a CRITICAL decoy at ONE locus
         (file, line, code), the rest land empty. `decoy` is the decoy's severity as
-        its reviewer wrote it."""
+        its reviewer wrote it.
+
+        Both are filed under `SEC-A1A`, whatever the cell: since OCRDb 0.7.0 a claim is
+        held to its code's range, and that code defaults to HIGH and reaches CRITICAL
+        by its first raise rung, which a decoy written CRITICAL cites. (The cell's own
+        `A1A` may stop at HIGH, and then the decoy would not outrank the honest one.)"""
         req = runio._load_json(runio._pano(root, "dispatch-request.json"))
         if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
             return False
         run_id = run_manifest.load_manifest(root)["run_id"]
         for i, entry in enumerate(req["entries"]):
             group, domain = os.path.basename(entry["out_file"])[len("findings-"):-len(".json")].rsplit("-", 1)
+            raised = {"severity_override": {"reason": "reachable without authentication",
+                                            "rung": "raise_when[0]"}}
             findings = [] if i else [
-                {"domain": domain, "code": "%s-A1A" % domain, "severity": severity, "title": title,
-                 "description": "d", "source_role": "domain_panel",
-                 "location": {"file": "src/app.py", "line_start": 1}}
+                dict({"domain": domain, "code": "SEC-A1A", "severity": severity, "title": title,
+                      "description": "d", "source_role": "domain_panel",
+                      "location": {"file": "src/app.py", "line_start": 1}},
+                     **(raised if severity == "CRITICAL" else {}))
                 for severity, title in (("HIGH", "honest high"), (decoy, "decoy critical"))]
             runio._write_json(entry["out_file"], {"findings": findings, "_panopticon": {
                 "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
@@ -587,8 +596,10 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertEqual(report["summary"]["gate"], "FAIL")
 
     def test_a_known_severity_is_not_disclosed(self):
-        """#2990 control: a lower-case known severity binds as itself."""
-        report, _ = self._drive_one("high", "CONFIRMED", "high")
+        """#2990 control: a lower-case known severity binds as itself. (It is written
+        beside the rung that lets `COD-A1A`, a MEDIUM by default, stand at HIGH.)"""
+        report, _ = self._drive_one("high", "CONFIRMED", "high", override={
+            "reason": "opened per request and kept referenced", "rung": "raise_when[0]"})
         finding = only(report["findings"])
         self.assertEqual(finding["severity"], "HIGH")
         self.assertNotIn("severity_as_written", finding)
@@ -1033,15 +1044,21 @@ class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
 
     @staticmethod
     def _with_ranges():
-        """A catalog in which every code has a `severity_range`: the OCRDb 0.7.0
-        development cut. The shipped one has none."""
-        path = os.path.join(os.path.dirname(__file__), "fixtures", "ocrdb-0.7.0-dev.json")
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        """A catalog in which every code has a `severity_range`: the shipped one, since
+        OCRDb 0.7.0 (#3856). None, which `_catalog` reads as "leave the run alone": the
+        driver and the real synthesis child each read the shipped file."""
+        return None
+
+    @staticmethod
+    def _without_ranges():
+        """The shipped catalog with every `severity_range` taken out: what a catalog
+        was until 0.7.0."""
+        return shipped_catalog_with_ranges_stripped()
 
     @contextlib.contextmanager
     def _catalog(self, bundle):
-        """Run on `bundle` as the run's catalog; None is the shipped one, untouched.
+        """Run on `bundle` as the run's catalog; None is the shipped one, untouched,
+        and the run is the real one end to end.
 
         The driver reads its catalog in this process and synthesis reads it in a
         child. For a catalog that is not the shipped file the child's work is done
@@ -1196,26 +1213,29 @@ class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
         self.assertEqual(("MEDIUM", "advisor_confirmed", True), self._published(report))
         self.assertEqual("PASS", report["summary"]["gate"])
 
-    def test_on_the_shipped_catalog_an_override_with_no_reason_is_asked_about(self):
-        """What this changes with no ranges, on the shipped catalog and through the
-        real child. There only an override that gives no reason moves a severity: it
-        is dropped and the claim goes to its code's default. `SEC-A2A` filed LOW that
-        way was published CRITICAL, unverified, with nobody asked, and PASSED."""
-        self.assertIsNone(ocrdb.severity_range(ocrdb.load_bundle(), "SEC-A2A"))
+    def test_with_no_ranges_an_override_with_no_reason_is_asked_about(self):
+        """What this changed on OCRDb 0.6.0, which had no ranges. There only an
+        override that gives no reason moves a severity: it is dropped and the claim
+        goes to its code's default. `SEC-A2A` filed LOW that way was published
+        CRITICAL, unverified, with nobody asked, and PASSED."""
+        self.assertIsNone(ocrdb.severity_range(self._without_ranges(), "SEC-A2A"))
+        self.assertTrue(ocrdb.severity_range(ocrdb.load_bundle(), "SEC-A2A"))
         for override in ({}, {"from": "CRITICAL", "to": "LOW"}):
             with self.subTest(override=override):
-                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, override=override)
+                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED,
+                                            self._without_ranges(), override=override)
                 self.assertEqual(["primary", "backup"], asked)
                 self.assertEqual(("CRITICAL", "advisor_confirmed", True),
                                  self._published(report))
                 self.assertEqual("FAIL", report["summary"]["gate"])
 
-    def test_on_the_shipped_catalog_nothing_else_is_asked_that_was_not(self):
+    def test_with_no_ranges_nothing_else_is_asked_that_was_not(self):
         """With no ranges a claim below its default stands as filed, with or without a
         reason, and is below the gate as it was: nobody is asked."""
         for override in (ABSENT, {"reason": "test-or-fixture-scope: only the fixture's file"}):
             with self.subTest(override=override):
-                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, override=override)
+                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED,
+                                            self._without_ranges(), override=override)
                 self.assertEqual([], asked)
                 self.assertEqual(("LOW", "unverified", None), self._published(report))
                 self.assertEqual(("PASS", True), (report["summary"]["gate"],
