@@ -7,6 +7,7 @@ import subprocess
 
 import scripts.dispatch as dispatch
 import scripts.probes.common as probes_common
+import scripts.redact as redact
 import scripts.runners.base as base
 import scripts.runners.outage as outage
 import scripts.runners.schema as schema_argv_rules
@@ -411,10 +412,13 @@ class Runner(base.HostRunner):
         text = (json.dumps(structured) if structured
                 else (result_text if isinstance(result_text, str) else ""))
         error = None
+        # Redacted whole and then cut (`redact.redact_diagnostic`): the reply's first
+        # 200 characters go to the loop's stderr, the ledger and an outage message.
         if returncode != 0:
-            error = "claude -p exited %s: %s" % (returncode, text[:200])
+            error = "claude -p exited %s: %s" % (
+                returncode, redact.redact_diagnostic(text, 200))
         elif data.get("is_error"):
-            error = "claude -p reported is_error: %s" % text[:200]
+            error = "claude -p reported is_error: %s" % redact.redact_diagnostic(text, 200)
         # #1623: the HOST's own error surface, kept apart from the message
         # above -- which quotes 200 characters of `text`, i.e. the AGENT's
         # reply, so a cell whose finding is about a 403 handler would be read

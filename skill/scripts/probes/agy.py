@@ -22,6 +22,7 @@ import scripts.hosts as hosts
 import scripts.model_resolver as model_resolver
 import scripts.probes.common as common
 import scripts.read_guard_hook as read_guard_hook
+import scripts.redact as redact
 import scripts.runners.agy as agy_runner
 import scripts.runners.agy_home as agy_home
 import scripts.runners.base as runners_base
@@ -104,7 +105,8 @@ def _check_hooks_registered(home, probe_id, *, runner=None):
         return (hosts.REFUTED, probe_id,
                 "`agy -p /hooks` exited %s: %s" % (
                     getattr(proc, "returncode", 1),
-                    (getattr(proc, "stderr", "") or "").strip()[:200]))
+                    redact.redact_diagnostic(
+                        (getattr(proc, "stderr", "") or "").strip(), 200)))
     try:
         doc = json.loads(getattr(proc, "stdout", "") or "")
     except ValueError as exc:
@@ -141,7 +143,7 @@ def _check_hooks_registered(home, probe_id, *, runner=None):
         return None
     return (hosts.REFUTED, probe_id,
             "`agy -p /hooks` did not report wildcard PreToolUse (*) invoking %s: %r"
-            % (script_path, resp[:200]))
+            % (script_path, redact.redact_diagnostic(resp, 200)))
 
 
 def _invoke_hook(argv, payload, env):

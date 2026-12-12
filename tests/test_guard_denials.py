@@ -102,8 +102,13 @@ class TheHookRecordsItsOwnReasonTest(_Run):
     def test_the_file_is_0600_and_a_reason_is_bounded(self):
         self._read()
         self.assertEqual(0o600, stat.S_IMODE(os.stat(self.sidecar).st_mode))
-        guard_rules.record_denial(self.scope, {"tool_use_id": "t3"}, "r" * 5000)
+        guard_rules.record_denial(self.scope, {"tool_use_id": "t3"}, "word " * 1000)
         self.assertEqual(guard_rules.DENIAL_REASON_CAP, len(self._sidecar_rows()[1]["reason"]))
+        # One run with no break in it is not kept in part: a hook has no redactor, and
+        # a fragment of a token is nothing the ledger's redactor can mask.
+        guard_rules.record_denial(self.scope, {"tool_use_id": "t4"}, "r" * 5000)
+        self.assertEqual(guard_rules.NOTHING_KEPT % (5000, guard_rules.DENIAL_REASON_CAP),
+                         self._sidecar_rows()[2]["reason"])
 
     def test_a_setup_run_records_nothing(self):
         # `setup-scan` holds a directory grant over the whole root, flat `.panopticon/` included.

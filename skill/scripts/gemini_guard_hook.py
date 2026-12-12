@@ -78,7 +78,7 @@ _GUARD_RULES_USED = (
     "ESCAPED_ARTIFACT_TREE", "PARENT_COMPONENT", "_resolve_path", "_readable",
     "_in_dir_grant", "_glob_pattern_climbs", "_names_git_store", "_load_scope",
     "_load_allowlist", "_escaped_component", "_glob_refusal", "_keychain_refusal", "marker_of",
-    "hook_command", "_trusted_hook_argv", "record_denial")
+    "hook_command", "_trusted_hook_argv", "record_denial", "cut_to")
 
 # NOTE: The loader stanza between LOADER_BEGIN and LOADER_END is byte-pinned
 # across all five guard hooks by `tests/test_guard_rules.py::TestTheVendoredBytes`
@@ -383,10 +383,12 @@ def _sanitize_denial_args(args):
                           else args.get("Path", args.get("path"))),
             "content_length": len(content) if isinstance(content, str) else 0,
         }
+    # No redactor here (`guard_rules` says why): the ledger redacts these, and what
+    # is cut keeps nothing of the unit the cut went through, so that it can.
     sanitized = {}
     for key, value in args.items():
         if isinstance(value, str) and len(value) > 200:
-            sanitized[key] = value[:200]
+            sanitized[key] = guard_rules.cut_to(value, 200)
         else:
             sanitized[key] = value
     return sanitized

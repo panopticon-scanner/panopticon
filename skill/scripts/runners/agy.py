@@ -594,7 +594,7 @@ class Runner(base.HostRunner):
             name = base.registered_agent(entry, roles=self.roles)
             if name is None:
                 raise RuntimeError(base.UNREGISTERED_AGENT
-                                   % redact.redact(str(entry.get("agent"))[:200]))
+                                   % redact.redact_diagnostic(str(entry.get("agent")), 200))
             cmd.extend(["--agent", name])
         eff_model = model if model is not None else entry.get("model")
         if eff_model is not None:

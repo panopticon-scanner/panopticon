@@ -11,7 +11,7 @@ import json
 import re
 import threading
 
-from scripts import codex_read_tools
+from scripts import codex_read_tools, redact
 from scripts.codex_host import (
     BLANKET_IMPORT_CANARY,
     DEFAULT_RUNNER,
@@ -81,7 +81,10 @@ def _launch_error(proc):
     detail = re.sub(r"(?i)(?:sk-[a-z0-9_-]+|Bearer\s+\S+)", "[redacted]", proc.stderr or "")
     detail = re.sub(r"(?im)((?:api[_-]?key|access[_-]?token|authorization)\s*[:=]).*$",
                     r"\1[redacted]", detail)
-    return "Codex effective-surface launch failed (exit %s): %s" % (proc.returncode, detail[:2000])
+    # The module's own two rules above, then the shared redactor over the whole
+    # text, and only then the cut.
+    return "Codex effective-surface launch failed (exit %s): %s" % (
+        proc.returncode, redact.redact_diagnostic(detail, 2000))
 
 
 def _capture_requests(argv, env, runner, script):

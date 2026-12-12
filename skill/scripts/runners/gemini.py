@@ -288,9 +288,10 @@ def _stderr_diagnosis(stderr):
     joined = "\n".join(substantive)
     if cause_lines and (len(joined) > base.STDERR_HEAD
                         or not _ERROR_OR_STATUS_LINE_RE.search(substantive[-1])):
-        return redact.redact(cause_lines[-1])[:base.STDERR_HEAD]
-    tail = joined[-base.STDERR_HEAD:] if len(joined) > base.STDERR_HEAD else joined
-    return redact.redact(tail)[:base.STDERR_HEAD]
+        return redact.redact_diagnostic(cause_lines[-1], base.STDERR_HEAD)
+    # The whole text is redacted and the tail then taken: a tail taken first starts
+    # wherever the cut falls, and a token it splits is no token to any pattern.
+    return redact.redact_diagnostic(joined, base.STDERR_HEAD, tail=True)
 
 
 def _exit_label(returncode):
@@ -317,7 +318,8 @@ def parse_envelope(raw, returncode=0, stderr=None, *, entry_id=""):
         detail = diagnosis or "no JSON envelope on stdout"
         reason = ("gemini -p exited %s: %s" % (_exit_label(returncode), detail)
                   if returncode != 0 else "gemini -p returned non-JSON stdout")
-        safe_raw = redact.redact(raw_text[:200]) if returncode != 0 and raw_text else ""
+        safe_raw = (redact.redact_diagnostic(raw_text, 200)
+                    if returncode != 0 and raw_text else "")
         return base.RunResult(
             entry_id=entry_id, ok=False, text=safe_raw,
             usage={}, cost_usd=None, model=None, session_id=None, denials=[],
@@ -475,7 +477,7 @@ class Runner(base.HostRunner):
             name = base.registered_agent(entry, roles=self.roles)
             if name is None:
                 raise RuntimeError(base.UNREGISTERED_AGENT
-                                   % redact.redact(str(entry.get("agent"))[:200]))
+                                   % redact.redact_diagnostic(str(entry.get("agent")), 200))
             shell = self._shell_path(entry)
             if shell is None:
                 raise RuntimeError("enforcement policy path for %r could not be resolved"

@@ -16,6 +16,7 @@ import re
 import stat
 import sys
 
+from scripts import redact
 import scripts.batch_settlement as batch_settlement
 import scripts.dispatch as dispatch
 import scripts.hosts as hosts
@@ -766,7 +767,9 @@ def record_entry(entry, result, timing, run_dir, batch, ledger, req, mode, runne
         # launch failure is exactly what it was.
         rejected = rejected_replies.retain_rejected(run_dir, entry, result.text, result.error,
                                           kind=rejected_replies.LAUNCH_FAILURE, run_id=req.get("run_id"))
-        print("driver loop: entry %s failed: %s" % (eid, result.error),
+        # A runner's error can quote the host CLI or the agent's reply.
+        print("driver loop: entry %s failed: %s"
+              % (eid, redact.redact_before_cut(str(result.error))),
               file=sys.stderr, flush=True)
     if rejected:
         # #1662: not knowable at `open` (retain_rejected names

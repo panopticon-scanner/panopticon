@@ -222,8 +222,10 @@ def _collect_host_usage(review_root, manifest):
               % exc, file=sys.stderr, flush=True)
         return None
     if proc.returncode == 0 and proc.stderr:
-        print(proc.stderr, file=sys.stderr,
-              end="" if proc.stderr.endswith("\n") else "\n", flush=True)
+        # The child's own words, which can quote a transcript: redacted, and with
+        # nothing kept of a line its capture cut (`child._capture`).
+        said = redact.redact_before_cut(proc.stderr)
+        print(said, file=sys.stderr, end="" if said.endswith("\n") else "\n", flush=True)
     if proc.returncode not in (0, 1):
         # #3706: any other exit is the collector's own refusal, and it said why. The
         # advice below is for "no transcript found" and would be the wrong remedy.

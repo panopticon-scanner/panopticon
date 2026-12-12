@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from scripts import redact
 from .base import (as_list, make_finding, omit_none, parse_json_bytes,
                    scratch_cwd)
 from .exec import run_tool
@@ -217,7 +218,10 @@ class BrakemanAdapter:
             wtype = w.get("warning_type", "")
             cwe = _cwe_citations(w, wtype)
             if wtype not in _BRAKEMAN_SEVERITY:
-                print(f"brakeman: unmapped warning_type {wtype!r}; using MEDIUM", file=sys.stderr)
+                # The scanner's own word for it, which a target's code can shape:
+                # redacted and bounded before it is printed.
+                print("brakeman: unmapped warning_type %s; using MEDIUM"
+                      % redact.redact_repr(wtype, 200), file=sys.stderr)
             sev = _BRAKEMAN_SEVERITY.get(wtype, "MEDIUM")
             out.append(make_finding(
                 self, n, group,

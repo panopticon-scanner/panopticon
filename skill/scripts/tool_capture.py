@@ -110,7 +110,8 @@ def _capture_run(label, tool, docker, out_path, runner, docker_context=None, sta
         print("%s %s timed out after %ss; skipping" % (label, tool, TOOL_TIMEOUT),
               file=sys.stderr)
     except Exception as e:  # noqa: BLE001
-        print("%s %s failed: %s; skipping" % (label, tool, e), file=sys.stderr)
+        print("%s %s failed: %s; skipping"
+              % (label, tool, redact.redact_before_cut(str(e))), file=sys.stderr)
     finally:
         if cid_dir:
             shutil.rmtree(cid_dir, ignore_errors=True)
@@ -404,10 +405,9 @@ def _stream_and_write(label, tool, proc, out_path, timeout=TOOL_TIMEOUT,
                 # Cutting on a raw byte count can also split a token in half,
                 # and a fragment matches none of the length-anchored patterns:
                 # `_whole_lines` drops the partial last line so the fragment
-                # goes with it, EXCEPT on output with no line breaks (a compact
-                # single-line SARIF) or a last line over `_TRUNCATE_TRIM_MAX`,
-                # where the prefix is kept as cut and a split value can survive
-                # as an unmatched fragment.
+                # goes with it. On output with no line break near the cut (a
+                # compact single-line SARIF) it drops the string value or the
+                # word the cap split instead.
                 marker = (
                     "\n\n[TRUNCATED by panopticon: output exceeded %d byte limit; "
                     "only the first %d bytes were retained]\n" % (
@@ -423,7 +423,7 @@ def _stream_and_write(label, tool, proc, out_path, timeout=TOOL_TIMEOUT,
                 return _atomic_write(
                     out_path,
                     _redact_capture(
-                        tool, _whole_lines(spool.read(MAX_TOOL_OUTPUT_BYTES)))
+                        tool, _whole_lines(spool.read(MAX_TOOL_OUTPUT_BYTES)), cut=True)
                     + marker)
 
             spool.seek(0)
@@ -486,20 +486,21 @@ def _whole_lines(prefix):
     ending on the last newline drops the split value instead of keeping half of
     it.
 
-    Bounded both ways: a capture with no newline at all (a compact single-line
-    SARIF), or whose last line is longer than `_TRUNCATE_TRIM_MAX`, keeps its
-    prefix exactly as cut -- the trim must never empty a file or throw away
-    megabytes of retained evidence to tidy one line, and for those shapes the
-    fragment risk is what the marker comment documents.
+    Bounded both ways: the trim must never empty a file or throw away megabytes
+    of retained evidence to tidy one line. So a capture with no newline within
+    `_TRUNCATE_TRIM_MAX` of the cut (a compact single-line SARIF) is cut back to the
+    last quote there, which drops the string value the cap split and keeps the rest,
+    or with no quote to the last blank (`redact.whole_units`, the one rule for a
+    read that was already cut). Only a last run of over `_TRUNCATE_TRIM_MAX` with
+    none of the three keeps its prefix exactly as cut.
     """
-    cut = prefix.rfind(b"\n")
-    if cut == -1 or len(prefix) - (cut + 1) > _TRUNCATE_TRIM_MAX:
-        return prefix
-    return prefix[:cut + 1]
+    return redact.whole_units(prefix, lost_tail=True, window=_TRUNCATE_TRIM_MAX)
 
 
-def _redact_capture(tool, data):
+def _redact_capture(tool, data, cut=False):
     """The ONE redaction choke point for a raw scanner capture (#1639 P11).
+    `cut` says the size cap cut this capture: its flat pass then keeps nothing from
+    a private-key header with no END (`redact.redact_before_cut`).
 
     `.panopticon/tools/<tool>.sarif|json` is what an operator copies into a CI
     job's artifacts, and nothing masked it: the report's pass
@@ -560,7 +561,11 @@ def _redact_capture(tool, data):
             # Broken scanner JSON can contain arbitrary source fragments too.
             # Discard it without converting whole-capture failure into a clean scan.
             return b"panopticon: unusable ESLint capture\n"
-        masked = redact.redact(text)        # XML/plain-text captures
+        # XML and plain-text captures, and any capture the cap cut (it no longer
+        # parses). A cut one keeps nothing from a private-key header whose END the
+        # cap took: `_whole_lines` drops the line the cut went through, and a key
+        # is many lines.
+        masked = redact.redact_before_cut(text) if cut else redact.redact(text)
     else:
         # The parse is bounded by MAX_TOOL_OUTPUT_BYTES, and ingest already
         # parses this same file, so it adds no ceiling the pipeline lacked.

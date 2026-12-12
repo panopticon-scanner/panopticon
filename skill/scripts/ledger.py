@@ -135,8 +135,11 @@ def _bounded_string_values(value):
 
 def _with_reasons(path, rows):
     """A copy of the host's denial rows, each carrying the hook's own `reason` where it left one.
-    Reasons and `tool_input` are redacted and bounded here, the single writer. `RunResult.denials`
-    is never touched: `phases.denials` reads the host's report, not this persisted copy."""
+    Every value of a row is redacted and then bounded here, the single writer: a host names the
+    denied call's arguments `tool_input`, `args` or something else, and only the first was
+    redacted. `tool_use_id` is kept as it is, since it is what the rows are joined on.
+    `RunResult.denials` is never touched: `phases.denials` reads the host's report, not this
+    persisted copy."""
     if not isinstance(rows, list):
         return rows
     wanted = {row.get("tool_use_id") for row in rows if isinstance(row, dict)
@@ -147,13 +150,12 @@ def _with_reasons(path, rows):
         if not isinstance(row, dict):
             copied.append(row)
             continue
-        item = dict(row)
-        if "tool_input" in item:
-            item["tool_input"] = _bounded_string_values(
-                redact.redact_tree(item["tool_input"]))
+        item = {key: value if key == "tool_use_id"
+                else _bounded_string_values(redact.redact_tree(value, key))
+                for key, value in row.items()}
         if row.get("tool_use_id") in reasons:
-            item["reason"] = redact.redact(
-                reasons[row["tool_use_id"]])[:guard_rules.DENIAL_REASON_CAP]
+            item["reason"] = redact.redact_diagnostic(
+                reasons[row["tool_use_id"]], guard_rules.DENIAL_REASON_CAP)
         copied.append(item)
     return copied
 
