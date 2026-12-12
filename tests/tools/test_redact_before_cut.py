@@ -290,15 +290,24 @@ class TestInertWhole(unittest.TestCase):
 
     @pytest.mark.serial
     def test_a_megabyte_of_control_characters_is_read_much_faster_than_the_loop_read_it(self):
+        """About eleven times faster, held to five. The two are timed on the CPU clock
+        and the fast one is the best of three: it takes 20 ms, so on the wall clock one
+        turn off the processor was a quarter of the margin, and under four test workers
+        it lost the comparison once (0.086s against the loop's 0.21s). A slow reading
+        of the loop only makes the comparison easier, so it is taken once."""
         value = chr(127) * (1024 * 1024)
-        start = time.perf_counter()
-        expected = self.loop(value, tool_base.INERT_KEEP)
-        slow = time.perf_counter() - start
-        start = time.perf_counter()
-        whole = tool_base.inert_whole(value)
-        fast = time.perf_counter() - start
-        self.assertEqual(expected, whole)
-        self.assertLess(5 * fast, slow, "the loop took %.2fs" % slow)
+
+        def cpu_seconds(read):
+            start = time.process_time()
+            result = read()
+            return time.process_time() - start, result
+        slow, expected = cpu_seconds(lambda: self.loop(value, tool_base.INERT_KEEP))
+        timed = [cpu_seconds(lambda: tool_base.inert_whole(value)) for _ in range(3)]
+        fast = min(seconds for seconds, _whole in timed)
+        for _seconds, whole in timed:
+            self.assertEqual(expected, whole)
+        self.assertLess(5 * fast, slow, "the loop took %.2fs and the fast read %.3fs"
+                        % (slow, fast))
 
 
 class TestADiagnosticExcerpt(unittest.TestCase):
