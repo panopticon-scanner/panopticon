@@ -32,6 +32,8 @@ import math
 import os
 from collections import namedtuple
 
+from scripts import redact
+
 GRAIN_KEYS = ("include_fixtures", "max_groups", "max_per_group")
 GATE_KEYS = ("fail_on", "max_verify", "security", "severity", "tools")
 # Every per-invocation flag of `driver run` / `driver loop`, plus the two
@@ -173,9 +175,14 @@ EMPTY_PARSED = Parsed({}, {}, [], [])
 
 
 def _bounded(text):
-    """`text` cut to MAX_RECORDED_CHARS, with an ellipsis when it was cut."""
+    """`text` cut to MAX_RECORDED_CHARS, with an ellipsis when it was cut.
+
+    A text that is cut is redacted whole first (`redact.redact_diagnostic`). It is a
+    committed config's key or value, recorded for the report, and the report's own
+    redaction runs after this cut: a credential the cut split is a fragment to it.
+    One that fits is returned as it is, and is redacted whole there."""
     return (text if len(text) <= MAX_RECORDED_CHARS
-            else text[:MAX_RECORDED_CHARS] + _ELLIPSIS)
+            else redact.redact_diagnostic(text, MAX_RECORDED_CHARS) + _ELLIPSIS)
 
 
 def _oversized(value):

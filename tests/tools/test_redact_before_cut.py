@@ -1463,6 +1463,8 @@ GUARDED = (
     "phases/verify.py", "phases/review.py", "phases/coverage.py", "phases/child.py",
     "phases/synthesize.py", "probes/agy.py", "probes/kimi.py", "probes/codex_surface.py",
     "tools/exec.py", "tools/brakeman.py", "tools/egress.py",
+    "synth/repair.py", "config_schema.py", "app_trace.py", "phases/readiness.py",
+    "phases/setup_readiness.py",
 )
 REDACTORS = {"redact", "redact_tree", "redact_before_cut", "redact_diagnostic", "redact_repr",
              "redact_cut"}
@@ -1716,3 +1718,79 @@ class TestWhatWasPrintedWithNoRedaction(unittest.TestCase):
                     printed += 1
                     bare += id(node) not in covered
         self.assertEqual((1, 0), (printed, bare))
+
+
+class TestATargetsNamesAndValuesAreRedactedBeforeTheyAreCut(unittest.TestCase):
+    """The same order on a target's names, a committed config's values and a check's
+    detail. Each is cut for a record the report or a status carries, and the report's
+    own redaction runs after the cut."""
+
+    def assert_hidden(self, text, secret=GHP):
+        self.assertTrue(text)
+        self.assertFalse(_shown(secret[4:], text), text[-160:])
+
+    def test_a_name_cut_for_a_tally_and_its_label_in_the_disclosure(self):
+        import scripts.synth.repair as repair
+        changes = []
+        long = _across(repair.NAME_MAX - 1) + "x" * 100
+        (kept, count), = repair._named_rows({long: 3}, "tools_suppressed", changes,
+                                            cut_names=True)
+        self.assertEqual(3, count)
+        self.assertEqual((repair.NAME_MAX, "…"), (len(kept), kept[-1]))
+        self.assert_hidden(kept)
+        self.assertEqual(1, len(changes))
+        # The label quotes the name's first forty characters, redacted whole too.
+        changes = []
+        dropped = _across(40) + "x" * 300
+        self.assertEqual([], list(repair._named_rows({dropped: 1}, "tools", changes)))
+        self.assert_hidden(json.dumps(changes))
+        # A name that fits is as it was.
+        self.assertEqual([("a short name", 1)],
+                         list(repair._named_rows({"a short name": 1}, "tools", [])))
+
+    def test_a_recorded_config_value(self):
+        import scripts.config_schema as config_schema
+        cut = config_schema._bounded(_across(config_schema.MAX_RECORDED_CHARS) + "y" * 50)
+        self.assertEqual(config_schema.MAX_RECORDED_CHARS + 1, len(cut))
+        self.assert_hidden(cut)
+        self.assertEqual("fits as it is", config_schema._bounded("fits as it is"))
+        # One that fits is not redacted here: nothing was cut, and the report redacts
+        # it whole. (Redacted here as well, what the config said could not be compared.)
+        self.assertEqual("holds " + GHP, config_schema._bounded("holds " + GHP))
+
+    def test_a_trace_rows_reason(self):
+        import scripts.app_trace as app_trace
+        row = {"name": "docker", "path": "/usr/bin/docker", "version": None, "sha256": None,
+               "size": 1, "reason": _across(200)}
+        repaired = app_trace.repair([row])
+        self.assertEqual(1, len(repaired))
+        (kept,) = repaired
+        self.assertLessEqual(len(kept["reason"]), 200)
+        self.assert_hidden(kept["reason"])
+        (plain,) = app_trace.repair([dict(row, reason="not on PATH")])
+        self.assertEqual("not on PATH", plain["reason"])
+
+    def test_a_readiness_warning_carried_on_a_status(self):
+        import scripts.phases.readiness as readiness
+        import scripts.phases.runio as runio
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(runio._pano(root), exist_ok=True)
+            lead = len("[docker] ")
+            runio._write_json(runio._pano(root, readiness.READINESS), {"checks": [
+                {"name": "docker", "level": "warn",
+                 "detail": _across(readiness._WARNING_CHARS - lead) + "z" * 50},
+                {"name": "plain", "level": "warn", "detail": "all of this is shown"}]})
+            cut, plain = readiness.warnings(root)
+        self.assertEqual(readiness._WARNING_CHARS, len(cut))
+        self.assert_hidden(cut)
+        self.assertEqual("[plain] all of this is shown", plain)
+
+    def test_a_setup_limitations_detail(self):
+        import scripts.phases.setup_readiness as setup_readiness
+        head = len("  - a-check (")
+        room = setup_readiness._LIMITATION_LINE - head - len(setup_readiness._TRUNCATED) - 1
+        line = setup_readiness._limitation_line("a-check", _across(room) + "w" * 60)
+        self.assertEqual(setup_readiness._LIMITATION_LINE, len(line))
+        self.assert_hidden(line)
+        self.assertTrue(line.endswith(setup_readiness._TRUNCATED + ")"))
+        self.assertEqual("  - a-check (short)", setup_readiness._limitation_line("a-check", "short"))

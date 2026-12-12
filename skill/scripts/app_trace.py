@@ -27,6 +27,7 @@ import subprocess
 
 import scripts.executable as executable
 import scripts.hosts as hosts
+import scripts.redact as redact
 from scripts.runners import children
 
 # The seam tests/conftest.py swaps for its refusal, as every launch seam is.
@@ -147,8 +148,11 @@ def repair(value):
             "size": size if isinstance(size, int) and not isinstance(size, bool)
             and size >= 0 else None}
         reason = row.get("reason")
-        if isinstance(reason, str) and _PRINTABLE.match(reason[:_MAX_REASON]):
-            clean["reason"] = reason[:_MAX_REASON]
+        if isinstance(reason, str):
+            # Redacted whole, then cut: the report's redaction runs after this cut.
+            shown = redact.redact_diagnostic(reason, _MAX_REASON)
+            if _PRINTABLE.match(shown):
+                clean["reason"] = shown
         out.append(clean)
     return out
 

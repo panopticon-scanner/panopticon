@@ -26,7 +26,7 @@ import json
 import sys
 from typing import Any
 
-from scripts import tools_manifest
+from scripts import redact, tools_manifest
 
 
 # One bound for every target-carried block read here: the numbers a hostile one
@@ -156,12 +156,15 @@ def _named_rows(value, path, changes, *, cut_names=False):
             changes.append(("%s[%r]" % (path, name), "dropped: name is not a string"))
             continue
         if len(name) > NAME_MAX:
-            label = "%s.%s..." % (path, name[:40])
+            # Redacted whole, then cut (`redact.redact_diagnostic`): the name is a
+            # scanner's or a target's, and the report's own redaction runs after
+            # this cut, on a credential the cut has already split.
+            label = "%s.%s..." % (path, redact.redact_diagnostic(name, 40))
             if not cut_names:
                 changes.append((label, "dropped: name is longer than %d characters in" % NAME_MAX))
                 continue
             changes.append((label, "cut a name to %d of %d characters in" % (NAME_MAX, len(name))))
-            name = name[:NAME_MAX - 1] + "\u2026"
+            name = redact.redact_diagnostic(name, NAME_MAX - 1) + "\u2026"
         yield name, row
 
 
