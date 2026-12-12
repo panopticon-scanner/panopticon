@@ -669,6 +669,59 @@ class TestCodOnTheFullCatalogueLaunchesOnMacOS(_Cell):
             self.assertIn("98304-byte argv budget", result.error)
             self.assertEqual([], seen)
 
+    def under_a_short_root(self, entry, length=16):
+        """The bytes agy would be handed with the review root `length` characters
+        long. The prompt names each file by its full path, so its size moves with
+        the root, and a temporary folder's is not the same on every machine."""
+        stand_in = "/" + "r" * (length - 1)
+        return prompt_budget.launch_size("agy", entry["prompt"].replace(self.root, stand_in))
+
+    def test_on_linux_a_cod_cell_fits_only_well_under_the_caps(self):
+        """#3856, the seat's correction: "a COD cell no longer fits" is true near the
+        caps and not of a small cell. The prompt is about 96 KB before its first file
+        or claim, of 98,304 bytes."""
+        budget = prompt_budget.ARGV_BUDGET_BYTES
+        guide = review._ensure_ocrdb_guide(self.root, self.bundle)
+
+        def reviewer(files, tests):
+            with mock.patch("scripts.dispatch.registered_agent_name",
+                            return_value="panopticon-domain-panel"):
+                return review._cell_entry(
+                    self.root, _manifest("agy"), "app", "COD", self.FILES[:files],
+                    ["tests/test_f%02d.py" % i for i in range(tests)], "agy", self.bundle,
+                    guide_path=guide)
+
+        def advisor(files, description):
+            self.cell(_claims(1, description))
+            with mock.patch("scripts.dispatch.registered_agent_name",
+                            return_value="panopticon-domain-advisor"):
+                return verify._verify_entry(
+                    self.root, _manifest("agy"), "app", "COD", self.FILES[:files],
+                    self.loaded(), "agy", self.bundle, "primary", guide_path=guide)
+        # The reviewer: ten files fit with 2 KB to spare. 48 files and 48 tests are at
+        # the budget under a 16-character root and over it under a longer one.
+        self.assertLess(self.under_a_short_root(reviewer(10, 0)), budget - 1536)
+        at_the_caps = reviewer(48, 48)
+        self.assertLess(abs(budget - self.under_a_short_root(at_the_caps)), 1024)
+        self.assertGreater(self.under_a_short_root(at_the_caps, 60), budget)
+        # The advisor, one claim in the part: with ten files a description of 500
+        # characters fits and one at the cap does not; with 48 files neither does.
+        self.assertLess(self.under_a_short_root(advisor(10, "d" * 500)), budget - 512)
+        self.assertGreater(self.under_a_short_root(advisor(10, "d" * verify._CLAIM_DESC_CAP)),
+                           budget)
+        self.assertGreater(self.under_a_short_root(advisor(48, "d" * 500)), budget)
+        # And none fits with the room a retry's note needs, on any root.
+        self.assertGreater(
+            prompt_budget.launch_size("agy", advisor(1, "d")["prompt"].replace(self.root, "/r"))
+            + verify.retry_feedback_reserve(), budget)
+
+    def test_on_linux_every_cod_cell_is_cut_to_one_claim_a_part(self):
+        """Because no part fits with the retry reserve, however small its claims."""
+        self.cell(_claims(3, "short"))
+        entries = self.dispatch("agy")
+        self.assertEqual(1, self.record()["app/COD/primary/part_size"])
+        self.assertEqual(3, len(entries))
+
     def test_on_macos_the_advisor_at_the_caps_is_a_few_large_parts_that_launch(self):
         """25 claims at the description cap, not all ASCII, are 210 KB as one
         prompt: over agy's cut. They are split to fit under the budget."""
@@ -873,8 +926,10 @@ class TestARunResumedOnTheOtherPlatform(_SmallMenuCell):
                 self.assertIsNone(base.refuse_oversized_prompt("agy", entry))
 
 
-class TestAnAdvisorAtTheCapsFitsEveryHost(_SmallMenuCell):
-    """25 claims at the 2,000-character description cap."""
+class TestOnASmallerMenuAnAdvisorAtTheCapsIsSplitToFit(_SmallMenuCell):
+    """25 claims at the 2,000-character description cap, on a COD menu cut down to
+    48 KB (`_cod_cut_down`). On the menu as it ships no part fits an argument host
+    on Linux with room for a retry: `TestCodOnTheFullCatalogueLaunchesOnMacOS`."""
 
     def setUp(self):
         super().setUp()

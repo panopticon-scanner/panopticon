@@ -420,6 +420,26 @@ class TestTheDomainCeiling(unittest.TestCase):
                 self.assertNotIn("severity_ceiling", f)
                 self.assertNotIn("severity_outside_range", f)
 
+    def test_on_the_shipped_catalogue_a_reason_alone_moves_nothing(self):
+        """#3856, the commonest case, and the guide says it: a claim off its code's
+        default with a reason and no rung, or a rung the code does not have, is
+        published at the default. `COD-A1A` defaults to MEDIUM, with one rung up to
+        HIGH and one down to LOW."""
+        why = "any client can reach it"
+        for claimed, override, published in (
+                ("HIGH", {"reason": why}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "raise_when[9]"}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "lower_when[0]"}, "MEDIUM"),
+                ("HIGH", {"reason": why, "rung": "raise_when[0]"}, "HIGH"),
+                ("LOW", {"reason": "it looked minor"}, "MEDIUM"),
+                ("LOW", {"reason": "it looked minor", "rung": "raise_when[0]"}, "MEDIUM"),
+                ("LOW", {"reason": "it looked minor", "rung": "lower_when[0]"}, "LOW"),
+                ("LOW", {"reason": "test-or-fixture-scope: the fixture's own file"}, "LOW")):
+            with self.subTest(claimed=claimed, override=override):
+                f = self.apply(_claim("COD-A1A", claimed, cell="COD", severity_override=override),
+                               bundle=_real_bundle())
+                self.assertEqual(published, f["severity"])
+
     def test_a_coded_claim_above_its_domain_s_ceiling_is_lowered_and_says_so(self):
         for code, claimed, ceiling in (("TST-A1B", "CRITICAL", "HIGH"),
                                        ("TST-A1B", "HIGH", None),

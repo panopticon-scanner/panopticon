@@ -141,6 +141,9 @@ which a finding may sit above its code's default (`raise_when`) or below it (`lo
 reviewer's menu shows them. A reviewer's coded finding is published at:
 - its code's default, when that is the severity it claims, and also when it claims another and
   has no `severity_override` beside it, or one that gives no reason;
+- its code's default again, when the override gives a reason and no rung, or a rung the code
+  does not have. This is the commonest case: a reason alone moves nothing. `COD-A1A` (default
+  MEDIUM) claimed HIGH with `{"reason": "any client can reach it"}` is published MEDIUM;
 - the severity it claims, when its override gives a reason and cites the rung that reaches it
   (`"rung": "raise_when[0]"`). A claim that goes further than the cited rung is published at
   the rung's severity, and none goes above the ceiling or below the floor;
