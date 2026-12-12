@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **An effort in a model override is refused on a host that reads none, and `setup --reset`
+  clears the settings copies (#3897).** Two leftovers from #3893. Neither changes a Claude, Codex
+  or agy run.
+  - With `PANOPTICON_MODEL_<ROLE>='{"effort":"high"}'` and no `--host` on the command line, a
+    Gemini, Kimi or generic run ignored the effort and also lost the role's model, so the
+    reviewer ran on the CLI's default model with nothing said. The override is now refused when
+    the entry is built, with the sentence the start check already gives once the host is known.
+    The same holds for a model and an effort together, and for Codex's `model_reasoning_effort`.
+  - `driver setup --reset` now removes `.panopticon/host-settings-effort/` with the settings
+    file it is copied from. A link planted at that name is removed and never followed.
 - **Claude agents run at an effort the run sets, and the report records it (#3893).** Panopticon
   named no reasoning effort for its Claude agents, so each ran at whatever level its operator had
   last saved with `/effort` for that model. Two operators got different reviews from the same

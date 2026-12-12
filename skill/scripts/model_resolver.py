@@ -468,11 +468,13 @@ def entry_policy(host, role, strict=None):
     sets as CLAUDE_CODE_EFFORT_LEVEL (#3893). The host name is decided here, in
     the resolver that owns the per-host tables, never in a phase."""
     cfg = resolve_model(host, role)
-    if host in _EFFORT_KEYS:
-        # #3571 review: refused at use too, for a resumed run that named no --host.
-        problem = effort_key_problem(host, cfg)
-        if problem:
-            raise ValueError("model policy for %s %s %s" % (host, role, problem))
+    # #3571 review: refused at use too, for a resumed run that named no --host. #3897: on
+    # EVERY host, and not only one that reads an effort key. A host that reads none
+    # (gemini, kimi, generic) dropped an override's effort here in silence, and with an
+    # effort alone it also lost the role's model, so the reviewer ran on the CLI's default.
+    problem = effort_key_problem(host, cfg)
+    if problem:
+        raise ValueError("model policy for %s %s %s" % (host, role, problem))
     problem = fallbacks_problem(host, cfg)
     if problem:
         raise ValueError("model policy for %s %s %s" % (host, role, problem))

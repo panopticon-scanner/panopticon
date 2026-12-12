@@ -628,6 +628,45 @@ class TestDriverSetup(unittest.TestCase):
         setup._clear_setup_artifacts(d)
         self.assertFalse(os.path.isfile(flat))
 
+    def test_reset_clears_the_folder_of_per_effort_settings_copies(self):
+        """#3897: a headless Claude setup scan writes `host-settings-effort/<level>.json`
+        beside the settings file, and `--reset` removed files only, so the folder stayed."""
+        d = self._repo()
+        pano = os.path.join(d, ".panopticon")
+        folder = os.path.join(pano, runners_base.EFFORT_SETTINGS_DIR)
+        os.makedirs(folder)
+        for level in ("medium", "xhigh"):
+            runio._write_json(os.path.join(folder, level + ".json"), {"hooks": {}, "env": {}})
+        # The guards' other folder is not this reset's to clear.
+        scopes = os.path.join(pano, os.path.splitext(runners_base.SCOPE_FILE)[0])
+        os.makedirs(scopes)
+        setup._clear_setup_artifacts(d)
+        self.assertFalse(os.path.lexists(folder))
+        self.assertTrue(os.path.isdir(scopes))
+        setup._clear_setup_artifacts(d)                     # nothing there: not an error
+        self.assertEqual((runners_base.EFFORT_SETTINGS_DIR,), setup._SETUP_ARTIFACT_DIRS)
+
+    def test_reset_drops_a_link_planted_as_that_folder_and_leaves_what_it_points_at(self):
+        d = self._repo()
+        elsewhere = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, elsewhere, ignore_errors=True)
+        kept = os.path.join(elsewhere, "medium.json")
+        runio._write_json(kept, {"not": "ours"})
+        pano = os.path.join(d, ".panopticon")
+        os.makedirs(pano, exist_ok=True)
+        link = os.path.join(pano, runners_base.EFFORT_SETTINGS_DIR)
+        os.symlink(elsewhere, link)
+        setup._clear_setup_artifacts(d)
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(os.path.isfile(kept))
+        # A link INSIDE the real folder is unlinked with it, and not followed.
+        os.makedirs(link)
+        os.symlink(kept, os.path.join(link, "medium.json"))
+        os.symlink(elsewhere, os.path.join(link, "more"))
+        setup._clear_setup_artifacts(d)
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(os.path.isfile(kept))
+
     def test_reset_does_not_reach_a_review_runs_evidence(self):
         # The trap in the line above: `host-capabilities.json` is NOT in
         # `runio._TOP_LEVEL`, so `runio._pano` resolves it into `runs/<tag>/`
