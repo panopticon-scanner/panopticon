@@ -135,7 +135,12 @@ def resolve(args, held):
             # (the two are contradictory, and `--reset` skips this call).
             loop_batch.recover_stale(review_root, prev_req, host, mode, namespace,
                                      discard=getattr(args, "discard_batch", None))
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, runio.DriverError) as exc:
+            # #3881: a `DriverError` too. Recovery asks whether a settled entry's
+            # artifact is still good (`batch_settlement._receipt_artifacts_match`), and
+            # for a backup reply that reads the OCRDb catalog. This call is made before
+            # `loop` has anything to catch with, so a catalog that could not be read
+            # ended the run in a traceback.
             return None, "driver loop: %s" % exc
     return (budget, namespace, resolved, review_root, host, mode, runner, session_root,
             prev_req), None

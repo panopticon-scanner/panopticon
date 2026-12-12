@@ -661,7 +661,17 @@ def persist_cli(args):
     with runio.paths_scope(review_root):
         if not args.setup:          # #3779: one read of the run manifest for every path below
             runio.capture_paths(review_root, run_manifest.load_manifest(review_root))
-        return _persist(args, review_root)
+        try:
+            return _persist(args, review_root)
+        except runio.DriverError as exc:
+            # #3881: a hard failure of the run's own reads, named in one line like
+            # every other way this command stops. The check of a backup reply reads the
+            # OCRDb catalog (#3875: the backup round's scope is scored against it), and
+            # a catalog that could not be read ended here in a traceback. Exit 2, the
+            # halt: the reply was not judged, so it is neither written nor kept as a
+            # refused one, and nothing is charged for it.
+            print("driver persist: %s" % exc, file=sys.stderr)
+            return 2
 
 
 def _persist(args, review_root):

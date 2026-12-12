@@ -14,7 +14,9 @@ from unittest import mock
 import scripts.ledger as ledger_mod
 import scripts.loop_batch as loop_batch
 import scripts.batch_settlement as batch_settlement
+import scripts.ocrdb as ocrdb
 import scripts.orchestrate as orchestrate
+import scripts.phases.persist as persist_mod
 import scripts.phases.review as review
 import scripts.runners.batch as batch_mod
 import scripts.phases.runio as runio
@@ -832,6 +834,66 @@ class TestHeadlessLoop(_HeadlessLoopCase):
         self.assertTrue(any(r.get("entry_id") == "review-app-ACC"
                             and r.get("status") == ledger_mod.CANCELLED for r in after))
         self.assertEqual(runio._load_json(runio._pano(d, review._ATTEMPTS_FILE)), attempts)
+
+    def test_a_read_recovery_cannot_make_ends_the_resume_by_name_and_takes_nothing_back(self):
+        """#3881. Recovery asks whether a settled entry's artifact is still good, and
+        since #3875 that check reads the OCRDb catalog for a backup reply. A catalog
+        that cannot be read raised a `DriverError` out of `loop`, which has nothing to
+        catch with yet at that point: a traceback. The resume ends on the named error
+        now, with the crash record, the ledger and the settled artifact as they were,
+        and the next resume recovers as it would have.
+
+        The read is made to fail where it is made, inside `persist.is_done`, with the
+        error the catalog's loader raises."""
+        d, floor = self._repo(floor=("SEC", "ACC"))
+        crashed = self._leave_crashed_batch(d, floor)
+        run_dir = crashed.run_dir
+        def records():
+            """The crash records in the run folder, name to bytes."""
+            found = {}
+            for name in self._manifests(run_dir):
+                with open(os.path.join(run_dir, name), "rb") as fh:
+                    found[name] = fh.read()
+            return found
+        left = records()
+        self.assertTrue(left)
+        ledger = ledger_mod.Ledger(run_dir).lines()
+        settled = runio._pano(d, "findings-app-SEC.json")
+        self.assertTrue(os.path.isfile(settled))
+
+        def unreadable(_entry):
+            with mock.patch.object(ocrdb, "load_bundle",
+                                   side_effect=ValueError("OCRDb bundle /x unreadable: gone")):
+                return runio._load_ocrdb_bundle()
+
+        def resume(**patched):
+            runner, err = FakeRunner(), io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(contextlib.redirect_stderr(err))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                stack.enter_context(mock.patch("scripts.host_probes.run_probes",
+                                               side_effect=_write_guard_not_proven))
+                stack.enter_context(mock.patch("scripts.runners.base.runner_for",
+                                               return_value=runner))
+                for name, value in patched.items():
+                    stack.enter_context(mock.patch.object(persist_mod, name, value))
+                return orchestrate.loop(self._args(d, "--allow-unenforced")), runner, err.getvalue()
+        status, runner, said = resume(is_done=unreadable)
+        self.assertEqual(
+            ("error", "driver loop: OCRDb bundle unreadable: OCRDb bundle /x unreadable: gone"),
+            (status["status"], status["message"]))
+        self.assertEqual([], runner.launched)
+        self.assertNotIn("recovered stale batch", said)
+        self.assertEqual(left, records())
+        self.assertEqual(ledger, ledger_mod.Ledger(run_dir).lines())
+        self.assertTrue(os.path.isfile(settled))
+        # With the read back, the resume is the one it would have been.
+        status, runner, said = resume()
+        self.assertEqual("complete", status["status"], status)
+        self.assertNotIn("review-app-SEC", runner.launched)
+        self.assertIn("review-app-ACC", runner.launched)
+        self.assertIn("kept 1 entr", said)
+        self.assertIn("rolled back 1", said)
 
     def test_recovery_accepts_hashed_rejection_name_and_refuses_unrelated_one(self):
         d, floor = self._repo(floor=("SEC", "ACC"))
