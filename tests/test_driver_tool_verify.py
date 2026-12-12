@@ -28,6 +28,7 @@ import scripts.phases.synthesize as synthesize
 
 import scripts.evidence as evidence
 import scripts.model_resolver as model_resolver
+import scripts.ocrdb as ocrdb
 import scripts.synthesize as synthesize_cli
 
 RUN_ID = "RID"
@@ -459,6 +460,38 @@ class TestToolQueueParity(_ToolVerifyBase):
                 self.assertEqual(1, len(queue["entries"]))
                 synth_pairs = {(e["queue_id"], e["finding"]["id"]) for e in queue["entries"]
                                if evidence.is_tool_sourced(e["finding"])}
+                self.assertEqual(synth_pairs, driver_pairs)
+
+    def test_the_capped_queue_ranks_a_claim_as_it_is_published_on_both_sides(self):
+        """#3878. The cap applies to the combined queue, before it is filtered to the
+        scanners' findings. `SEC-A2A` filed LOW is published CRITICAL, so it takes the
+        one slot and the scanner's HIGH is cut: in the driver's queue and in
+        synthesis's alike. Ranked as the LOW it claimed, the scanner's finding had the
+        slot and the claim published CRITICAL was the one cut."""
+        agent = {"domain": "SEC", "code": "SEC-A2A", "severity": "LOW", "title": "raised",
+                 "category": "injection", "location": {"file": "src/app.py", "line_start": 5}}
+        self.assertEqual("CRITICAL", ocrdb.default_severity(ocrdb.load_bundle(), "SEC-A2A"))
+        self.assertTrue(ocrdb.severity_range(ocrdb.load_bundle(), "SEC-A2A"))
+        for cap, queued, asked in ((1, ["raised"], 0), (None, ["raised", "rule-high"], 1)):
+            with self.subTest(cap=cap):
+                d = self._repo([_hit("rule-high", "src/app.py", 1, "HIGH")],
+                               agent_findings=[agent])
+                manifest = self._manifest(**({"max_verify": cap} if cap else {}))
+                driver_pairs = {(qid, f["id"])
+                                for qid, f in verify_tools._tool_verify_queue(d, manifest)}
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    rc = synthesize_cli.main(
+                        ["--repo", "--emit-verify-queue", *(["--max-verify", str(cap)] if cap else []),
+                         "--target", d, "--run-dir", runio._pano(d),
+                         "--tools-dir", runio._pano(d, "tools"),
+                         runio._pano(d, "findings-app-SEC.json")])
+                self.assertEqual(0, rc)
+                queue = runio._load_json(runio._pano(d, "verify-queue.json"))
+                self.assertEqual(queued, [e["finding"]["title"] for e in queue["entries"]])
+                synth_pairs = {(e["queue_id"], e["finding"]["id"]) for e in queue["entries"]
+                               if evidence.is_tool_sourced(e["finding"])}
+                self.assertEqual(asked, len(driver_pairs))
                 self.assertEqual(synth_pairs, driver_pairs)
 
     def test_queue_ids_and_ids_match_synthesize(self):

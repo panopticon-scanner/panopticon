@@ -733,13 +733,19 @@ def derive_evidence(finding, verdict=None):
             "citation_quality": quality}
 
 
-def triage_priority(finding):
-    """Sort key for the verify queue; lower verifies first.
+def triage_priority(finding, severity=None):
+    """The verify queue's triage tier; lower verifies first.
 
     Spec order: corroborated CRITICAL/HIGH -> uncorroborated CRITICAL/HIGH ->
-    corroborated MEDIUM -> everything else descending by severity.
+    corroborated MEDIUM -> everything else descending by severity. `severity` is
+    the one to rank by, when it is not the finding's own (#3878: the queue ranks by
+    the severity that would be published).
+
+    The queue compares the published severity FIRST and this tier second, among
+    findings published at one severity (`verify_queue_and_cut`). As the whole
+    order it put a corroborated HIGH (0) ahead of an uncorroborated CRITICAL (1).
     """
-    sev = str(finding.get("severity", "INFO")).upper()
+    sev = str(finding.get("severity", "INFO") if severity is None else severity).upper()
     corroborated = bool(finding.get("corroborated") or finding.get("reinforced"))
     if sev in ("CRITICAL", "HIGH"):
         return 0 if corroborated else 1
@@ -779,8 +785,10 @@ def _queue_tiebreak(f):
            str(f.get("severity") or ""), str(f.get("source") or ""))
 
 
-def build_verify_queue(findings, max_verify=None):
+def build_verify_queue(findings, max_verify=None, bundle=None):
     """Return (entries, cut) for findings that need an advisor, priority-sorted.
+    `bundle` is the run's catalog, which the order is read against
+    (`verify_queue_and_cut`).
 
     Entries hold REFERENCES to the original finding dicts (verdict application
     must mutate the real objects); tool-sourced and reinforced findings queue
@@ -794,22 +802,42 @@ def build_verify_queue(findings, max_verify=None):
     assignment (see `_queue_tiebreak`) — so both passes of a run compute the
     same ids and a --max-verify cut cannot depend on filename order.
     """
-    entries, cut = verify_queue_and_cut(findings, max_verify)
+    entries, cut = verify_queue_and_cut(findings, max_verify, bundle)
     return entries, len(cut)
 
 
-def verify_queue_and_cut(findings, max_verify=None):
+def verify_queue_and_cut(findings, max_verify=None, bundle=None):
     """`build_verify_queue`, with the findings `--max-verify` cut instead of their
     count (#3733): (entries, cut findings), the cut in queue order.
 
     A cut finding is one no advisor is asked about. It stays `unverified` or
     `tool_reported` and cannot gate, whatever it is, so what was cut has to be known
     to the run's accounting: a count alone cannot say whether a finding that could
-    have failed the gate was among them."""
-    # Here and not at the top: `advisory_groups` reads its records through this module.
+    have failed the gate was among them.
+
+    #3878: the queue is ordered by the severity each finding would be PUBLISHED at
+    (`synth.codes.severity_after_discipline`, against `bundle`, the run's catalog;
+    None is none, and then that is the severity claimed). Ordered by the claimed
+    one, a cap kept a claim filed HIGH and cut one filed LOW that the report
+    published CRITICAL. Every side that builds the queue hands it the same catalog:
+    synthesis, its `--emit-verify-queue` pass, and the driver's tool-verify queue.
+
+    The published severity is compared first, and the triage tier
+    (`triage_priority`: corroborated before not) only among findings published at
+    one severity. So a cap never keeps a finding published lower and cuts one
+    published higher. With the tier first, two claims filed INFO that were
+    published HIGH and corroborated each other took both slots of `--max-verify 2`
+    from a CRITICAL its advisors would have confirmed (the review of #3882). An
+    entry's `priority` is the tier, read on the same severity."""
+    # Here and not at the top: `advisory_groups` reads its records through this
+    # module, and `synth.codes` is built on it.
     from scripts import advisory_groups
-    ordered = sorted((f for f in findings if not is_first_party_advisory(f)),
-                     key=lambda f: (triage_priority(f), sev_rank(f),
+    from scripts.synth import codes
+    candidates = [f for f in findings if not is_first_party_advisory(f)]
+    published = {id(f): codes.severity_after_discipline(f, bundle) for f in candidates}
+    ordered = sorted(candidates,
+                     key=lambda f: (sev_rank({"severity": published[id(f)]}),
+                                    triage_priority(f, published[id(f)]),
                                     finding_fingerprint(f),
                                     str(f.get("id") or ""),
                                     _queue_tiebreak(f)))
@@ -869,7 +897,8 @@ def verify_queue_and_cut(findings, max_verify=None):
     for slot in slots:
         lead = slot["members"][0]
         for f in slot["members"]:
-            entry = {"queue_id": slot["queue_id"], "priority": triage_priority(lead),
+            entry = {"queue_id": slot["queue_id"],
+                     "priority": triage_priority(lead, published[id(lead)]),
                      "finding": f}
             if slot["covers"] is not None:
                 # `asks`: the finding the advisor is handed, whose id it echoes.

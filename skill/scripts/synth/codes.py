@@ -154,6 +154,20 @@ def severity_after_discipline(finding, bundle):
     return disciplined
 
 
+def published_rank(finding, bundle):
+    """`evidence.sev_rank` of the severity `finding` would be published at
+    (`severity_after_discipline`): lower is more severe.
+
+    #3880, #3878: for whatever must rank or threshold a finding BEFORE
+    `apply_verdict_quality` has applied the discipline to it: the `--severity` floor,
+    the verify queue's order and the count of what `--max-verify` cut. Each read the
+    severity the reviewer claimed. So a claim filed LOW that the report publishes
+    CRITICAL was dropped by a floor of MEDIUM, sorted to the back of the queue and cut
+    first, and counted as below the gate. Verification is a different question, and
+    asks about the higher of the two (`score_gate.scored_weight`, #3875)."""
+    return evidence_mod.sev_rank({"severity": severity_after_discipline(finding, bundle)})
+
+
 def _within_range(finding, bundle):
     """The default/override/range discipline alone (#3330), before the ceiling."""
     severity = finding.get("severity")

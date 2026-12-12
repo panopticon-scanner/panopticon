@@ -193,7 +193,8 @@ def _tool_verify_queue(review_root, manifest):
     # (AGT-679033153 made that flag reachable; before it, this was None on every
     # real run by construction, so the cap existed only for tests).
     max_verify = flags.get("max_verify")
-    queue, _cut = evidence.build_verify_queue(prepared, max_verify=max_verify)
+    queue, _cut = evidence.build_verify_queue(prepared, max_verify=max_verify,
+                                              bundle=bundle)       # #3878
     return [(e["queue_id"],
              dict(e["finding"], **{COVERS_FIELD: list(e["covers"])}) if "covers" in e
              else e["finding"])

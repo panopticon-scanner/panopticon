@@ -193,6 +193,37 @@ the claim as its reviewer filed it, with the severity claimed.
   `INCONCLUSIVE` gate for a claim that was owed one and has none).
 - The published severity is not changed by any of this.
 
+**`--severity` and `--max-verify` read the severity a finding is published at (#3880, #3878).**
+Both act before the rules above are applied to a finding, and both read the severity its
+reviewer claimed. They read the one the report would publish. Whether to ask an advisor is a
+different question, and reads the higher of the two (above).
+- `--severity` is the minimum severity to include in the report. `SEC-A2A` (default CRITICAL)
+  filed LOW is published CRITICAL, so `--severity medium` keeps it. Read as the LOW it claimed
+  it was dropped after both advisors had confirmed it: the report had no findings and the gate
+  passed.
+- The floor reads nothing else. A claim filed at or above the floor that the rules lower to
+  below it is left out, as any finding published there is: `COD-A1A` (default MEDIUM) filed
+  CRITICAL with no rung is not in a report under `--severity high`. It was, as a MEDIUM.
+- `meta.coverage.severity_floor` counts what the floor left out: `{level, left_out,
+  claimed_at_or_above}`, and null with no floor. `left_out` is the findings published below
+  the floor, counted as loaded, before findings at one line are merged. `claimed_at_or_above`
+  is how many of those were filed at or above it and lowered by the rules. Synthesis says the
+  same in one line on stderr.
+- `--max-verify N` keeps the first N questions of the verify queue. The queue compares the
+  published severity first, and only among findings published at one severity puts a
+  corroborated or reinforced one ahead. So a cap keeps a claim published CRITICAL ahead of one
+  published HIGH, however each was filed and whatever corroborates it, and a claim the rules
+  lower does not take the slot of a higher one. An entry's `priority` in `verify-queue.json` is
+  read on the same severity.
+- `meta.coverage.verdicts.cut_at_gate_level` counts the cut findings published at or above the
+  `--fail-on` level.
+- A claim the floor leaves out cannot fail a gate either, even one set below the floor:
+  `COD-A1A` filed CRITICAL fails `--severity high --fail-on medium` no longer.
+- Both flags read the severity before the two later caps (#3231), which lower to MEDIUM an
+  unverified heuristic scanner HIGH or CRITICAL and an unwitnessed `TST-A1*` HIGH. The override
+  rules do not move a scanner's finding, so that is the one way either flag reads a scanner's
+  finding above what the report shows.
+
 **A severity nobody could read is CRITICAL, and stays CRITICAL (#2990, #3210, #3860).** A
 reviewer finding whose severity is not one of the five words, or is missing, is read as CRITICAL.
 The finding keeps what was written in `severity_as_written` (null when nothing was; redacted, and
@@ -301,7 +332,8 @@ advisor slot. Size N with that in mind — anything cut stays `unverified` or `t
 cannot gate. A cut is verify work left undone (#3733): a run that cut any finding is NOT CERTIFIED,
 its health is provisional, a PASS gate reads INCONCLUSIVE, and the reason is named ("3 findings cut
 from verification by --max-verify (2 at or above the --fail-on level)"). A FAIL stays a FAIL.
-The queue is cut in order of claimed severity, so a cap smaller than the queue can leave out a
-finding its own advisor would have confirmed.
+The queue is ordered by the severity each finding would be published at (#3878, above), and the
+cap cuts its tail, so a cap smaller than the queue can still leave out a finding its own advisor
+would have confirmed.
 Citations (CWE/OWASP/CVE/EPSS) are audit metadata — they annotate findings but never
 decide truth.

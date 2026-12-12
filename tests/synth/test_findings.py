@@ -11,7 +11,9 @@ from unittest import mock
 import scripts.phases.runio as runio
 
 import scripts.findings_contract as findings_contract
+import scripts.ocrdb as ocrdb
 import scripts.synthesize as syn
+import scripts.synth.codes as codes_mod
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 import scripts.synth.integrity as integrity_mod
@@ -20,7 +22,7 @@ import scripts.evidence as evidence_mod
 import scripts.tools.base as tool_base
 
 from tests.synth.helpers import DEFAULT_TIMESTAMP, _chdir, _make_finding, _cli_args
-from tests._test_helpers import first, only
+from tests._test_helpers import first, only, shipped_catalog_with_ranges_stripped
 
 
 class TestFindingIdShape(unittest.TestCase):
@@ -1814,20 +1816,31 @@ class TestThePreparedList(unittest.TestCase):
             path = self._tree(d, [_make_finding(severity="HIGH", id="CD-001", title="kept",
                                                 citations={"cwe": ["CWE-79"]}),
                                   _make_finding(severity="LOW", id="CD-002", title="low")])
-            for severity in ("all", "medium", "critical"):
+            # (The tool finding is under a doc tree and published INFO, so a floor
+            # leaves it out with the LOW; the HIGH goes too under `critical`.)
+            for severity, left_out in (("all", None), ("medium", 2), ("critical", 3)):
                 with self.subTest(severity=severity):
                     args = _cli_args(files=[path], severity=severity, root=d)
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        prepared, doc_policy, catalog = findings_mod.FindingSet.prepare(
+                    said = io.StringIO()
+                    with contextlib.redirect_stderr(said):
+                        prepared, doc_policy, catalog, floor = findings_mod.FindingSet.prepare(
                             args, [dict(self.TOOL)], "standard")
                         shared, shared_policy, shared_catalog = findings_mod.prepared_list(
                             [path], [dict(self.TOOL)], "standard", severity, root=d)
                     self.assertEqual((shared, shared_policy, shared_catalog),
                                      (prepared, doc_policy, catalog))
+                    # #3880: and what the floor left out, for the report and on stderr.
+                    self.assertEqual(
+                        left_out and {"level": severity.upper(), "left_out": left_out,
+                                      "claimed_at_or_above": 0}, floor)
+                    self.assertEqual(
+                        bool(left_out),
+                        "published below --severity %s left out of the report" % severity
+                        in said.getvalue())
             # Its own `--doc-paths` and `--epss` reach the shared list too.
             args = _cli_args(files=[path], severity="high", root=d, doc_paths=["man/*"])
             with contextlib.redirect_stderr(io.StringIO()):
-                prepared, doc_policy, _catalog = findings_mod.FindingSet.prepare(
+                prepared, doc_policy, _catalog, _floor = findings_mod.FindingSet.prepare(
                     args, [dict(self.TOOL)], "standard")
             self.assertEqual((["kept", "tool hit"], 0), (
                 [f["title"] for f in prepared], doc_policy["downgraded"]))
@@ -1842,11 +1855,129 @@ class TestThePreparedList(unittest.TestCase):
         for severity, kept in ((None, 5), ("", 5), ("all", 5), ("ALL", 5), ("critical", 1),
                                ("high", 2), ("HIGH", 2), ("medium", 3), ("Medium", 3)):
             with self.subTest(severity=severity):
-                out = findings_mod.above_severity_floor(by_level, severity)
-                self.assertEqual([f["title"] for f in by_level[:kept]], [f["title"] for f in out])
+                for bundle in (None, ocrdb.load_bundle()):       # no code: as written
+                    out = findings_mod.above_severity_floor(by_level, severity, bundle)
+                    self.assertEqual([f["title"] for f in by_level[:kept]],
+                                     [f["title"] for f in out])
         for unknown in ("severe", "none", "al"):
             with self.subTest(unknown=unknown), self.assertRaises(ValueError):
-                findings_mod.above_severity_floor(by_level, unknown)
+                findings_mod.above_severity_floor(by_level, unknown, None)
+
+    def test_the_floor_reads_the_severity_that_would_be_published(self):
+        """#3880. The floor is the minimum severity to include in the report, and it
+        read the severity claimed, before the override discipline moved it. On the
+        shipped catalog `SEC-A2A` defaults to CRITICAL, `SEC-A1A` to HIGH and
+        `COD-A1A` to MEDIUM."""
+        bundle = ocrdb.load_bundle()
+        rung = {"reason": "any client can reach it", "rung": "raise_when[0]"}
+        lowered = {"reason": "test-or-fixture-scope: only the fixture's own file"}
+
+        def kept(floor, claim):
+            return bool(findings_mod.above_severity_floor([_make_finding(**claim)], floor, bundle))
+        for claim, published, floors in (
+                # Raised: filed LOW, published at the default.
+                (dict(code="SEC-A2A", severity="LOW"), "CRITICAL", "medium high critical"),
+                (dict(code="SEC-A2A", severity="LOW", severity_override={}),
+                 "CRITICAL", "medium high critical"),
+                (dict(code="SEC-A1A", severity="LOW"), "HIGH", "medium high"),
+                # Lowered: filed CRITICAL, published at the default or the cited rung.
+                (dict(code="COD-A1A", severity="CRITICAL"), "MEDIUM", "medium"),
+                (dict(code="COD-A1A", severity="CRITICAL", severity_override=rung),
+                 "HIGH", "medium high"),
+                # A lowering that stands is published LOW, and no floor keeps it.
+                (dict(code="SEC-A2A", severity="LOW", severity_override=lowered), "LOW", ""),
+                # A scanner's finding is published as reported, whatever its code.
+                (dict(code="SEC-A2A", severity="LOW", source="tool:semgrep"), "LOW", ""),
+                (dict(code="COD-A1A", severity="CRITICAL", source="tool:semgrep"),
+                 "CRITICAL", "medium high critical"),
+                # With no code, or one the catalog does not hold: as written.
+                (dict(severity="HIGH"), "HIGH", "medium high"),
+                (dict(code="SEC-Z9Z", severity="LOW"), "LOW", "")):
+            with self.subTest(claim=claim):
+                finding = _make_finding(**claim)
+                self.assertEqual(published, codes_mod.severity_after_discipline(finding, bundle))
+                self.assertEqual(floors.split(),
+                                 [floor for floor in ("medium", "high", "critical")
+                                  if kept(floor, claim)])
+                self.assertTrue(kept("all", claim))
+        # With no catalog there is nothing to publish it by: as written.
+        raised = _make_finding(title="t", code="SEC-A2A", severity="LOW")
+        self.assertEqual([], findings_mod.above_severity_floor([raised], "medium", None))
+        # A severity nobody could read is CRITICAL (#3860), and the doc-tree policy's
+        # INFO is what is published (#3863): the floor reads both as they stand.
+        unread = findings_mod.normalize_finding(
+            {"code": "COD-A1A", "severity": "SEVERE", "title": "t", "description": "d",
+             "location": {"file": "a.py", "line_start": 1}})
+        self.assertEqual([unread], findings_mod.above_severity_floor([unread], "critical", bundle))
+        doc = _make_finding(title="t", code="SEC-A2A", severity="INFO",
+                            **{findings_mod.DOC_TREE_FIELD: True})
+        self.assertEqual([], findings_mod.above_severity_floor([doc], "medium", bundle))
+
+    def test_the_floor_reads_the_severity_after_the_domain_ceiling_too(self):
+        """The published severity is the whole of `severity_after_discipline`: the
+        range rule and then the domain ceiling (#3754). On a catalog with no ranges a
+        TST claim at CRITICAL with a reason keeps CRITICAL under the range rule and is
+        published HIGH by the ceiling. Read before the ceiling, a floor of CRITICAL
+        kept a finding the report shows at HIGH."""
+        no_ranges = shipped_catalog_with_ranges_stripped()
+        claim = _make_finding(code="TST-A1B", severity="CRITICAL",
+                              severity_override={"reason": "it guards the release"})
+        self.assertEqual(("CRITICAL", "HIGH"),
+                         (codes_mod._within_range(claim, no_ranges),
+                          codes_mod.severity_after_discipline(claim, no_ranges)))
+        self.assertEqual(1, codes_mod.published_rank(claim, no_ranges))      # HIGH
+        self.assertEqual([], findings_mod.above_severity_floor([claim], "critical", no_ranges))
+        self.assertEqual([claim], findings_mod.above_severity_floor([claim], "high", no_ranges))
+
+    def test_what_the_floor_left_out_is_counted(self):
+        """#3880. `meta.coverage.severity_floor`: how many findings the floor left out,
+        and how many of those were filed at or above it and are published below it. A
+        claim the rules lower is not in the report now, and the report says how many."""
+        bundle = ocrdb.load_bundle()
+        loaded = [_make_finding(title="raised", code="SEC-A2A", severity="LOW"),         # CRITICAL
+                  _make_finding(title="lowered", code="COD-A1A", severity="CRITICAL"),   # MEDIUM
+                  _make_finding(title="low", severity="LOW"),
+                  _make_finding(title="tool", severity="LOW", source="tool:semgrep")]
+        for severity, kept, counts in (
+                ("high", ["raised"], (3, 1)),            # the lowered one was filed above it
+                ("HIGH", ["raised"], (3, 1)),
+                ("medium", ["raised", "lowered"], (2, 0)),
+                ("critical", ["raised"], (3, 1))):
+            with self.subTest(severity=severity):
+                out = findings_mod.above_severity_floor(loaded, severity, bundle)
+                self.assertEqual(kept, [f["title"] for f in out])
+                self.assertEqual({"level": severity.upper(), "left_out": counts[0],
+                                  "claimed_at_or_above": counts[1]},
+                                 findings_mod.floor_disclosure(loaded, out, severity))
+        for none in (None, "", "all", "ALL"):
+            self.assertIsNone(findings_mod.floor_disclosure(loaded, loaded, none))
+        # Nothing left out is still said, as a count of none.
+        self.assertEqual({"level": "MEDIUM", "left_out": 0, "claimed_at_or_above": 0},
+                         findings_mod.floor_disclosure(loaded[:1], loaded[:1], "medium"))
+
+    def test_the_prepared_list_applies_the_floor_on_the_catalog_it_is_given(self):
+        """One catalog for the doc-tree policy and the floor: the run's, handed in.
+        Left out, the vendored one is read, once."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "findings-app-SEC.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"findings": [
+                    {"domain": "SEC", "code": "SEC-A2A", "severity": "LOW", "title": "raised",
+                     "description": "x", "location": {"file": "a.py", "line_start": 1}}]}, fh)
+            real, reads = ocrdb.load_bundle, []
+
+            def load(path=None):
+                reads.append(path)
+                return real(path)
+            with mock.patch.object(ocrdb, "load_bundle", load):
+                for bundle, titles, expected_reads in ((real(), ["raised"], 0),
+                                                       (None, [], 0),
+                                                       (findings_mod.LOAD, ["raised"], 1)):
+                    del reads[:]
+                    findings, _policy, _catalog = findings_mod.prepared_list(
+                        [path], [], "standard", "medium", root=d, bundle=bundle)
+                    self.assertEqual(titles, [f["title"] for f in findings])
+                    self.assertEqual(expected_reads, len(reads))
 
 
 class FindingSetLoaderTest(unittest.TestCase):

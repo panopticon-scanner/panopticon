@@ -697,6 +697,8 @@ def reconcile(plan, tools, resolved, run=None):
         "scout_requested": sorted(plan.scout_requested or []),
         "out_of_scope": plan.out_of_scope,
         "doc_policy": resolved.doc_policy,
+        # #3880: what `--severity` left out; None with no floor.
+        "severity_floor": getattr(resolved, "severity_floor", None),
         "verdicts": resolved.verdict_stats,
         "ocrdb": resolved.ocrdb_coverage,   # None when no bundle vendored (= 4.x)
         # P5 verify-matrix accounting: engaged (>= F_p) cell count and the

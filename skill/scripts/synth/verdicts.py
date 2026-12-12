@@ -29,8 +29,9 @@ def emit_verify_queue(findings, run_dir, max_verify, bundle=ocrdb.LOAD):
     the verify phase). With nothing to queue, remove a STALE queue file and
     return False: main goes on to emit the final report. `bundle` is the run's
     catalog (`FindingSet.ocrdb_bundle`)."""
+    bundle = ocrdb.load_bundle() if bundle is ocrdb.LOAD else bundle
     prepared, _ = corroborate_mod.prepare_for_queue(copy.deepcopy(findings), bundle)
-    queue, cut = evidence_mod.build_verify_queue(prepared, max_verify)
+    queue, cut = evidence_mod.build_verify_queue(prepared, max_verify, bundle)
     qpath = os.path.join(run_dir, "verify-queue.json")
     if queue:
         evidence_mod.write_verify_queue(queue, cut, qpath)
@@ -120,6 +121,9 @@ class Resolved:
     # `unanswered_gate`'s count. They stay in the report as `tool_reported`;
     # certify names them in `coverage_note` so the shortfall is said, not implied.
     unanswered_tools: int = 0
+    # #3880: what the `--severity` floor left out of the report
+    # (`findings.floor_disclosure`); None with no floor.
+    severity_floor: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -462,7 +466,9 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
                 continue        # this claim is in the report on this verdict already
             findings.append(member)
             back.append(member)
-            queue.append(_returning_entry(member, fp, queue, taken))
+            # (The catalog the run handed in; with none handed, as claimed.)
+            queue.append(_returning_entry(
+                member, fp, queue, taken, None if bundle is corroborate_mod.LOAD else bundle))
         _part_the_pair(survivor, absorbed, back)
         # #3786: a member that comes back brings its own lines, so whoever carried
         # them for it gives them up and one hit is not shown on two rows.
@@ -475,13 +481,16 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             _weigh_the_group(survivor, absorbed, back, weights, stands_for)
 
 
-def _returning_entry(member, key, queue, taken):
+def _returning_entry(member, key, queue, taken, bundle=None):
     """The queue entry of a member that comes back as its own finding.
 
     #3773: an advisory comes back under its GROUP's id, the one its survivor was
     asked about under: it is answered by that entry's answer, and gets no ordinal. Any
-    other finding gets its fingerprint, with the first free ordinal."""
-    entry = {"priority": evidence_mod.triage_priority(member), "finding": member}
+    other finding gets its fingerprint, with the first free ordinal. Its `priority`
+    is read as the queue reads one: on the severity that would be published,
+    against `bundle` (#3878)."""
+    entry = {"priority": evidence_mod.triage_priority(
+        member, codes_mod.severity_after_discipline(member, bundle)), "finding": member}
     if advisory_groups.group_of(member) is not None:
         slot = next((e for e in queue if e["queue_id"] == key and "covers" in e), None)
         own = str(member.get("id"))
@@ -674,12 +683,17 @@ class _CutCounts:
     at_gate_level: int
 
 
-def _at_gate_level(findings, fail_on):
-    """How many of `findings` are at or above the `--fail-on` level; 0 with the gate
-    off, where there is no level."""
+def _at_gate_level(findings, fail_on, bundle):
+    """How many of `findings` would be published at or above the `--fail-on` level; 0
+    with the gate off, where there is no level.
+
+    #3878: by the severity the queue was sorted on (#3733), which is the one that
+    would be published, against `bundle`. By the claimed one, a cut claim filed LOW
+    and published CRITICAL was counted as below a gate at CRITICAL."""
     if not fail_on:
         return 0
-    return sum(1 for f in findings if findings_mod.severity_floor_admits(f, fail_on))
+    threshold = findings_mod.severity_floor_rank(fail_on)
+    return sum(1 for f in findings if codes_mod.published_rank(f, bundle) <= threshold)
 
 
 def _verdict_stats(fs, findings, queue, cut, matches, holders):
@@ -1066,10 +1080,13 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
     absorbed_into = _absorbed_into(findings)
     catalog = fs.catalog if fs.catalog is not None else load_cwe_catalog()
     ocrdb_coverage = codes_mod.validate_finding_codes(findings, ocrdb_bundle)
-    queue, cut_findings = evidence_mod.verify_queue_and_cut(findings, run.max_verify)
-    # #3733: read now, on the severity the queue was sorted by. A cap or an override
-    # applied later must not decide whether a cut finding could have gated.
-    cut = _CutCounts(len(cut_findings), _at_gate_level(cut_findings, run.fail_on))
+    queue, cut_findings = evidence_mod.verify_queue_and_cut(findings, run.max_verify,
+                                                            ocrdb_bundle)
+    # #3733: read now, on the severity the queue was sorted by. The coverage cap
+    # (#3231), applied later, must not decide whether a cut finding could have gated.
+    # #3878: that severity is the one the override discipline will publish.
+    cut = _CutCounts(len(cut_findings),
+                     _at_gate_level(cut_findings, run.fail_on, ocrdb_bundle))
     fs = _judged_hits_only(fs, queue)
     # #3707: which cells hold each claim id, from the findings as loaded: dedupe
     # is about to collapse the instances, and a verdict speaks for its own cell's.
@@ -1128,7 +1145,8 @@ def resolve_findings(fs, run, gated_suppressed=(), groups_meta=None):
                     tool_advisor_queue_ids=tool_advisor_queue_ids,
                     tool_advisor_pending_ids=tool_advisor_pending_ids,
                     tool_names=tool_names,
-                    doc_policy=fs.doc_policy, verdict_unloadable=fs.verdict_unloadable or [],
+                    doc_policy=fs.doc_policy, severity_floor=fs.severity_floor,
+                    verdict_unloadable=fs.verdict_unloadable or [],
                     # Measured only when a verify round was owed (`_verify_owed`).
                     unanswered_gate=matches.unanswered if _verify_owed(fs) else 0,
                     unanswered_tools=matches.unanswered_tools if _verify_owed(fs) else 0,
