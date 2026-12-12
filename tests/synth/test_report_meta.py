@@ -133,11 +133,12 @@ class ModelsFromTheLedgerTest(_Case):
             fh.write(b'not json\n[1]\n{"entry_id": "review-g-SEC", "model": 7}\n\xff\xfe\n'
                      + b"[" * 100000 + b"\n"
                      + b'{"entry_id": "review-g-SEC", "model": "real"}\n')
-        self.assertEqual((("domain_panel", "real"),), cost_mod.load_ledger_models(self.dir))
+        self.assertEqual((("domain_panel", "real", None),),
+                         cost_mod.load_ledger_models(self.dir))
 
     def test_a_model_name_is_made_inert_and_bounded(self):
         self._ledger(("review-g-SEC", "review", "evil\x1b[2Jname" + "x" * 500))
-        ((role, name),) = cost_mod.load_ledger_models(self.dir)
+        ((role, name, _effort),) = cost_mod.load_ledger_models(self.dir)
         self.assertEqual("domain_panel", role)
         self.assertNotIn("\x1b", name)
         self.assertLess(len(name), 210)         # the cap, and the mark that says it was cut
@@ -159,6 +160,98 @@ class ModelsFromTheLedgerTest(_Case):
 
     def test_no_run_dir_reads_as_none(self):
         self.assertEqual((), cost_mod.load_ledger_models(None))
+
+    # --- #3893: the effort a role's launches asked for, beside the model that answered ---------
+    def _claude_ledger(self, *rows):
+        """Rows as the real `Ledger` writes them for a Claude entry that carries an effort."""
+        ledger = ledger_mod.Ledger(self.dir)
+        for entry_id, checkpoint, model, effort in rows:
+            entry = {"id": entry_id, **({"effort": effort} if effort is not None else {})}
+            ledger.record(entry, checkpoint, runners_base.RunResult(
+                entry_id=entry_id, ok=True, text="", usage={}, cost_usd=None, model=model,
+                session_id=None, denials=[], error=None), "headless", "claude")
+
+    def _efforts(self, report):
+        return {row["role"]: row.get("requested_effort")
+                for row in report["meta"]["cost"]["dispatches"]}
+
+    def test_every_role_reports_the_effort_its_launches_asked_for(self):
+        import jsonschema
+        self._claude_ledger(("scout-g", "scout", "claude-haiku-5-5", "medium"),
+                            ("review-g-SEC", "review", "claude-sonnet-5-5", "medium"),
+                            ("review-g-COD", "review", "claude-sonnet-5-5", "medium"),
+                            ("verify-g-SEC-primary", "verify", "claude-opus-5-5", "xhigh"))
+        report = self._report([], self._cost(self.DRIVER))
+        self.assertEqual(
+            [{"model": "claude-haiku-5-5", "role": "scout", "requested_effort": "medium"},
+             {"model": "claude-sonnet-5-5", "role": "domain_panel", "requested_effort": "medium"},
+             {"model": "claude-opus-5-5", "role": "domain_advisor", "requested_effort": "xhigh"}],
+            report["meta"]["models_used"])
+        self.assertEqual({"scout": "medium", "domain_panel": "medium", "domain_advisor": "xhigh",
+                          "domain_advisor_backup": None, "tool_advisor": None, "scan": None},
+                         self._efforts(report))
+        # A role with no effort recorded carries no key at all, never a null.
+        for row in report["meta"]["cost"]["dispatches"]:
+            if row["role"] in ("domain_advisor_backup", "tool_advisor", "scan"):
+                self.assertNotIn("requested_effort", row)
+        schema_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "skill", "reference", "report-schema.json")
+        with open(schema_path, encoding="utf-8") as fh:
+            meta = json.load(fh)["properties"]["meta"]["properties"]
+        jsonschema.validate(report["meta"]["models_used"], meta["models_used"])
+        jsonschema.validate(report["meta"]["cost"], meta["cost"])
+
+    def test_a_role_that_asked_for_two_efforts_names_neither_on_its_row_and_both_in_models_used(self):
+        self._claude_ledger(("review-g-SEC", "review", "claude-sonnet-5-5", "medium"),
+                            ("review-g-COD", "review", "claude-sonnet-5-5", "high"))
+        report = self._report([], self._cost(self.DRIVER))
+        self.assertEqual("claude-sonnet-5-5", self._rows(report)["domain_panel"])
+        self.assertIsNone(self._efforts(report)["domain_panel"])
+        self.assertEqual(
+            [{"model": "claude-sonnet-5-5", "role": "domain_panel", "requested_effort": "medium"},
+             {"model": "claude-sonnet-5-5", "role": "domain_panel", "requested_effort": "high"}],
+            report["meta"]["models_used"])
+
+    def test_a_role_with_some_rows_that_name_no_effort_claims_none(self):
+        """A run resumed across the change: its earlier rows asked for nothing."""
+        self._claude_ledger(("review-g-SEC", "review", "claude-sonnet-5-5", None),
+                            ("review-g-COD", "review", "claude-sonnet-5-5", "medium"))
+        report = self._report([], self._cost(self.DRIVER))
+        self.assertIsNone(self._efforts(report)["domain_panel"])
+        self.assertEqual(
+            [{"model": "claude-sonnet-5-5", "role": "domain_panel"},
+             {"model": "claude-sonnet-5-5", "role": "domain_panel", "requested_effort": "medium"}],
+            report["meta"]["models_used"])
+
+    def test_an_effort_that_is_no_level_is_not_copied_from_the_ledger(self):
+        """The ledger is a file in the reviewed tree: only a known level is published."""
+        with open(os.path.join(self.dir, runners_base.LEDGER_FILE), "w", encoding="utf-8") as fh:
+            for effort in ("turbo", "x" * 400, 7, None, ["medium"], "Medium"):
+                fh.write(json.dumps({"entry_id": "review-g-SEC", "model": "m",
+                                     "requested_effort": effort}) + "\n")
+        self.assertEqual((("domain_panel", "m", None),), cost_mod.load_ledger_models(self.dir))
+        report = self._report([], self._cost(self.DRIVER))
+        self.assertEqual([{"model": "m", "role": "domain_panel"}], report["meta"]["models_used"])
+        self.assertIsNone(self._efforts(report)["domain_panel"])
+
+    def test_a_claude_row_names_its_effort_and_another_hosts_row_does_not_borrow_the_key(self):
+        result = runners_base.RunResult(entry_id="scout-g", ok=True, text="", usage={},
+                                        cost_usd=None, model="m", session_id=None, denials=[],
+                                        error=None)
+        for host, entry, expected in (
+                ("claude", {"id": "scout-g", "effort": "medium"}, "medium"),
+                ("claude", {"id": "scout-g"}, None),
+                ("claude", {"id": "scout-g", "effort": ""}, None),
+                ("claude", {"id": "scout-g", "effort": 3}, None),
+                ("kimi", {"id": "scout-g", "effort": "medium"}, None),
+                ("codex", {"id": "scout-g", "model_reasoning_effort": "high"}, None)):
+            with self.subTest(host=host, entry=entry):
+                directory = tempfile.mkdtemp(dir=self.dir)
+                ledger = ledger_mod.Ledger(directory)
+                ledger.record(entry, "scout", result, "headless", host)
+                (row,) = ledger.lines()
+                self.assertEqual(expected, row.get("requested_effort"))
+                self.assertEqual(expected is not None, "requested_effort" in row)
 
 
 class ModelFallbacksTest(_Case):

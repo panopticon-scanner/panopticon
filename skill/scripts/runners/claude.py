@@ -4,8 +4,11 @@ import json
 import math
 import os
 import subprocess
+import sys
+import threading
 
 import scripts.dispatch as dispatch
+import scripts.model_resolver as model_resolver
 import scripts.probes.common as probes_common
 import scripts.redact as redact
 import scripts.runners.base as base
@@ -195,6 +198,108 @@ def unenforced_argv_problem(cmd):
     return None
 
 
+# #3893: THE REASONING EFFORT. Claude Code runs an agent at the level its
+# operator last saved with `/effort` for that model, unless something names one,
+# and `--setting-sources user` keeps that saved level in reach. So two operators
+# got different reviews, and different bills, from one version and one profile.
+# Every entry now carries its role's effort (`model_resolver.entry_policy`), and
+# a launch sets it where nothing in Claude Code overrides it.
+#
+# The documented order, highest first (https://code.claude.com/docs/en/model-config
+# and /env-vars, read 2026-12-12): this environment variable; a level picked in the
+# session; an agent's `effort:`; `--effort`; the saved settings; the model's default.
+# The variable is therefore the one channel that holds for an `--agent` launch, whose
+# registered shell carries an `effort:` of its own, and setting it in the child's
+# environment replaces whatever the operator exported. `--effort` rides beside it
+# where the CLI advertises the flag: it says the same thing on the argv, and it is
+# the fallback on a build that would not read the variable.
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+EFFORT_FLAG = "--effort"
+
+
+def entry_effort(entry):
+    """`(effort, problem)` for one entry: its reasoning effort or None, and why
+    an effort it carries may not launch.
+
+    An entry is read from a file in the reviewed tree, and this value goes into
+    the child's environment and onto its argv, so only a level Claude Code
+    documents passes (`model_resolver.CLAUDE_EFFORTS`). The value is never echoed.
+    """
+    effort = entry.get("effort") if isinstance(entry, dict) else None
+    if effort is None:
+        return None, None
+    if effort not in model_resolver.CLAUDE_EFFORTS:
+        return None, ("the entry's effort is not one of %s"
+                      % ", ".join(model_resolver.CLAUDE_EFFORTS))
+    return effort, None
+
+
+def operator_effort(env=None):
+    """What the operator's own CLAUDE_CODE_EFFORT_LEVEL says, as a word safe to
+    print, or None when it is not set. A value Claude Code documents is shown
+    (`auto` and `unset` mean "send no level"); anything else is described."""
+    raw = (os.environ if env is None else env).get(EFFORT_ENV)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = raw.strip()
+    if value in model_resolver.CLAUDE_EFFORTS or value in ("auto", "unset"):
+        return value
+    return "a value Claude Code does not document"
+
+
+def session_notes(entries, env=None):
+    """What a session-mode run must SAY about effort, because it cannot set it
+    (#3893). The session launches the subagents itself. The shipped workflow
+    passes each entry's `effort` on its launch, and each registered shell names
+    its role's; what this run cannot do is set the session's environment.
+
+    Two things can still put a reviewer on another level, and each gets one
+    sentence on stderr:
+
+    * the session's own CLAUDE_CODE_EFFORT_LEVEL, which Claude Code puts above
+      every other source. The driver is a child of the session, so it sees the
+      variable the session was started with.
+    * an enforced entry whose effort is not its registered shell's: a
+      PANOPTICON_MODEL_<ROLE> override named another. The launch then carries
+      two levels, and which one Claude Code takes is not this run's to decide.
+      A headless run has no such case: it sets the variable.
+
+    Empty when no entry names an effort. `runners/session.py` calls this for
+    whichever family defines it.
+    """
+    efforts = sorted({effort for effort, _problem in map(entry_effort, entries or ())
+                      if effort})
+    if not efforts:
+        return []
+    notes = []
+    said = operator_effort(env)
+    if said is not None:
+        notes.append(
+            "%s is set in this session (%s). Claude Code puts it above every effort a "
+            "launch names, so these agents run at it and not at the effort this run asks "
+            "for (%s). Unset it and start a new session, or use `--mode headless`, where "
+            "the run sets the level itself" % (EFFORT_ENV, said, ", ".join(efforts)))
+    registered = {dispatch.registered_agent_name(role_file):
+                  model_resolver.registration_config("claude", role).get("effort")
+                  for role, role_file in dispatch.ROLE_FILES.items()}
+    # An unenforced entry names no agent (the loop refuses one that does), so only
+    # an entry launched inside a registered shell can differ from it.
+    differing = sorted(
+        str(entry.get("id")) for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        and entry.get("agent") in registered
+        and entry_effort(entry)[0] not in (None, registered[entry.get("agent")]))
+    if differing:
+        notes.append(
+            "%d entr%s ask for an effort the registered agent does not name (an override "
+            "set it): %s. In session mode the launch carries both levels and Claude Code "
+            "decides between them; `--mode headless` sets the entry's"
+            % (len(differing), "y" if len(differing) == 1 else "ies",
+               ", ".join(redact.redact_diagnostic(name, 80) for name in differing[:8])
+               + (" and %d more" % (len(differing) - 8) if len(differing) > 8 else "")))
+    return notes
+
+
 def _measured_number(details, field):
     """A usable host measurement, never a malformed value or inferred zero."""
     value = details.get(field) if isinstance(details, dict) else None
@@ -242,6 +347,12 @@ class Runner(base.HostRunner):
         self.review_root = None
         self.max_turns = 60
         self.entry_timeout = 1800          # seconds per entry; a stuck agent is a failed entry
+        # #3893: whether this CLI advertises `--effort`; `prepare` reads it off the
+        # one `--help` it already makes. Unknown until then, and so not passed.
+        self.effort_flag = False
+        # Entries launch from a pool of threads, and the operator is told once.
+        self._said_operator_effort = False
+        self._operator_effort_lock = threading.Lock()
 
     def prepare(self, run_dir, review_root):
         """Resolve this run's three guard paths and make sure the folder the
@@ -280,6 +391,9 @@ class Runner(base.HostRunner):
                 "claude: this CLI does not offer `%s` (%s), so an unenforced reviewer could not be held "
                 "to the role templates' tool grant; refusing the run rather than launch it unconfined "
                 "(#2060). Upgrade the claude CLI." % (TOOLS_FLAG_NAME, why or "not in `claude --help`"))
+        # #3893: the same read says whether `--effort` may ride on the argv. Not a
+        # refusal when it may not: the environment variable is what decides.
+        self.effort_flag = probes_common._flag_advertised(EFFORT_FLAG, text)
 
     def command(self, entry, settings_path, max_turns):
         """The argv for one entry. No per-entry budget arm (M5, final review):
@@ -361,6 +475,12 @@ class Runner(base.HostRunner):
                 cmd += ["--model", entry["model"]]
             cmd.append(TOOLS_FLAG % ",".join(sorted(dispatch.allowed_tool_union())))
             cmd.append(DENY_FLAG % ",".join(UNENFORCED_DENIED_TOOLS))
+        # #3893: the entry's effort, on every launch shape, where this CLI takes the
+        # flag. `run_entry` sets the same level in the child's environment, which is
+        # what holds over a registered shell's own `effort:`.
+        effort, _problem = entry_effort(entry)
+        if effort and self.effort_flag:
+            cmd += [EFFORT_FLAG, effort]
         # `--json-schema <schema>` takes the JSON text, not a file (see
         # `runners/schema.py` for the measurement and the run it cost).
         cmd += schema_argv_rules.schema_argv(self.OUTPUT_SCHEMA_FLAG, entry,
@@ -454,6 +574,32 @@ class Runner(base.HostRunner):
         run_env.pop("CLAUDECODE", None)
         return run_env
 
+    def effort_env(self, run_env, effort):
+        """`run_env` with this entry's effort as CLAUDE_CODE_EFFORT_LEVEL (#3893).
+
+        The run's value wins: whatever the operator exported is replaced in the
+        child's environment, and said once per run on stderr, since an operator
+        who set it expects it to apply. The way to change a role's effort is its
+        PANOPTICON_MODEL_<ROLE> override, which the run records.
+
+        An entry that names no effort is one a version before #3893 wrote. Its
+        launch is left as it was, the operator's variable included.
+        """
+        if not effort:
+            return run_env
+        said = operator_effort(run_env)
+        if said is not None and said != effort:
+            with self._operator_effort_lock:
+                first, self._said_operator_effort = not self._said_operator_effort, True
+            if first:
+                print("driver loop: %s is set in this environment (%s). It is not used: each "
+                      "reviewer runs at its role's effort (this one at %s). To change a role's "
+                      "effort, set PANOPTICON_MODEL_<ROLE> to "
+                      "'{\"model\": \"<model>\", \"effort\": \"<level>\"}'"
+                      % (EFFORT_ENV, said, effort), file=sys.stderr, flush=True)
+        run_env[EFFORT_ENV] = effort
+        return run_env
+
     def run_entry(self, entry, env):
         # C1 (final review): `env` is the loop's three-key BINDING OVERLAY
         # (spec 4.4), never a whole environment -- so the child inherits this
@@ -474,7 +620,10 @@ class Runner(base.HostRunner):
         if entry.get("enforced") and base.registered_agent(
                 entry, roles=self.roles) is None:
             return base.refuse_unregistered_agent(entry, roles=self.roles)
-        run_env = self.launch_env(env)
+        effort, problem = entry_effort(entry)
+        if problem:                     # #3893: never an unchecked value in the child's environment
+            return base.RunResult.refused(entry.get("id"), "refused before launch: %s (#3893)" % problem)
+        run_env = self.effort_env(self.launch_env(env), effort)
         cmd = self.command(entry, self.settings_path, self.max_turns)
         problem = unenforced_argv_problem(cmd)
         if problem:                     # #2061: never launch an unenforced reviewer unconfined

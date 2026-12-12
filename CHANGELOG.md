@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Claude agents run at an effort the run sets, and the report records it (#3893).** Panopticon
+  named no reasoning effort for its Claude agents, so each ran at whatever level its operator had
+  last saved with `/effort` for that model. Two operators got different reviews from the same
+  version and profile, at very different cost, and the report did not show why.
+  - **Every Claude role names an effort in `model-profiles.yml`: `medium`**, the documented
+    default of all four models. `setup_scan` has one too; it inherits the session's model and
+    would otherwise inherit its saved effort.
+  - **A headless launch sets it where nothing overrides it**: as `CLAUDE_CODE_EFFORT_LEVEL` in
+    the child's environment, which Claude Code reads above an agent's `effort:`, `--effort` and
+    the saved settings, and as `--effort` where the CLI advertises the flag. A level the operator
+    exported is replaced for the child, and the loop says so once on stderr.
+  - **Session mode.** The shipped workflow passes each entry's effort on its launch, and each
+    registered agent names its role's in its frontmatter. Run `--emit-host-agents claude` again
+    after upgrading. The run cannot set the session's own environment, so when the session was
+    started with `CLAUDE_CODE_EFFORT_LEVEL` the loop prints a NOTICE that it wins.
+  - **To change a role's effort**, set `PANOPTICON_MODEL_<ROLE>` to
+    `{"model":"<model>","effort":"<level>"}`. An override that names only a model keeps the
+    role's effort. A value that is not `low`, `medium`, `high`, `xhigh` or `max` is refused.
+  - **The report** carries `requested_effort` beside the model in `meta.models_used` and
+    `meta.cost.dispatches`, from the ledger rows of a headless run. It is what the launch asked
+    for; Claude Code reports no effort back.
+  - One refusal is new: Codex's `model_reasoning_effort` in an override is refused on a Claude
+    run at use as well as at start, as it already was on agy.
 - **Codex CLI 0.177.3 runs again, and a refuted tool-policy check says what changed (#3892).**
   With 0.177.3 every Codex run stopped before its first model call. The CLI changed two names on
   its tool surface, so the three isolation checks were refuted, as they should be for a surface

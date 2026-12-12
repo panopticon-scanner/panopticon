@@ -270,6 +270,12 @@ class Ledger:
                 print("driver loop: %s: model rerouted by host %r: bound %r, envelope reported %r"
                       % (entry.get("id"), host, bound_model, result.model),
                       file=sys.stderr, flush=True)
+        if host == "claude" and isinstance(entry, dict):
+            # #3893: Claude's envelope reports no effort, so the row names the level the
+            # launch set. The report puts it beside the model the envelope did report.
+            effort = entry.get("effort")
+            if isinstance(effort, str) and effort:
+                line["requested_effort"] = effort
         if host == "agy" and isinstance(bound_model, str) and bound_model:
             # #3550: agy's envelope reports no answering model (agy_runner.NO_ANSWERING_MODEL),
             # so the row names what was bound and leaves `model` null rather than invent one.

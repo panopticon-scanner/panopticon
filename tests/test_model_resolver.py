@@ -201,11 +201,14 @@ class TestModelResolver(unittest.TestCase):
                               "model_override": True},
                              mr.entry_policy("agy", "domain_panel"))
             self.assertNotIn("model_override", mr.entry_policy("gemini", "domain_panel"))
-            # Only agy's runner takes `effort`: on any other host it never reaches the entry,
-            # and codex, which has its own effort key, refuses it rather than drop it.
-            for host in ("gemini", "claude", "kimi"):
+            # Only agy's and Claude's runners take `effort` (#3893): on gemini and kimi it
+            # never reaches the entry, and codex, which has its own effort key, refuses it
+            # rather than drop it.
+            for host in ("gemini", "kimi"):
                 self.assertNotIn("effort", mr.entry_policy(host, "domain_panel"), host)
-            with self.assertRaisesRegex(ValueError, "carries effort, which only agy reads"):
+            self.assertEqual("medium", mr.entry_policy("claude", "domain_panel")["effort"])
+            with self.assertRaisesRegex(ValueError,
+                                        "carries effort, which only agy and claude read"):
                 mr.entry_policy("codex", "domain_panel")
 
     # --- #3571 review: an effort the host would drop or refuse is refused up front ---------------
@@ -227,11 +230,19 @@ class TestModelResolver(unittest.TestCase):
                 mr.entry_policy("agy", "domain_panel")
             mr.validate_env_overrides("codex")          # codex's own key stays valid
 
-    def test_an_agy_effort_key_on_another_host_is_refused(self):
+    def test_an_effort_key_on_a_host_that_reads_none_is_refused(self):
         value = '{"model": "gpt-6-sol", "effort": "high"}'
-        for host in ("codex", "gemini", "claude"):
+        for host in ("codex", "gemini", "kimi"):
             with self.subTest(host=host):
-                self._refused(value, host, "carries effort, which only agy reads")
+                self._refused(value, host, "carries effort, which only agy and claude read; "
+                                           "%s would run at its default effort" % host)
+        # #3893: Claude reads it.
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL": value}):
+            mr.validate_env_overrides("claude")
+        # ...and Codex's own key is still refused there, never dropped.
+        self._refused('{"model": "claude-opus-5-5", "model_reasoning_effort": "high"}', "claude",
+                      "carries model_reasoning_effort, which only codex reads; "
+                      "claude would run at its default effort")
 
     def test_an_agy_effort_out_of_shape_is_refused_whatever_the_host(self):
         for value, why in (
@@ -239,9 +250,6 @@ class TestModelResolver(unittest.TestCase):
                 ('{"model": "gemini-4-carbon", "effort": "secret-sentinel"}',
                  "effort must be one of"),
                 ('{"model": "gemini-4-carbon", "effort": "High"}', "effort must be one of"),
-                # #3564 capture: agy lists only low, medium and high.
-                ('{"model": "gemini-4-carbon", "effort": "xhigh"}', "effort must be one of"),
-                ('{"model": "gemini-4-carbon", "effort": "max"}', "effort must be one of"),
                 ('{"model": "gemini-4-carbon-max", "effort": "high"}', "already names one"),
                 ('{"model": "gemini-4-carbon", "effort": null}', "effort must be one of"),
                 ('{"effort": "high"}', "with no model"),
@@ -250,6 +258,72 @@ class TestModelResolver(unittest.TestCase):
             for host in ("agy", None):
                 with self.subTest(value=value, host=host):
                     self._refused(value, host, why)
+
+    def test_a_level_only_claude_has_is_refused_on_agy_at_start_and_at_use(self):
+        """#3564 capture: agy lists only low, medium and high. #3893: `xhigh` and `max` are
+        Claude's, so with no host named yet they pass the start check and agy refuses at use."""
+        for level in ("xhigh", "max"):
+            value = '{"model": "gemini-4-carbon", "effort": "%s"}' % level
+            with self.subTest(level=level):
+                self._refused(value, "agy", "effort must be one of low, medium, high")
+                with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL": value}):
+                    mr.validate_env_overrides(None)
+                    with self.assertRaisesRegex(ValueError, "agy domain_panel effort must be "
+                                                            "one of low, medium, high"):
+                        mr.entry_policy("agy", "domain_panel")
+
+    # --- #3893: every Claude role names its effort --------------------------------------------
+    def test_every_claude_role_carries_medium(self):
+        for role, model in (("scout", "claude-haiku-5-5"), ("advisor", "claude-haiku-5-5"),
+                            ("domain_panel", "claude-sonnet-5-5"),
+                            ("domain_advisor", "claude-opus-5-5"), ("setup_scan", None)):
+            with self.subTest(role=role):
+                self.assertEqual({"model": model, "effort": "medium"},
+                                 mr.entry_policy("claude", role))
+                self.assertEqual("medium", mr.registration_config("claude", role)["effort"])
+                # ...and with the profile file unreadable, the hard-coded table says the same.
+                with mock.patch.object(mr, "_PROFILES", {"hosts": {}}):
+                    self.assertEqual({"model": model, "effort": "medium"},
+                                     mr.entry_policy("claude", role))
+        self.assertEqual(("low", "medium", "high", "xhigh", "max"), mr.CLAUDE_EFFORTS)
+
+    def test_a_claude_override_that_names_only_a_model_keeps_the_roles_effort(self):
+        """The override replaces the whole row. Without this its launch would name no effort
+        and run at the operator's saved one."""
+        key = "PANOPTICON_MODEL_DOMAIN_PANEL"
+        for value in ("claude-opus-5-5", '{"model": "claude-opus-5-5"}'):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {key: value}):
+                self.assertEqual({"model": "claude-opus-5-5", "effort": "medium"},
+                                 mr.entry_policy("claude", "domain_panel"))
+
+    def test_a_claude_override_may_name_its_own_effort(self):
+        key = "PANOPTICON_MODEL_DOMAIN_PANEL"
+        for level in mr.CLAUDE_EFFORTS:
+            value = '{"model": "claude-opus-5-5", "effort": "%s"}' % level
+            with self.subTest(level=level), mock.patch.dict(os.environ, {key: value}):
+                mr.validate_env_overrides("claude")
+                self.assertEqual({"model": "claude-opus-5-5", "effort": level},
+                                 mr.entry_policy("claude", "domain_panel"))
+        # An effort needs no model on Claude: the level applies to whichever model runs.
+        with mock.patch.dict(os.environ, {key: '{"effort": "high"}'}):
+            mr.validate_env_overrides("claude")
+            self.assertEqual({"model": None, "effort": "high"},
+                             mr.entry_policy("claude", "domain_panel"))
+
+    def test_a_claude_effort_that_is_no_level_is_refused_at_start_and_at_use(self):
+        key = "PANOPTICON_MODEL_DOMAIN_PANEL"
+        for level in ("turbo", "ultracode", "auto", "unset", "High", "secret-sentinel", ""):
+            value = '{"model": "claude-opus-5-5", "effort": "%s"}' % level
+            with self.subTest(level=level):
+                self._refused(value, "claude",
+                              "effort must be one of low, medium, high, xhigh, max")
+                with mock.patch.dict(os.environ, {key: value}):
+                    with self.assertRaisesRegex(ValueError, "claude domain_panel effort must be"):
+                        mr.entry_policy("claude", "domain_panel")
+        self._refused('{"model": "claude-opus-5-5", "effort": null}', "claude",
+                      "effort must be one of")
+        self._refused('{"model": "claude-opus-5-5", "effort": 3}', "claude",
+                      "effort must be one of")
 
     def test_valid_effort_overrides_pass(self):
         key = "PANOPTICON_MODEL_DOMAIN_PANEL"

@@ -75,7 +75,35 @@ reads hostile content — deny beats allow, which is the point. The residual is 
 has not heard of that the operator has allowed at user scope; MCP tools are not part of it, since
 the same argv passes `--strict-mcp-config` with no `--mcp-config`. An **enforced** dispatch needs
 none of it: its shell's `tools:` frontmatter is an allow-list, and an allow-list also closes the
-names nobody has thought of yet. `read_scope_confined` is probed by `read-guard-armed` (#1344 plan
+names nobody has thought of yet.
+
+**Reasoning effort on Claude (#3893).** Left unnamed, a Claude agent runs at the effort its
+operator last saved with `/effort` for that model, or at the model's default. So the same version
+and profile gave different reviews, at very different cost, on different machines. Every Claude
+role in `model-profiles.yml` now names an `effort`, `medium` for all five: that is the documented
+default of Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5. The levels are `low`, `medium`, `high`,
+`xhigh` and `max`. How it is applied depends on who launches the agent:
+
+- **Headless.** The runner sets the entry's effort as `CLAUDE_CODE_EFFORT_LEVEL` in the child's
+  environment and, where the CLI advertises it, as `--effort`. Claude Code reads the variable
+  above an agent's `effort:`, `--effort` and the saved settings, so the run's value wins. If the
+  operator exported the variable, it is replaced for the child and the loop says so once.
+- **Session mode.** The driver launches nothing. The shipped workflow passes each entry's effort
+  on its launch, and each registered agent names its role's as `effort:` in its frontmatter (run
+  `--emit-host-agents claude` again after upgrading). The run cannot set the session's own
+  environment: a `CLAUDE_CODE_EFFORT_LEVEL` the session was started with still wins, and
+  `driver loop` prints a NOTICE when it sees one.
+- **Changing a role's effort.** Set `PANOPTICON_MODEL_<ROLE>` to a JSON object with an `effort`,
+  such as `{"model":"claude-opus-5-5","effort":"xhigh"}`. An override that names only a model
+  keeps the role's effort. A value that is not one of the five levels is refused before anything
+  is dispatched. In session mode an overridden effort differs from the one the registered agent
+  names, and the loop says so: use a headless run to be sure of it.
+- **In the report.** A headless run's ledger rows carry `requested_effort`, and the report puts it
+  beside the model in `meta.models_used` and `meta.cost.dispatches`. It is what the launch asked
+  for: Claude Code reports no effort back. A session-mode run has no ledger rows and records
+  neither a model nor an effort per role.
+
+`read_scope_confined` is probed by `read-guard-armed` (#1344 plan
 5): the host arms the read guard in a sandbox, binds four fake subagents through fake transcripts —
 three in the Agent-tool layout, one in the Workflow-tool layout the shipped dispatch workflow relies
 on — and drives eighteen payloads through it — an in-scope Read allowed, an outside Read denied,

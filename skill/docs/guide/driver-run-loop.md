@@ -463,7 +463,12 @@ that still applies under `--setting-sources user`, which is what keeps the guard
 unenforced launch also carries `--disallowedTools=<UNENFORCED_DENIED_TOOLS>`, which closes the
 operator's own user-scope allow rules (#1753). `--bare`
 and `--safe-mode` are never passed: both disable hooks, and either would silently un-arm the read
-and write guards. **Codex:** the child's process cwd is the same empty, run-owned scratch directory
+and write guards. `--setting-sources user` also keeps the reasoning effort the operator last saved
+with `/effort`, so every launch names its role's effort itself (#3893): as
+`CLAUDE_CODE_EFFORT_LEVEL` in the child's environment, which Claude Code puts above an agent's
+`effort:`, `--effort` and the saved settings, and as `--effort <level>` on the argv where the CLI
+advertises the flag. A level the operator exported is replaced for the child, and the loop says so
+once on stderr. **Codex:** the child's process cwd is the same empty, run-owned scratch directory
 `--cd` names, outside the review root — not the review root itself — so whichever root the CLI keys
 its discovery off, it finds nothing of the target's; `project_doc_max_bytes = 0` suppresses
 `AGENTS.md`, while `features.skip_host_skill_discovery` is measured **not** to suppress project
