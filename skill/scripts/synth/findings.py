@@ -68,6 +68,7 @@ class FindingSet:
     verdict_bundles: dict = field(default_factory=dict)
     catalog: dict | None = None      # CWE catalog; None -> citations.load_cwe_catalog()
     doc_policy: dict | None = None   # apply_doc_severity_policy's disclosure
+    severity_floor: dict | None = None    # #3880: what `--severity` left out
     # #3676: per loadable bundle file, {"run_id", "stage", "kept"} (the
     # controller stamps and a count; `evidence.load_verdict_bundles(accepted=)`),
     # and #3702's two counts of the verdicts in it that were not counted.
@@ -88,7 +89,8 @@ class FindingSet:
         `ingest_tool_findings` handed over (normalized here), CWE/EPSS
         enrichment, the doc-tree severity policy (#487, with its stderr
         notice), and the --severity floor. Returns (findings, doc_policy,
-        catalog).
+        catalog, severity_floor): the last is what the floor left out (#3880,
+        `floor_disclosure`), None with no floor.
 
         Split out of `load` so main() can run this BEFORE the
         --emit-verify-queue branch and read the verify queue / load verdicts
@@ -98,17 +100,23 @@ class FindingSet:
         runs would let stale state leak into verdict_run_id/resume/
         invalid_verify_queue on the "nothing to queue this run" path."""
         # #3207: the root the files are under -- grading's own rule (`--root`, else `--target`)
+        floor: dict = {}
         findings, doc_policy, catalog = prepared_list(
             args.files, tool_findings, security_mode, args.severity,
             doc_globs=args.doc_paths,
             root=args.root if getattr(args, "root", None) is not None else getattr(args, "target", None),
-            epss=args.epss, bundle=bundle)
+            epss=args.epss, bundle=bundle, floor_out=floor)
         if doc_policy and doc_policy["downgraded"]:
             print("synthesize: %d code finding(s) under doc trees soft-downgraded "
                   "to INFO (#487; secrets exempt, redteam bypasses) -- see "
                   "meta.coverage.doc_policy" % doc_policy["downgraded"],
                   file=sys.stderr)
-        return findings, doc_policy, catalog
+        if floor.get("left_out"):
+            print("synthesize: %d finding(s) published below --severity %s left out of the "
+                  "report (%d filed at or above it) -- see meta.coverage.severity_floor"
+                  % (floor["left_out"], floor["level"].lower(), floor["claimed_at_or_above"]),
+                  file=sys.stderr)
+        return findings, doc_policy, catalog, floor or None
 
     @classmethod
     def load(cls, args, tool_findings, security_mode, verdict_run_id, prepared=None,
@@ -126,7 +134,9 @@ class FindingSet:
         in it, no bundle verdict counts."""
         if prepared is None:
             prepared = cls.prepare(args, tool_findings, security_mode, bundle=bundle)
-        findings, doc_policy, catalog = prepared
+        # (`severity_floor` is #3880's; a caller's own three values have none.)
+        findings, doc_policy, catalog, *more = prepared
+        severity_floor = more[0] if more else None
         verdicts, verdict_unloadable = evidence_mod.load_verdicts_detailed(args.verdicts_dir)
         bundle_files: dict[str, dict] = {}
         scope = verdict_scope_mod.Scope.load(run_dir)
@@ -146,6 +156,7 @@ class FindingSet:
                    verdicts_supplied=args.verdicts_dir is not None,
                    verdict_unloadable=verdict_unloadable, verdict_run_id=verdict_run_id,
                    verdict_bundles=verdict_bundles, catalog=catalog, doc_policy=doc_policy,
+                   severity_floor=severity_floor,
                    bundle_files=bundle_files, scope=scope, ocrdb_bundle=bundle)
 
 
@@ -693,12 +704,14 @@ def _regular_file_in_tree(root, path):
 
 
 def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None, root=None,
-                  epss=False, bundle=LOAD):
+                  epss=False, bundle=LOAD, floor_out=None):
     """THE list of findings a run judges: (findings, the doc policy's disclosure, the
     CWE catalog the citations were checked against).
 
     The reviewer findings files and the ingested tool findings, their citations
-    enriched, then the docs-tree severity policy (#487), then the `--severity` floor.
+    enriched, then the docs-tree severity policy (#487), then the `--severity` floor,
+    which reads the severity each would be published at (#3880). `floor_out`, a dict,
+    is filled with what the floor left out (`floor_disclosure`).
     Everything after it -- the
     merge of a scanner finding with a claim at its line, the aggregation of one rule's
     hits, the verify queue's order and its ids -- is computed FROM this list, so every
@@ -734,21 +747,59 @@ def prepared_list(files, tool_findings, security_mode, severity, doc_globs=None,
         findings.append(normalize_finding(tool_finding, as_written))
     catalog = citations.load_cwe_catalog()
     citations.enrich_citations(findings, catalog, epss_enabled=epss)
+    # One catalog for the policy and the floor (#3868 gate run 2, #3880).
+    bundle = ocrdb.load_bundle() if bundle is LOAD else bundle
     doc_policy = apply_doc_severity_policy(findings, security_mode, doc_globs=doc_globs,
                                            root=root, as_written=as_written, bundle=bundle)
-    return above_severity_floor(findings, severity), doc_policy, catalog
+    kept = above_severity_floor(findings, severity, bundle)
+    if floor_out is not None:
+        # #3880: what the floor left out, for the report (`floor_disclosure`).
+        floor_out.update(floor_disclosure(findings, kept, severity) or {})
+    return kept, doc_policy, catalog
 
 
-def above_severity_floor(findings, severity):
-    """`findings` at or above the `--severity` floor; all of them for no floor or `all`.
+def floor_disclosure(findings, kept, severity):
+    """`meta.coverage.severity_floor` (#3880): `{level, left_out, claimed_at_or_above}`,
+    or None with no floor.
+
+    `left_out` is how many of `findings` the floor left out of `kept`, counted as
+    loaded, before findings at one line are merged. `claimed_at_or_above` is how many
+    of those were filed at or above the floor and are published below it: the claims
+    the override discipline lowered, which a reader who knows what a reviewer filed
+    would look for and not find. The report said nothing about either."""
+    if not severity or str(severity).lower() == "all":
+        return None
+    threshold = SEV_ORDER.index(str(severity).upper())
+    kept_ids = {id(f) for f in kept}
+    left_out = [f for f in findings if id(f) not in kept_ids]
+    return {"level": str(severity).upper(), "left_out": len(left_out),
+            "claimed_at_or_above": sum(1 for f in left_out if _sev_rank(f) <= threshold)}
+
+
+def above_severity_floor(findings, severity, bundle):
+    """`findings` published at or above the `--severity` floor; all of them for no
+    floor or `all`. `bundle` is the run's catalog (None is none).
+
+    #3880: the floor is "the minimum severity to include in the report", and it reads
+    the severity the report would publish (`codes.published_rank`), nothing else. It
+    read the one the reviewer claimed, before the override discipline moved it:
+    - `SEC-A2A` filed LOW is published CRITICAL (with no valid override where the
+      catalog has ranges, with an override that gives no reason on any). Under
+      `--severity medium` it was dropped as a LOW. Both advisors had been asked and
+      had confirmed it, and the report had no findings and a gate that passed.
+    - The other way about, a claim filed at or above the floor that the discipline
+      lowers to below it was in the report, under the floor. It is left out now, as
+      any other finding published there is.
+    A scanner's finding is published as it was reported, so nothing changes for one.
 
     Case-blind, as the flag is (`type=str.lower`). A level that is not one raises
     `ValueError`: argparse constrains the flag, and the driver's manifest holds what
     its own parser took."""
     if not severity or str(severity).lower() == "all":
         return findings
+    from . import codes as codes_mod      # here: `codes` is built on this module
     threshold = SEV_ORDER.index(str(severity).upper())
-    return [f for f in findings if _sev_rank(f) <= threshold]
+    return [f for f in findings if codes_mod.published_rank(f, bundle) <= threshold]
 
 
 def apply_doc_severity_policy(findings, security_mode, doc_globs=None, root=None,

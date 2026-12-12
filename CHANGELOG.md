@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **`--severity` and `--max-verify` read the severity a finding is published at (#3880,
+  #3878).** Both read the severity its reviewer claimed, before the override rules moved it. A
+  reviewer's finding filed below its code's default is published at the default: with no valid
+  override since OCRDb 0.7.0 (#3856), and with an override that gives no reason on any catalog.
+  - **`--severity` dropped a confirmed finding that would have been published CRITICAL.**
+    `SEC-A2A` (default CRITICAL) filed LOW, under `--severity medium --fail-on critical`: both
+    advisors were asked and confirmed it, and the report had no findings, a gate that passed and
+    `coverage_certified: true`. It is in the report at CRITICAL now, and the gate fails.
+  - **This changes results the other way too.** The floor is the minimum severity to include in
+    the report, and it reads the published severity and nothing else. A claim filed at or above
+    the floor that the rules lower to below it was in the report, under the floor: `COD-A1A`
+    (default MEDIUM) filed CRITICAL with no rung is published MEDIUM, and was shown under
+    `--severity high`. It is left out now, as any other finding published MEDIUM is.
+  - **The report counts what the floor left out,** which it never did:
+    `meta.coverage.severity_floor` is `{level, left_out, claimed_at_or_above}`, and null with
+    no floor. `left_out` is the findings published below the floor. `claimed_at_or_above` is
+    how many of those were filed at or above it and lowered by the rules. Synthesis prints the
+    same in one line on stderr.
+  - **`--max-verify` kept a claim filed HIGH and cut one published CRITICAL.** The verify queue
+    was ordered by the claimed severity and the cap cuts its tail. It is ordered by the
+    published severity, so a cap cuts from the bottom of what the report will show. With
+    `--max-verify 1`, a HIGH and a `SEC-A2A` filed LOW in one cell: the HIGH was kept and the
+    claim published CRITICAL was cut and left unverified, INCONCLUSIVE. The CRITICAL is kept
+    and confirmed now, and the gate fails.
+  - **A claim the rules lower no longer takes the slot of a higher one.** `COD-A1A` filed
+    CRITICAL (published MEDIUM) took the only slot from a HIGH that both advisors would have
+    confirmed: INCONCLUSIVE at `--fail-on high`, where the uncapped run fails.
+  - `meta.coverage.verdicts.cut_at_gate_level` counts by the same severity. A cut claim filed
+    LOW and published CRITICAL was counted as below a gate at CRITICAL.
+  - With neither flag a run publishes the same findings, at the same severities and with the
+    same verdicts; only the order of its verify queue moves. A scanner's finding is published
+    as it was reported, so neither flag reads one differently.
 - **The OCRDb catalog is 0.7.0 (#3856).** `skill/reference/ocrdb-0.7.0.json` is the release
   asset, byte for byte, in place of 0.6.0. It has 457 codes, 59 more than before, among them the
   new area `COD-H`. Every code now has a `severity_range` and `criteria`, and every domain, area

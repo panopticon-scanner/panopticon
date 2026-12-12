@@ -644,12 +644,11 @@ def ingest_tool_findings(args, allowed_outputs=None, unbound_out=None, listing=N
     gated = []
     if gate_counts_suppressed(args):
         gated = [findings_mod.normalize_finding(f) for f in dropped]
-        if args.severity and args.severity != "all":
-            # Same expression as FindingSet.prepare's floor, deliberately: the
-            # gate-counted set is filtered by the flags the kept set is filtered
-            # by, or it is not "the same finding, counted the same way".
-            threshold = evidence_mod.SEV_ORDER.index(args.severity.upper())
-            gated = [f for f in gated if evidence_mod.sev_rank(f) <= threshold]
+        # The kept set's own floor, deliberately: the gate-counted set is filtered by
+        # the flags the kept set is filtered by, or it is not "the same finding,
+        # counted the same way". #3880: these are scanner findings, published as they
+        # were reported, so the floor needs no catalog to read them.
+        gated = findings_mod.above_severity_floor(gated, args.severity, None)
     return (tool_findings, dispositions,
             tool_axis_mod.tools_ran_from_dispositions(dispositions),
             ingest_tools.suppressed_counts(dropped), gated,

@@ -6,6 +6,8 @@ import tempfile
 import unittest
 
 import scripts.evidence as evidence
+import scripts.ocrdb as ocrdb
+import scripts.synth.codes as codes_mod
 from scripts._version import __version__
 
 
@@ -150,6 +152,78 @@ class TestBuildVerifyQueue(unittest.TestCase):
         # against.
         self.assertEqual([e["finding"]["id"] for e in entries],
                          ["AG-050", "AG-051"])
+
+
+class TestTheQueueRanksByThePublishedSeverity(unittest.TestCase):
+    """#3878. The queue was ordered by the severity each reviewer claimed, and
+    `--max-verify` cuts its tail. The report publishes the severity the override
+    discipline leaves, so a cap kept a claim filed HIGH and cut one filed LOW that was
+    published CRITICAL. The order reads the published severity, against the run's
+    catalog. On the shipped one `SEC-A2A` defaults to CRITICAL and `COD-A1A` to
+    MEDIUM."""
+
+    def setUp(self):
+        self.bundle = ocrdb.load_bundle()
+        self.plain = _finding("A-001", "HIGH", title="plain")
+        self.raised = _finding("B-001", "LOW", title="raised", code="SEC-A2A",
+                               location={"file": "app.py", "line_start": 20})
+        self.lowered = _finding("C-001", "CRITICAL", title="lowered", code="COD-A1A",
+                                location={"file": "app.py", "line_start": 30})
+        self.findings = [self.plain, self.raised, self.lowered]
+
+    def titles(self, bundle, cap=None, findings=None):
+        entries, cut = evidence.verify_queue_and_cut(findings or self.findings, cap, bundle)
+        return [e["finding"]["title"] for e in entries], [f["title"] for f in cut]
+
+    def test_the_two_claims_are_published_where_the_test_says(self):
+        self.assertEqual(["CRITICAL", "MEDIUM"],
+                         [codes_mod.severity_after_discipline(f, self.bundle)
+                          for f in (self.raised, self.lowered)])
+
+    def test_a_claim_ranks_where_it_will_be_published(self):
+        self.assertEqual((["raised", "plain", "lowered"], []), self.titles(self.bundle))
+        # With no catalog there is nothing to publish it by: as claimed, as it was.
+        self.assertEqual((["lowered", "plain", "raised"], []), self.titles(None))
+        self.assertEqual(self.titles(None),
+                         ([e["finding"]["title"] for e in
+                           evidence.verify_queue_and_cut(self.findings)[0]], []))
+
+    def test_the_cap_cuts_from_the_bottom_of_what_is_published(self):
+        self.assertEqual((["raised"], ["plain", "lowered"]), self.titles(self.bundle, 1))
+        self.assertEqual((["raised", "plain"], ["lowered"]), self.titles(self.bundle, 2))
+        # As it was: the claim published CRITICAL was the first one cut.
+        self.assertEqual((["lowered", "plain"], ["raised"]), self.titles(None, 2))
+        entries, cut = evidence.build_verify_queue(self.findings, 1, self.bundle)
+        self.assertEqual((["raised"], 2), ([e["finding"]["title"] for e in entries], cut))
+
+    def test_a_corroborated_claim_leads_at_its_published_severity(self):
+        """The triage rule, on the same severity: corroborated CRITICAL or HIGH first."""
+        twin = dict(self.raised, title="raised and corroborated", corroborated=True,
+                    location={"file": "app.py", "line_start": 40})
+        self.assertEqual(0, evidence.triage_priority(twin, "CRITICAL"))
+        self.assertGreater(evidence.triage_priority(twin), 2)        # as the LOW it claims
+        self.assertEqual(["raised and corroborated", "raised", "plain", "lowered"],
+                         self.titles(self.bundle, findings=self.findings + [twin])[0])
+
+    def test_the_order_moves_and_no_queue_id_does(self):
+        """Each finding is still one slot under its own fingerprint, whatever the
+        order: the entries are the same dicts under the same ids. (Two findings with
+        one fingerprint are numbered in queue order, as before.)"""
+        by_claim = {e["queue_id"]: e["finding"] for e in
+                    evidence.verify_queue_and_cut(self.findings, None, None)[0]}
+        by_published = {e["queue_id"]: e["finding"] for e in
+                        evidence.verify_queue_and_cut(self.findings, None, self.bundle)[0]}
+        self.assertEqual(3, len(by_published))
+        self.assertEqual(set(by_claim), set(by_published))
+        for queue_id, finding in by_published.items():
+            self.assertIs(by_claim[queue_id], finding)
+        # And nothing is changed on the finding: the severity is still the one claimed.
+        self.assertEqual(["HIGH", "LOW", "CRITICAL"], [f["severity"] for f in self.findings])
+
+    def test_the_order_does_not_depend_on_the_order_handed_in(self):
+        forwards = self.titles(self.bundle, 2)
+        backwards = self.titles(self.bundle, 2, list(reversed(self.findings)))
+        self.assertEqual(forwards, backwards)
 
 
 class TestWriteVerifyQueue(unittest.TestCase):

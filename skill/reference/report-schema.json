@@ -713,6 +713,38 @@
               ],
               "description": "#487 planning-doc severity policy disclosure: {downgraded, examples}; null when redteam bypassed the policy."
             },
+            "severity_floor": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "#3880: what the --severity floor left out of the report; null with no floor. The floor reads the severity a finding is published at. Counted as loaded, before findings at one line are merged.",
+              "required": [
+                "level",
+                "left_out",
+                "claimed_at_or_above"
+              ],
+              "properties": {
+                "level": {
+                  "enum": [
+                    "MEDIUM",
+                    "HIGH",
+                    "CRITICAL"
+                  ],
+                  "description": "The floor."
+                },
+                "left_out": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Findings published below the floor, and so not in the report."
+                },
+                "claimed_at_or_above": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Of left_out, the claims filed at or above the floor that the override rules lowered to below it."
+                }
+              }
+            },
             "divergence": {
               "type": "object",
               "description": "Planned-vs-executed gaps: {panels: {name: {planned, executed}}, tools: {name: 'requested_absent'|'produced_unusable'|'requested_unavailable'|'produced_noscan'|'network_unavailable'}}. network_unavailable (safe egress could not be established), requested_absent (selected, no output) and produced_unusable (#1512: output produced but ingestion could not parse it) are lost required coverage and reach tools_absent, so they gate. requested_unavailable (scout asked for a tool the runner cannot run) and produced_noscan (#1335: ran but scanned zero files) are disclosure only and never gate."

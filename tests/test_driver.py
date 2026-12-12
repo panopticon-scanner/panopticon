@@ -1085,21 +1085,28 @@ class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
                 mock.patch.object(child, "_run_child", run):
             yield
 
-    def _land_claim(self, root, code, severity, override=ABSENT):
+    def _land_claim(self, root, code, severity, override=ABSENT, more=()):
         """One cell lands one claim under `code`, at `severity` as its reviewer wrote
-        it and with `override` as its `severity_override`; the rest land empty."""
+        it and with `override` as its `severity_override`; the rest land empty.
+        `more` is further (code, severity, override) claims of the same cell, each
+        at a line of its own and titled "claim 2", "claim 3" and so on."""
         req = runio._load_json(runio._pano(root, "dispatch-request.json"))
         if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
             return False
         run_id = run_manifest.load_manifest(root)["run_id"]
         for i, entry in enumerate(req["entries"]):
             group, domain = os.path.basename(entry["out_file"])[len("findings-"):-len(".json")].rsplit("-", 1)
-            claim = {"domain": domain, "code": code, "severity": severity, "title": "the claim",
-                     "description": "d", "source_role": "domain_panel",
-                     "location": {"file": "src/app.py", "line_start": 1}}
-            if override is not ABSENT:
-                claim["severity_override"] = override
-            runio._write_json(entry["out_file"], {"findings": [] if i else [claim], "_panopticon": {
+            claims = []
+            for n, (a_code, a_severity, an_override) in enumerate(
+                    [(code, severity, override), *more], 1):
+                claim = {"domain": domain, "code": a_code, "severity": a_severity,
+                         "title": "the claim" if n == 1 else "claim %d" % n,
+                         "description": "d%d" % n, "source_role": "domain_panel",
+                         "location": {"file": "src/app.py", "line_start": n}}
+                if an_override is not ABSENT:
+                    claim["severity_override"] = an_override
+                claims.append(claim)
+            runio._write_json(entry["out_file"], {"findings": [] if i else claims, "_panopticon": {
                 "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
         return True
 
@@ -1126,19 +1133,21 @@ class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
             asked.append(stage)
         return asked
 
-    def _drive(self, code, severity, answers, bundle=None, fail_on="critical", override=ABSENT):
-        """Run the driver to completion over one claim. Returns (the report, every
-        advisor stage asked, in order)."""
+    def _drive(self, code, severity, answers, bundle=None, fail_on="critical", override=ABSENT,
+               flags=(), more=()):
+        """Run the driver to completion over one claim, or over it and `more`
+        (`_land_claim`). Returns (the report, every advisor stage asked, in order).
+        `flags` are further arguments of the run."""
         with self._catalog(bundle):
             d = self._repo()
-            args = self._args(d, "--no-tools", "--fail-on", fail_on)
+            args = self._args(d, "--no-tools", "--fail-on", fail_on, *flags)
             status, asked = driver.run(args), []
             for _ in range(25):
                 if status["status"] != "checkpoint":
                     break
                 self._inject_scouts(d)
                 if status["checkpoint"] == "review" and not self._land_claim(
-                        d, code, severity, override):
+                        d, code, severity, override, more):
                     self._inject_review(d)
                 asked += self._answer(d, answers)
                 status = driver.run(args)
@@ -1240,3 +1249,168 @@ class TestAnAdvisorIsAskedOnTheSeverityThatIsPublished(unittest.TestCase):
                 self.assertEqual(("LOW", "unverified", None), self._published(report))
                 self.assertEqual(("PASS", True), (report["summary"]["gate"],
                                                   report["summary"]["coverage_certified"]))
+
+
+class TestTheSeverityFloorReadsThePublishedSeverity(unittest.TestCase):
+    """#3880, through the REAL driver. `--severity` is the minimum severity to include
+    in the report, and it dropped findings on the severity their reviewer CLAIMED,
+    before the range discipline raised them. A claim both advisors had confirmed, and
+    that the report would publish CRITICAL, was not in the report at all: no findings,
+    gate PASS, coverage certified."""
+    _repo = TestDriverCLIAndEndToEnd._repo
+    _args = TestDriverCLIAndEndToEnd._args
+    _inject_scouts = TestDriverCLIAndEndToEnd._inject_scouts
+    _inject_review = TestDriverCLIAndEndToEnd._inject_review
+    _with_ranges = staticmethod(TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._with_ranges)
+    _without_ranges = staticmethod(
+        TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._without_ranges)
+    _catalog = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._catalog
+    _land_claim = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._land_claim
+    _answer = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._answer
+    _drive = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._drive
+    _published = staticmethod(TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._published)
+    CONFIRMED = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished.CONFIRMED
+
+    def test_a_claim_the_rules_raise_over_the_floor_is_in_the_report(self):
+        """The issue's two cases. `SEC-A2A` filed LOW is published CRITICAL: on the
+        shipped catalog with or without an override, and on a catalog with no ranges
+        when its override gives no reason. Under `--severity medium` it was dropped as
+        the LOW it claimed."""
+        for name, bundle, override in (
+                ("ranges, no override", self._with_ranges(), ABSENT),
+                ("ranges, an override with no reason", self._with_ranges(), {}),
+                ("no ranges, an override with no reason", self._without_ranges(), {})):
+            with self.subTest(name):
+                report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, bundle,
+                                            override=override, flags=("--severity", "medium"))
+                self.assertEqual(["primary", "backup"], asked)
+                self.assertEqual(("CRITICAL", "advisor_confirmed", True), self._published(report))
+                self.assertEqual("FAIL", report["summary"]["gate"])
+                self.assertEqual(0, report["meta"]["coverage"]["verdicts"]["unknown"])
+                self.assertEqual({"level": "MEDIUM", "left_out": 0, "claimed_at_or_above": 0},
+                                 report["meta"]["coverage"]["severity_floor"])
+
+    def test_the_floor_admits_what_is_published_at_it_and_nothing_under_it(self):
+        """Each level of the flag, on the shipped catalog: `SEC-A1A` filed LOW is
+        published HIGH, so `high` and `medium` keep it and `critical` does not."""
+        for floor, kept in (("medium", True), ("high", True), ("critical", False)):
+            with self.subTest(floor=floor):
+                report, _asked = self._drive("SEC-A1A", "LOW", self.CONFIRMED,
+                                             self._with_ranges(), flags=("--severity", floor))
+                self.assertEqual(["HIGH"] if kept else [],
+                                 [f["severity"] for f in report["findings"]])
+
+    def test_a_claim_the_rules_lower_under_the_floor_is_left_out(self):
+        """The other direction, decided here: the floor reads the published severity
+        and nothing else. `COD-A1A` filed CRITICAL with no override is published
+        MEDIUM. Under `--severity high` it was in the report, as a MEDIUM under a floor
+        of HIGH; it is left out now, as any finding published MEDIUM is. `medium`
+        keeps it."""
+        for floor, kept in (("high", False), ("medium", True)):
+            with self.subTest(floor=floor):
+                report, asked = self._drive("COD-A1A", "CRITICAL", self.CONFIRMED,
+                                            self._with_ranges(), flags=("--severity", floor))
+                self.assertEqual(["primary", "backup"], asked)      # asked about as before
+                self.assertEqual(["MEDIUM"] if kept else [],
+                                 [f["severity"] for f in report["findings"]])
+                self.assertEqual("PASS", report["summary"]["gate"])
+                # And the report says what the floor left out, and that it was filed
+                # at or above the floor.
+                left = 0 if kept else 1
+                self.assertEqual({"level": floor.upper(), "left_out": left,
+                                  "claimed_at_or_above": left},
+                                 report["meta"]["coverage"]["severity_floor"])
+                self.assertEqual([], report_mod.validate_report(report)[0])
+
+    def test_with_no_floor_the_report_says_there_was_none(self):
+        report, _asked = self._drive("COD-A1A", "CRITICAL", self.CONFIRMED, self._with_ranges())
+        self.assertEqual(["MEDIUM"], [f["severity"] for f in report["findings"]])
+        self.assertIsNone(report["meta"]["coverage"]["severity_floor"])
+        self.assertEqual([], report_mod.validate_report(report)[0])
+
+    def test_with_no_ranges_a_claim_under_the_floor_is_left_out_as_it_was(self):
+        """A pin: with no ranges and no override `SEC-A2A` filed LOW is published LOW."""
+        report, asked = self._drive("SEC-A2A", "LOW", self.CONFIRMED, self._without_ranges(),
+                                    flags=("--severity", "medium"))
+        self.assertEqual(([], []), (asked, report["findings"]))
+        self.assertEqual("PASS", report["summary"]["gate"])
+        self.assertEqual({"level": "MEDIUM", "left_out": 1, "claimed_at_or_above": 0},
+                         report["meta"]["coverage"]["severity_floor"])
+
+
+class TestTheVerifyCapCutsFromTheBottomOfWhatIsPublished(unittest.TestCase):
+    """#3878, through the REAL driver. `--max-verify N` keeps the first N slots of the
+    verify queue, and the queue was ordered by the severity each reviewer CLAIMED. So
+    a cap kept a claim filed HIGH and cut one filed LOW that the report published
+    CRITICAL, and counted the cut one as below the gate. The queue is ordered by the
+    severity that would be published, and the count reads the same."""
+    _repo = TestDriverCLIAndEndToEnd._repo
+    _args = TestDriverCLIAndEndToEnd._args
+    _inject_scouts = TestDriverCLIAndEndToEnd._inject_scouts
+    _inject_review = TestDriverCLIAndEndToEnd._inject_review
+    _with_ranges = staticmethod(TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._with_ranges)
+    _without_ranges = staticmethod(
+        TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._without_ranges)
+    _catalog = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._catalog
+    _land_claim = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._land_claim
+    _answer = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._answer
+    _drive = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished._drive
+    CONFIRMED = TestAnAdvisorIsAskedOnTheSeverityThatIsPublished.CONFIRMED
+    CAP = ("--max-verify", "1")
+
+    def _capped(self, first, second, bundle, fail_on="critical", flags=CAP):
+        """Two claims in one cell, both advisors confirming whatever they are asked.
+        Returns ({title: (published severity, evidence status)}, the cut counts, the
+        gate)."""
+        code, severity, override = first
+        report, _asked = self._drive(code, severity, self.CONFIRMED, bundle, fail_on, override,
+                                     flags=flags, more=[second])
+        counts = report["meta"]["coverage"]["verdicts"]
+        return ({f["title"]: (f["severity"], f["evidence"]["status"])
+                 for f in report["findings"]},
+                (counts["cut"], counts["cut_at_gate_level"]), report["summary"]["gate"])
+
+    def test_the_cap_keeps_the_claim_that_is_published_higher(self):
+        """The issue's two rows. A HIGH, and a `SEC-A2A` filed LOW that is published
+        CRITICAL: the cap kept the HIGH and cut the CRITICAL, and the run was
+        INCONCLUSIVE. The CRITICAL is kept and confirmed now, and the gate FAILs."""
+        for name, bundle, override in (
+                ("ranges, no override", self._with_ranges(), ABSENT),
+                ("no ranges, an override with no reason", self._without_ranges(), {})):
+            with self.subTest(name):
+                shown, cut, gate = self._capped(("SEC-A1A", "HIGH", ABSENT),
+                                                ("SEC-A2A", "LOW", override), bundle)
+                self.assertEqual({"the claim": ("HIGH", "unverified"),
+                                  "claim 2": ("CRITICAL", "advisor_confirmed")}, shown)
+                self.assertEqual(((1, 0), "FAIL"), (cut, gate))
+
+    def test_a_cut_claim_is_counted_at_the_level_it_is_published_at(self):
+        """Two claims under `SEC-A2A`, one filed CRITICAL and one filed LOW, are both
+        published CRITICAL. Whichever the cap cuts was cut at the gate's level. Filed
+        LOW, it sorted last, was the one cut, and was counted as below the gate."""
+        shown, cut, _gate = self._capped(("SEC-A2A", "CRITICAL", ABSENT),
+                                         ("SEC-A2A", "LOW", ABSENT), self._with_ranges())
+        self.assertEqual(["CRITICAL", "CRITICAL"], [severity for severity, _ in shown.values()])
+        self.assertEqual(["advisor_confirmed", "unverified"],
+                         sorted(status for _, status in shown.values()))
+        self.assertEqual((1, 1), cut)
+
+    def test_a_claim_the_rules_lower_does_not_take_the_slot_of_a_higher_one(self):
+        """Why the order reads the published severity and not the higher of the two.
+        `COD-A1A` filed CRITICAL with no override is published MEDIUM. Ranked as the
+        CRITICAL it claimed, it took the one slot, and a HIGH that both advisors would
+        confirm was cut: INCONCLUSIVE at `--fail-on high`, where the uncapped run
+        FAILs. The HIGH has the slot now."""
+        shown, cut, gate = self._capped(("COD-A1A", "CRITICAL", ABSENT),
+                                        ("SEC-A1A", "HIGH", ABSENT), self._with_ranges(),
+                                        fail_on="high")
+        self.assertEqual({"the claim": ("MEDIUM", "unverified"),
+                          "claim 2": ("HIGH", "advisor_confirmed")}, shown)
+        self.assertEqual(((1, 0), "FAIL"), (cut, gate))
+
+    def test_with_no_cap_both_are_verified_as_before(self):
+        shown, cut, gate = self._capped(("SEC-A1A", "HIGH", ABSENT), ("SEC-A2A", "LOW", ABSENT),
+                                        self._with_ranges(), flags=())
+        self.assertEqual({"the claim": ("HIGH", "advisor_confirmed"),
+                          "claim 2": ("CRITICAL", "advisor_confirmed")}, shown)
+        self.assertEqual(((0, 0), "FAIL"), (cut, gate))
