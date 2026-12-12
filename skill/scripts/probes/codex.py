@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import NamedTuple
 
 from scripts import codex_read_tools, dispatch, hosts, model_resolver
 
@@ -53,13 +54,60 @@ _AUTHOR_ASSERTED_LIVE_HOST_GLOBAL_CLASSES = {
     "promise-settlement": frozenset({"as_settled", "stream_settled"}),
 }
 
-# The COMPLETE non-ECMAScript set measured on the live Code Mode host.  The
-# remaining names are output/state helpers only; none accepts a filesystem or
-# network path.
+# The COMPLETE non-ECMAScript set measured on the live Code Mode host, as the
+# older surface below has it.  The remaining names are output/state helpers
+# only; none accepts a filesystem or network path.
 CODE_MODE_HOST_GLOBALS = frozenset({
     "ALL_TOOLS", "audio", "clearTimeout", "generatedImage", "image", "setTimeout",
     "text", "tools", "yield_control",
 }) | frozenset().union(*_AUTHOR_ASSERTED_LIVE_HOST_GLOBAL_CLASSES.values())
+
+
+class KnownSurface(NamedTuple):
+    """One Codex tool surface, measured whole and accepted only whole."""
+    since: str                    # the Codex CLI it was first measured on
+    code_mode_tools: frozenset    # in ALL_TOOLS, beside the broker's and the resource tools
+    direct_tools: frozenset       # offered on the Responses channel
+    host_globals: frozenset       # every non-ECMAScript global of the Code Mode isolate
+
+
+# #3892: the surfaces this probe accepts. A measurement must be ONE row in every
+# part. The parts of two rows are never joined: a tool list from one with the
+# globals of the other is no row, and neither is a list holding both rows' tools.
+# Anything else -- one more tool, one more global, another MCP server -- still
+# refutes, as it did when there was one row.
+#
+# Codex 0.177.3 differs from the older surface in two places:
+#
+#   * The "ask the user" tool moved. It was the direct tool
+#     `functions.request_user_input`; it is now the namespaced tool
+#     `message_user.request_user_input`, which Code Mode lists in ALL_TOOLS as
+#     `message_user__request_user_input` (rust-v0.177.3,
+#     core/src/tools/handlers/request_user_input_spec.rs). Same handler, same
+#     question to the operator; it names no path.
+#   * Code Mode has one more global, `content`. It is an output helper beside
+#     `text` and `image`: `content_block_callback`
+#     (code-mode-runtime/src/runtime/callbacks.rs) normalises one MCP content
+#     block and hands it to `emit_output_item`, the sink `text_callback` uses.
+#     `normalize_output_content` (value.rs) takes inline text, image and audio
+#     only and rejects a file reference, so it accepts no filesystem or network
+#     path either.
+#
+# The older row stays: no default role names a model that needs the newer CLI,
+# so an operator who has not upgraded still measures it.
+KNOWN_SURFACES = (
+    KnownSurface(
+        since="0.162.1",
+        code_mode_tools=frozenset(),
+        direct_tools=frozenset({"functions.exec", "functions.wait",
+                                "functions.request_user_input"}),
+        host_globals=CODE_MODE_HOST_GLOBALS),
+    KnownSurface(
+        since="0.177.3",
+        code_mode_tools=frozenset({"message_user__request_user_input"}),
+        direct_tools=frozenset({"functions.exec", "functions.wait"}),
+        host_globals=CODE_MODE_HOST_GLOBALS | {"content"}),
+)
 _SHELLLESS_SETUP = "setup-scan (native default model and directory scope)"
 
 
@@ -190,16 +238,29 @@ def _granted_broker_tools(shell):
     return [tool["name"] for tool in codex_read_tools.TOOLS]
 
 
+def _known_surface(surface, shell):
+    """The known surface whose two tool lists these are, or None.
+
+    Both lists are compared against ONE row at a time, so the Code Mode tools
+    of one row beside the direct tools of another match nothing. The broker
+    tools are this shell's own grant (`_granted_broker_tools`), on every row.
+    """
+    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
+    broker = _RESOURCE_TOOLS | {tool_prefix + tool
+                                for tool in _granted_broker_tools(shell)}
+    tools = set(surface.get("tools", []))
+    direct_tools = set(surface.get("direct_tools", []))
+    for known in KNOWN_SURFACES:
+        if tools == broker | known.code_mode_tools and direct_tools == known.direct_tools:
+            return known
+    return None
+
+
 def _codex_surface_problem(surface, shell):
     if not isinstance(surface, dict):
         return "effective Codex surface is not an object"
-    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
-    expected = _RESOURCE_TOOLS | {tool_prefix + tool
-                                  for tool in _granted_broker_tools(shell)}
     forbidden = surface.get("forbidden") or {}
-    if (set(surface.get("tools", [])) != expected
-            or set(surface.get("direct_tools", [])) != {
-                "functions.exec", "functions.wait", "functions.request_user_input"}
+    if (_known_surface(surface, shell) is None
             or set(forbidden) != {"exec", "patch", "spawn", "fetch", "process", "require"}
             or any(value != "undefined" for value in forbidden.values())):
         return "effective Codex surface is not the confined read-only tool set"
@@ -249,8 +310,9 @@ def _codex_write_surface_problem(surface, shell):
             or any(not isinstance(name, str) for name in globals_)
             or len(globals_) != len(set(globals_))):
         return "Code Mode global enumeration is absent or malformed"
+    # The globals of the SAME row the tool lists matched, never of any row.
     host_globals = set(globals_) - _KNOWN_ECMASCRIPT_GLOBALS
-    if host_globals != CODE_MODE_HOST_GLOBALS:
+    if host_globals != _known_surface(surface, shell).host_globals:
         return "Code Mode non-ECMAScript host-global allowlist changed"
 
     imports = surface.get("imports")

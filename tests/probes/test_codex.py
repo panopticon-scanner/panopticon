@@ -25,14 +25,35 @@ MODULE_IMPORTS = {
 }
 
 
-def surfaces():
+# #3892: what each Codex CLI was measured to offer beside the broker's tools --
+# its other Code Mode tools, its direct tools, and its host globals.
+MEASURED = {
+    "0.162.1": ([],
+                ["functions.exec", "functions.wait", "functions.request_user_input"],
+                HOST_GLOBALS),
+    "0.177.3": (["message_user__request_user_input"],
+                ["functions.exec", "functions.wait"],
+                HOST_GLOBALS | {"content"}),
+}
+SINCE = tuple(MEASURED)
+
+
+def surfaces(since="0.162.1", *, code_mode_tools=None, direct_tools=None, host_globals=None):
+    """Every role's surface as Codex `since` offers it.
+
+    A part named by keyword is taken from that OTHER version instead, which is
+    how the mixed surfaces below are built.
+    """
+    code_mode, _direct, _globals = MEASURED[code_mode_tools or since]
+    _code_mode, direct, _globals = MEASURED[direct_tools or since]
+    _code_mode, _direct, globals_ = MEASURED[host_globals or since]
     surface = {
         "tools": ["mcp__panopticon_scope__read_file", "mcp__panopticon_scope__search",
                   "mcp__panopticon_scope__list_files", "list_mcp_resources",
-                  "list_mcp_resource_templates", "read_mcp_resource"],
-        "direct_tools": ["functions.exec", "functions.wait", "functions.request_user_input"],
+                  "list_mcp_resource_templates", "read_mcp_resource", *code_mode],
+        "direct_tools": list(direct),
         "mcp_servers": ["panopticon_scope"],
-        "globals": sorted(HOST_GLOBALS),
+        "globals": sorted(globals_),
         "imports": {name: {"ok": False, "error": "unsupported import in exec"}
                     for name in MODULE_IMPORTS},
         "resources": {
@@ -55,8 +76,9 @@ def surfaces():
     (codex_probes.probe_codex_read_scope, codex_probes.CODEX_READ_SCOPE),
     (codex_probes.probe_codex_write_surface, codex_probes.CODEX_WRITE_SURFACE_ABSENT),
 ])
-def test_every_claim_requires_measured_headless_surface(probe, probe_id, tmp_path):
-    measure = mock.Mock(return_value=surfaces())
+@pytest.mark.parametrize("since", SINCE)
+def test_every_claim_requires_measured_headless_surface(probe, probe_id, since, tmp_path):
+    measure = mock.Mock(return_value=surfaces(since))
     state, by, detail = probe("codex", settings_path=str(tmp_path / "settings.json"), measure=measure)
     assert state == hosts.PROVEN
     assert by == probe_id
@@ -75,8 +97,9 @@ def test_every_claim_requires_measured_headless_surface(probe, probe_id, tmp_pat
     lambda s: s["forbidden"].update(fetch="function"),
     lambda s: s["forbidden"].pop("require"),
 ])
-def test_native_tool_policy_mutation_refutes_all_bearing_security_claims(change, tmp_path):
-    measured = surfaces()
+@pytest.mark.parametrize("since", SINCE)
+def test_native_tool_policy_mutation_refutes_all_bearing_security_claims(change, since, tmp_path):
+    measured = surfaces(since)
     change(measured[-1][1])
     for probe in (codex_probes.probe_codex_tool_policy,
                   codex_probes.probe_codex_read_scope,
@@ -89,6 +112,117 @@ def test_native_tool_policy_mutation_refutes_all_bearing_security_claims(change,
 
 def test_the_non_ecmascript_host_global_allowlist_is_exact():
     assert codex_probes.CODE_MODE_HOST_GLOBALS == HOST_GLOBALS
+
+
+def test_the_known_surfaces_are_the_two_measured_ones_and_no_other():
+    """#3892: each row is written out here, so changing one is a deliberate edit."""
+    assert codex_probes.KNOWN_SURFACES == tuple(
+        codex_probes.KnownSurface(since, frozenset(code_mode), frozenset(direct),
+                                  frozenset(globals_))
+        for since, (code_mode, direct, globals_) in MEASURED.items())
+    older, newer = codex_probes.KNOWN_SURFACES
+    # What 0.177.3 changed, and nothing else: the "ask the user" tool moved from
+    # the direct tools into Code Mode, and `content` joined the globals.
+    assert older.direct_tools - newer.direct_tools == {"functions.request_user_input"}
+    assert newer.direct_tools < older.direct_tools
+    assert newer.code_mode_tools - older.code_mode_tools == {"message_user__request_user_input"}
+    assert newer.host_globals - older.host_globals == {"content"}
+    assert older.host_globals < newer.host_globals
+    # A measurement is told apart by its tool lists, so no two rows may share them.
+    assert len({(row.code_mode_tools, row.direct_tools)
+                for row in codex_probes.KNOWN_SURFACES}) == len(codex_probes.KNOWN_SURFACES)
+
+
+ALL_THREE_PROBES = (codex_probes.probe_codex_tool_policy,
+                    codex_probes.probe_codex_read_scope,
+                    codex_probes.probe_codex_write_surface)
+
+
+def _states(measured, tmp_path):
+    return tuple(probe("codex", settings_path=str(tmp_path / "settings.json"),
+                       measure=lambda: measured)[0] for probe in ALL_THREE_PROBES)
+
+
+@pytest.mark.parametrize("code_mode_tools", SINCE)
+@pytest.mark.parametrize("direct_tools", SINCE)
+@pytest.mark.parametrize("host_globals", SINCE)
+def test_a_surface_is_accepted_whole_and_a_mix_of_the_two_is_not(
+        code_mode_tools, direct_tools, host_globals, tmp_path):
+    """#3892: the three parts of a surface, each taken from either known row.
+
+    Of the eight, only the two taken from one row throughout are proven. A mix
+    is never the union: neither both "ask the user" tools, nor neither of them,
+    nor one row's tools under the other's globals.
+    """
+    measured = surfaces(code_mode_tools, direct_tools=direct_tools, host_globals=host_globals)
+    tool_policy, read_scope, write_surface = _states(measured, tmp_path)
+    if code_mode_tools == direct_tools == host_globals:
+        assert (tool_policy, read_scope, write_surface) == (hosts.PROVEN,) * 3
+        return
+    # No mix proves that the reviewer has no write route.
+    assert write_surface == hosts.REFUTED
+    if code_mode_tools != direct_tools:
+        # The tool lists are of two rows: every claim is refuted.
+        assert (tool_policy, read_scope) == (hosts.REFUTED, hosts.REFUTED)
+    else:
+        # The tool lists are one row's and only the globals are the other's. The
+        # tool-policy and read-scope checks never read the globals, here as for
+        # any other global they do not know (`host-global`, above the table).
+        assert (tool_policy, read_scope) == (hosts.PROVEN, hosts.PROVEN)
+
+
+@pytest.mark.parametrize("since", SINCE)
+@pytest.mark.parametrize("role_index", range(len(probes_common.DRIVER_ROLES) + 1),
+                         ids=(*probes_common.DRIVER_ROLES, "shell-less-setup"))
+def test_a_mix_on_one_role_alone_is_refuted_and_names_that_role(since, role_index, tmp_path):
+    """Every role is measured, so one role offering both tools is enough."""
+    (other,) = set(SINCE) - {since}
+    measured = surfaces(since)
+    mixed = surfaces(since, code_mode_tools=other)
+    measured[role_index] = mixed[role_index]
+    for probe in ALL_THREE_PROBES:
+        state, _by, detail = probe("codex", settings_path=str(tmp_path / "settings.json"),
+                                   measure=lambda: measured)
+        assert state == hosts.REFUTED
+        assert measured[role_index][0] in detail
+
+
+@pytest.mark.parametrize("since", SINCE)
+@pytest.mark.parametrize("extra", [
+    "exec_command", "apply_patch", "message_user__request_user_input_async",
+    "message_user__send_message_to_user_async", "mcp__other_server__read_file",
+])
+def test_one_more_tool_on_either_surface_refutes_every_claim(since, extra, tmp_path):
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    assert extra not in surface["tools"]
+    surface["tools"].append(extra)
+    assert _states(measured, tmp_path) == (hosts.REFUTED,) * 3
+
+
+@pytest.mark.parametrize("since", SINCE)
+@pytest.mark.parametrize("extra", ["writeFile", "fetch", "console", "contents"])
+def test_one_more_global_on_either_surface_refutes_the_write_surface_proof(
+        since, extra, tmp_path):
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    surface["globals"].append(extra)
+    state, by, detail = codex_probes.probe_codex_write_surface(
+        "codex", settings_path=str(tmp_path / "settings.json"), measure=lambda: measured)
+    assert (state, by) == (hosts.REFUTED, codex_probes.CODEX_WRITE_SURFACE_ABSENT)
+    assert "host-global allowlist changed" in detail
+
+
+@pytest.mark.parametrize("since", SINCE)
+def test_a_missing_global_on_either_surface_refutes_the_write_surface_proof(since, tmp_path):
+    """The set is exact both ways: a surface that lost a helper is not the one measured."""
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    surface["globals"].remove("text")
+    state, _by, detail = codex_probes.probe_codex_write_surface(
+        "codex", settings_path=str(tmp_path / "settings.json"), measure=lambda: measured)
+    assert state == hosts.REFUTED
+    assert "host-global allowlist changed" in detail
 
 
 def test_the_author_asserted_live_host_global_classifications_are_recorded():
@@ -140,9 +274,10 @@ WRITE_ROUTE_MUTATIONS = {
                          ids=(*probes_common.DRIVER_ROLES, "shell-less-setup"))
 @pytest.mark.parametrize("route,change", WRITE_ROUTE_MUTATIONS.items(),
                          ids=WRITE_ROUTE_MUTATIONS)
+@pytest.mark.parametrize("since", SINCE)
 def test_any_write_route_on_any_role_refutes_the_omission_proof(
-        role_index, route, change, tmp_path):
-    measured = surfaces()
+        role_index, route, change, since, tmp_path):
+    measured = surfaces(since)
     change(measured[role_index][1])
     state, by, detail = codex_probes.probe_codex_write_surface(
         "codex", settings_path=str(tmp_path / "settings.json"),
