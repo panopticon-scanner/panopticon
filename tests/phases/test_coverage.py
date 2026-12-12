@@ -903,6 +903,16 @@ class TestCoverageBridge(unittest.TestCase):
         self.assertEqual(cov["scout_added"], ["OPS"])
         self.assertEqual(cov["effective"], ["COD", "OPS", "SEC"])
 
+
+    def test_a_scouts_words_are_redacted_whole_before_they_are_cut(self):
+        # A key across the 120th character is not kept up to the cut.
+        key = "ghp_" + "Q" * 40
+        self._setup("groups:\n  Auth:\n    match: ['a.py']\n    panels: [SEC]\n",
+                    ["x" * 100 + " " + key + " and more", "SEC"])
+        coverage.coverage_execute(self.root, self.manifest)
+        cov = coverage_io.load_coverage_files(runio._pano(self.root))[0]
+        self.assertEqual([("x" * 100 + " [REDACTED_TOKEN] and more")[:120]], cov["scout_invalid"])
+
     def test_scout_invalid_entry_length_and_count_caps_are_independent(self):
         for invalid, expected, truncated in (
             (["x" * 121], ["x" * 120], True),

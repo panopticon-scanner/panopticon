@@ -19,6 +19,7 @@ import time
 import scripts.executable as executable
 import scripts.phases.runio as runio
 import scripts.procgroup as procgroup
+import scripts.redact as redact
 import scripts.run_lock as run_lock
 import scripts.loop_progress as loop_progress
 
@@ -115,6 +116,12 @@ class _Head:
         CEILING dropped, `complete` is whether the stream was read to its end. A
         truncated diagnostic must never read as a whole one either way."""
         kept = "".join(self.parts)
+        if self.cut or not self.complete:
+            # The ceiling or the reader stopped somewhere in the stream, and a token
+            # it stopped in is a fragment no redactor knows. Every reader of this
+            # text redacts it afterwards, so nothing is kept of the line that was
+            # cut (`redact.whole_units`); a line kept whole is kept.
+            kept = redact.whole_units(kept, lost_tail=True)
         note = ""
         if self.cut:
             note += "\n\u2026 [cut %d characters]" % self.cut

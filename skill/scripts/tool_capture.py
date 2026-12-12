@@ -110,7 +110,8 @@ def _capture_run(label, tool, docker, out_path, runner, docker_context=None, sta
         print("%s %s timed out after %ss; skipping" % (label, tool, TOOL_TIMEOUT),
               file=sys.stderr)
     except Exception as e:  # noqa: BLE001
-        print("%s %s failed: %s; skipping" % (label, tool, e), file=sys.stderr)
+        print("%s %s failed: %s; skipping"
+              % (label, tool, redact.redact_before_cut(str(e))), file=sys.stderr)
     finally:
         if cid_dir:
             shutil.rmtree(cid_dir, ignore_errors=True)
@@ -404,10 +405,9 @@ def _stream_and_write(label, tool, proc, out_path, timeout=TOOL_TIMEOUT,
                 # Cutting on a raw byte count can also split a token in half,
                 # and a fragment matches none of the length-anchored patterns:
                 # `_whole_lines` drops the partial last line so the fragment
-                # goes with it, EXCEPT on output with no line breaks (a compact
-                # single-line SARIF) or a last line over `_TRUNCATE_TRIM_MAX`,
-                # where the prefix is kept as cut and a split value can survive
-                # as an unmatched fragment.
+                # goes with it. On output with no line break near the cut (a
+                # compact single-line SARIF) it drops the string value or the
+                # word the cap split instead.
                 marker = (
                     "\n\n[TRUNCATED by panopticon: output exceeded %d byte limit; "
                     "only the first %d bytes were retained]\n" % (
@@ -486,16 +486,15 @@ def _whole_lines(prefix):
     ending on the last newline drops the split value instead of keeping half of
     it.
 
-    Bounded both ways: a capture with no newline at all (a compact single-line
-    SARIF), or whose last line is longer than `_TRUNCATE_TRIM_MAX`, keeps its
-    prefix exactly as cut -- the trim must never empty a file or throw away
-    megabytes of retained evidence to tidy one line, and for those shapes the
-    fragment risk is what the marker comment documents.
+    Bounded both ways: the trim must never empty a file or throw away megabytes
+    of retained evidence to tidy one line. So a capture with no newline within
+    `_TRUNCATE_TRIM_MAX` of the cut (a compact single-line SARIF) is cut back to the
+    last quote there, which drops the string value the cap split and keeps the rest,
+    or with no quote to the last blank (`redact.whole_units`, the one rule for a
+    read that was already cut). Only a last run of over `_TRUNCATE_TRIM_MAX` with
+    none of the three keeps its prefix exactly as cut.
     """
-    cut = prefix.rfind(b"\n")
-    if cut == -1 or len(prefix) - (cut + 1) > _TRUNCATE_TRIM_MAX:
-        return prefix
-    return prefix[:cut + 1]
+    return redact.whole_units(prefix, lost_tail=True, window=_TRUNCATE_TRIM_MAX)
 
 
 def _redact_capture(tool, data):

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Security: text is redacted before it is cut outside the report too.** #3864 made the
+  report redact a value whole before bounding it, because a credential that a cut splits is a
+  fragment no pattern recognises. The same order, cut and then redact, or cut and never redact,
+  stood in places that are not the report: driver and adapter messages, the dispatch ledger,
+  two prompts, probe details and run-folder records. None of them puts a finding's text into
+  `report.json`, the HTML page, `verify-queue.json` or the terminal summary.
+  - **Where the whole text is at hand it is redacted whole, then cut:** a host CLI's or an
+    agent's words quoted in an error, a scanner's stderr excerpt, a scout's unknown domains in
+    the coverage record, and a probe's detail.
+  - **A read that was already cut keeps nothing of the unit the cut went through:** the line,
+    or with no line break near the cut the quoted string, or the word. That is the rule for a
+    scanner capture stopped at its size cap, a stderr drain that keeps its last megabyte, a
+    phase child's captured output, and a refused reply over 4 MiB. A private key the cut split
+    is dropped from either side.
+  - **The guard hooks have no redactor,** by design, so where a hook bounds a denied call's
+    arguments or its own reason it applies the same rule, and the ledger redacts what the hook
+    left. The ledger now redacts every value of a denial row, whatever the host calls the
+    arguments; it redacted `tool_input` only.
+  - **Two prompts change for a claim that holds a credential.** The advisor is handed a
+    claim's description, category and override reason redacted, as the report shows them, and
+    the reviewer is handed scanner hits redacted. A claim's id and location are untouched: the
+    advisor is matched by the first and opens the file the second names.
+  - Messages that printed outside text as it came are redacted: a failed entry's error on the
+    loop's stderr, the usage collector's notes, an ingest error, a capture that could not be
+    run, and a scanner's unmapped warning type.
+  - **Limits.** `guard-denials.jsonl`, the hooks' own file in the run folder, holds a reason as
+    the hook wrote it, since the hook cannot redact; the ledger's copy is redacted. A cut run
+    of more than 64 KiB with no line break, quote or blank in it is kept as cut.
 - **`--severity` and `--max-verify` read the severity a finding is published at (#3880,
   #3878).** Both read the severity its reviewer claimed, before the override rules moved it. A
   reviewer's finding filed below its code's default is published at the default: with no valid

@@ -374,6 +374,89 @@ def redact_diagnostic(text, limit: int, *, tail: bool = False) -> str:
     return out[-limit:] if tail else out[:limit]
 
 
+#: How far from a cut `whole_units` looks for a line break, a quote or a blank.
+EDGE_WINDOW = 64 * 1024
+
+
+def whole_units(text, *, lost_head=False, lost_tail=False, window=EDGE_WINDOW):
+    """`text` with nothing kept of the unit a cut went through: for what a bounded
+    read ALREADY cut, when the rest is gone and cannot be redacted first.
+
+    `redact_before_cut` is the rule wherever the whole text is at hand. A capture
+    that stops at its cap, or a drain that keeps its last megabyte, has only one
+    side of the cut, and a credential the cut split is a fragment no pattern knows.
+    So the fragment is dropped with the unit it is in, the nearest that exists
+    within `window` characters of the cut:
+
+    1. the LINE. Every pattern but the private-key block lies within one line.
+    2. with no line break that near, the QUOTED STRING: back to the last quote.
+       A compact one-line JSON document is cut inside a string value.
+    3. with no quote either, the WORD: back to the last blank.
+
+    With none of the three in the window the text is kept as cut. That is one
+    unbroken run of over 64 KiB, which is no credential this module knows.
+
+    `lost_tail`: the end was cut off, and the last unit goes. `lost_head`: the start
+    was, and the first goes. For `str` or `bytes`; a private-key block the cut split
+    is `redact_cut`'s to drop, which needs the redactor.
+
+    VENDORED, with `_cut_unit`, into `guard_rules.py` (which may import nothing
+    under `scripts`), byte for byte, and pinned by a test."""
+    if lost_tail:
+        text = text[:_cut_unit(text, window, last=True)]
+    if lost_head:
+        text = text[_cut_unit(text, window, last=False):]
+    return text
+
+
+def _cut_unit(text, window, last):
+    """Where the unit at one end of `text` begins (`last`) or ends (not `last`), as
+    an index to cut at; the end itself when no boundary is within `window`."""
+    is_bytes = isinstance(text, bytes)
+    line, quotes, blanks = ((b"\n", (b'"', b"'"), (b" ", b"\t", b"\r"))
+                            if is_bytes else ("\n", ('"', "'"), (" ", "\t", "\r")))
+    size = len(text)
+    lo, hi = (max(0, size - window), size) if last else (0, min(size, window))
+    for marks in ((line,), quotes, blanks):
+        found = [i for i in ((text.rfind(m, lo, hi) if last else text.find(m, lo, hi))
+                             for m in marks) if i != -1]
+        if found:
+            return (max(found) if last else min(found)) + 1
+    return size if last else 0
+
+
+_PEM_BEGIN_BYTES = re.compile(_PEM_BEGIN.encode())
+_PEM_END_BYTES = re.compile(_PEM_END.encode())
+
+
+def after_a_lost_head(text):
+    """`text`, whose start a bounded read dropped, from where it may be kept: past
+    the unit the cut went through (`whole_units`), and past a private key whose
+    header went with the start. An END line with no BEGIN before it is the tail of a
+    key, and no pattern masks a key by its tail. For `str` or `bytes`, and no
+    redactor: what is returned is still to be redacted, and now can be."""
+    text = whole_units(text, lost_head=True)
+    begin, end = ((_PEM_BEGIN_BYTES, _PEM_END_BYTES) if isinstance(text, bytes)
+                  else (_PEM_BEGIN_RE, _PEM_END_RE))
+    closing = end.search(text)
+    opening = begin.search(text)
+    if closing is not None and (opening is None or closing.start() < opening.start()):
+        text = text[closing.end():]
+    return text
+
+
+def redact_cut(text, *, lost_head=False, lost_tail=False) -> str:
+    """What may be kept, redacted, of a text a bounded read already cut.
+
+    Nothing of the unit a cut went through (`whole_units`, `after_a_lost_head`), so
+    no pattern is asked about a fragment; then `redact_before_cut`, which also drops
+    a private-key header whose END the cut took."""
+    text = str(text or "")
+    if lost_head:
+        text = after_a_lost_head(text)
+    return redact_before_cut(whole_units(text, lost_tail=lost_tail))
+
+
 def redact_tree(obj, _key=None):
     """Return a copy of a JSON-ish structure with every string LEAF redacted.
 
@@ -472,6 +555,11 @@ def _safe_reply(text):
     exactly filled the cap claimed a truncation that never happened.
     """
     scanned = _cut(text, REDACT_CAP)
+    if scanned != text:
+        # The pre-cut is a cut before the redactor: what it split is a fragment at
+        # the very end of `scanned`, which is kept only when the 4 MiB redact down
+        # to under the cap. Nothing of that last unit is kept (`whole_units`).
+        scanned = whole_units(scanned, lost_tail=True)
     redacted = redact_tree(scanned)
     kept = _cut(redacted, REJECTED_CAP)
     dangling = [m for m in _DANGLING_PEM.finditer(kept)

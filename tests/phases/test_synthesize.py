@@ -186,6 +186,17 @@ class TestHostUsageCollection(unittest.TestCase):
         self.assertEqual("driver: usage collection failed (rc 2): %s; meta.cost.tokens stays "
                          "null\n" % reason.strip(), buf.getvalue())
 
+    def test_what_the_collector_says_is_redacted_before_it_is_forwarded(self):
+        # The collector reads transcripts, and its notes can quote one.
+        key = "ghp_" + "Q" * 40
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch("scripts.phases.child._run_child") as run, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            write_host_evidence(d, _UL_PROVEN)
+            run.return_value = mock.Mock(returncode=0, stderr="collect-usage: saw %s\n" % key)
+            synthesize._collect_host_usage(d, self._manifest())
+        self.assertEqual("collect-usage: saw [REDACTED_TOKEN]\n", err.getvalue())
+
     def test_successful_collection_forwards_the_collectors_disclosure(self):
         disclosure = "collect-usage: dropped input; reported total is a FLOOR\n"
         with tempfile.TemporaryDirectory() as d, \

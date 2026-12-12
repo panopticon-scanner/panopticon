@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
+from scripts import redact
 from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, json_payload,
                                 target_root_cv)
 from scripts.tools.sarif_utils import (
@@ -1079,7 +1080,8 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             with open(path, "rb") as fh:
                 raw = fh.read(MAX_TOOL_OUTPUT_BYTES + 1)
         except OSError as e:
-            print("ingest skip %s: %s" % (path, e), file=sys.stderr)
+            print("ingest skip %s: %s" % (path, redact.redact_before_cut(str(e))),
+                  file=sys.stderr)
             dispositions[tool] = {"status": "failed", "findings": 0,
                                   "reason": "unparseable: %s"
                                   % (str(e).splitlines() or [""])[0]}
@@ -1131,7 +1133,9 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             elif hook is None:
                 parsed = adapter.parse(raw, group)
         except Exception as e:  # noqa: BLE001 - tolerant by design
-            print("ingest error %s: %s" % (path, e), file=sys.stderr)
+            # A parser's error can quote the scanner output it could not read.
+            print("ingest error %s: %s" % (path, redact.redact_before_cut(str(e))),
+                  file=sys.stderr)
             dispositions[tool] = {"status": "failed", "findings": 0,
                                   "reason": "unparseable: %s"
                                   % (str(e).splitlines() or [""])[0]}

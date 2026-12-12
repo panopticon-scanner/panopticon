@@ -22,7 +22,7 @@ import tempfile
 import tomllib
 
 from scripts import (dispatch, hosts, kimi_toml, model_resolver, read_guard_hook,
-                     safe_glob, write_guard_hook)
+                     redact, safe_glob, write_guard_hook)
 from scripts.runners import children, kimi_home
 
 from . import common
@@ -369,8 +369,9 @@ def _kimi_home_arms_and_validates(runner=None):
         return None, common.failure_detail(
             exc, "`kimi doctor` could not run over the per-run home")
     if proc.returncode != 0 or "OK config.toml" not in (proc.stdout or ""):
-        return False, ("kimi doctor rejected the generated per-run config: %s%s"
-                       % (proc.stdout or "", proc.stderr or ""))[:300]
+        return False, redact.redact_diagnostic(
+            "kimi doctor rejected the generated per-run config: %s%s"
+            % (proc.stdout or "", proc.stderr or ""), 300)
     return True, "%s, and kimi doctor validates it" % detail
 
 

@@ -468,7 +468,7 @@ class Runner(base.HostRunner):
                 # refuses such an entry before it ever gets here; this is the
                 # second wall, for any other caller.
                 raise RuntimeError(base.UNREGISTERED_AGENT
-                                   % redact.redact(str(entry.get("agent"))[:200]))
+                                   % redact.redact_diagnostic(str(entry.get("agent")), 200))
             cmd.append("--agent-file=%s" % shell)
         if alias:
             cmd += ["-m", alias]
@@ -547,7 +547,7 @@ class Runner(base.HostRunner):
                     entry_id, "entry's enforcement shell resolves outside the registered "
                     "shell directory %s: %r"
                     % (hosts.spec(self.host).registration_dir,
-                       redact.redact(str(entry.get("agent"))[:200])))
+                       redact.redact_diagnostic(str(entry.get("agent")), 200)))
             if not os.path.isfile(shell):
                 return base.RunResult.refused(
                     entry_id, "enforcement shell not registered at %s "

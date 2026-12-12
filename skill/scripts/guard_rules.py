@@ -918,6 +918,70 @@ def resolve_policy_path(env_name, argv_path, filename):
 # hook leaves its own reason beside the policy file, for `Ledger.record` to join by `tool_use_id`.
 # Nothing else reads this file: no done predicate, no tally. A launched agent reaches it through no
 # grant: its read scope is exact files, and its write grant is its own out_file.
+# --- VENDORED from redact.py: `EDGE_WINDOW`, `whole_units` and `_cut_unit`, byte for
+# byte, pinned in tests/tools/test_redact_before_cut.py. This module may import nothing under
+# `scripts`, so a hook has no redactor: what it writes is redacted later, by the
+# ledger, and a redactor can only mask a credential that is whole. So where a hook
+# bounds a value it keeps nothing of the unit its cut went through (`cut_to`).
+EDGE_WINDOW = 64 * 1024
+
+
+def whole_units(text, *, lost_head=False, lost_tail=False, window=EDGE_WINDOW):
+    """`text` with nothing kept of the unit a cut went through: for what a bounded
+    read ALREADY cut, when the rest is gone and cannot be redacted first.
+
+    `redact_before_cut` is the rule wherever the whole text is at hand. A capture
+    that stops at its cap, or a drain that keeps its last megabyte, has only one
+    side of the cut, and a credential the cut split is a fragment no pattern knows.
+    So the fragment is dropped with the unit it is in, the nearest that exists
+    within `window` characters of the cut:
+
+    1. the LINE. Every pattern but the private-key block lies within one line.
+    2. with no line break that near, the QUOTED STRING: back to the last quote.
+       A compact one-line JSON document is cut inside a string value.
+    3. with no quote either, the WORD: back to the last blank.
+
+    With none of the three in the window the text is kept as cut. That is one
+    unbroken run of over 64 KiB, which is no credential this module knows.
+
+    `lost_tail`: the end was cut off, and the last unit goes. `lost_head`: the start
+    was, and the first goes. For `str` or `bytes`; a private-key block the cut split
+    is `redact_cut`'s to drop, which needs the redactor.
+
+    VENDORED, with `_cut_unit`, into `guard_rules.py` (which may import nothing
+    under `scripts`), byte for byte, and pinned by a test."""
+    if lost_tail:
+        text = text[:_cut_unit(text, window, last=True)]
+    if lost_head:
+        text = text[_cut_unit(text, window, last=False):]
+    return text
+
+
+def _cut_unit(text, window, last):
+    """Where the unit at one end of `text` begins (`last`) or ends (not `last`), as
+    an index to cut at; the end itself when no boundary is within `window`."""
+    is_bytes = isinstance(text, bytes)
+    line, quotes, blanks = ((b"\n", (b'"', b"'"), (b" ", b"\t", b"\r"))
+                            if is_bytes else ("\n", ('"', "'"), (" ", "\t", "\r")))
+    size = len(text)
+    lo, hi = (max(0, size - window), size) if last else (0, min(size, window))
+    for marks in ((line,), quotes, blanks):
+        found = [i for i in ((text.rfind(m, lo, hi) if last else text.find(m, lo, hi))
+                             for m in marks) if i != -1]
+        if found:
+            return (max(found) if last else min(found)) + 1
+    return size if last else 0
+
+
+def cut_to(text, cap):
+    """`text` cut to `cap` characters, with nothing kept of the line, the quoted
+    string or the word the cut went through (`whole_units`). A text that fits is
+    returned as it is."""
+    if len(text) <= cap:
+        return text
+    return whole_units(text[:cap], lost_tail=True)
+
+
 DENIALS_FILE = "guard-denials.jsonl"
 DENIALS_CAP = 4 * 1024 * 1024         # one looping agent must not fill the run folder
 DENIAL_REASON_CAP = 400
@@ -959,7 +1023,7 @@ def record_denial(policy_path, payload, reason):
             return
         line = json.dumps({"tool_use_id": tool_use_id[:_DENIAL_ID_CAP],
                            "tool_name": str(payload.get("tool_name"))[:_DENIAL_ID_CAP],
-                           "reason": str(reason)[:DENIAL_REASON_CAP]}) + "\n"
+                           "reason": cut_to(str(reason), DENIAL_REASON_CAP)}) + "\n"
         writer = threading.Thread(target=_append_denial_quietly, daemon=True,
                                   args=(os.path.join(run_dir, DENIALS_FILE), line.encode()))
         writer.start()

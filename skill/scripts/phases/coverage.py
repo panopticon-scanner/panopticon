@@ -10,6 +10,7 @@ import scripts.groups_schema as groups_schema
 # read the same function or a run can refuse itself.
 import scripts.loop_batch as loop_batch
 import scripts.plan_contract as plan_contract
+import scripts.redact as redact
 import scripts.repo_config as repo_config
 import scripts.run_tools as run_tools
 from scripts import read_guard_hook
@@ -420,7 +421,8 @@ def coverage_execute(review_root, manifest):
             "floor": disclosure["floor"],
             "excluded": disclosure["excluded"],
             "scout_added": disclosure["scout_added"],   # new domains, exclude-netted
-            "scout_invalid": [d[:_MAX_SCOUT_INVALID_CHARS]
+            # A scout's own words, redacted whole and then cut.
+            "scout_invalid": [redact.redact_diagnostic(d, _MAX_SCOUT_INVALID_CHARS)
                               for d in scout_invalid[:_MAX_SCOUT_INVALID]],
             "global_floor_suppressed": sorted(          # #5.0-19: surface absent
                 coverage_model.GLOBAL_FLOOR - gated_floor),   # -- or, when

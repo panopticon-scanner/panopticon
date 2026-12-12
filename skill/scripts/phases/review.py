@@ -6,6 +6,7 @@ import os
 import shlex
 
 import scripts.dispatch as dispatch
+import scripts.redact as redact
 import scripts.evidence as evidence
 import scripts.ingest_tools as ingest_tools
 # #1720: ONE owner for the enforcement posture -- the loop re-derives it
@@ -391,8 +392,13 @@ def _hit_text(value, cap):
     arrive in `rule_id` and `category`), then collapse, then cut with the cut
     MARKED, so a truncated line cannot read as a complete one. Empty is `?`,
     the same unknown the columns already used.
+
+    Redacted whole before either cut (`redact.redact_before_cut`): the report shows
+    a scanner's text redacted, and this showed it as written, cut twice. The
+    redactor is one linear pass and builds no copy the size of the escape's.
     """
-    text = " ".join(runio._prompt_safe(str(value or "")[:8 * cap]).split())
+    text = " ".join(runio._prompt_safe(
+        redact.redact_before_cut(str(value or ""))[:8 * cap]).split())
     return (text[:cap] + "…") if len(text) > cap else (text or "?")
 
 _INGESTED_TOOL_DISPOSITIONS: dict[tuple[object, ...], dict] = {}

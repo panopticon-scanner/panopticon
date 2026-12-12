@@ -19,6 +19,7 @@ import scripts.score_gate as score_gate
 # read the same function or a run can refuse itself.
 import scripts.loop_batch as loop_batch
 import scripts.prompt_budget as prompt_budget
+import scripts.redact as redact
 from scripts import read_guard_hook
 from . import budget
 from . import engine
@@ -415,8 +416,12 @@ def _capped_description(description):
     The advisor re-reads the cited code either way; what a truncated tail costs
     it is context, not the ability to adjudicate. Saying so in-band matters --
     an advisor that cannot see the cut would treat a severed sentence as the
-    reviewer's whole argument."""
-    text = str(description or "")
+    reviewer's whole argument.
+
+    Redacted whole, and then cut (`redact.redact_before_cut`). The report shows this
+    text redacted; the prompt showed it as written, and cut through whatever stood
+    at the cap. The advisor is handed what the report will say."""
+    text = redact.redact_before_cut(str(description or ""))
     if len(text) <= _CLAIM_DESC_CAP:
         return text
     return ("%s\n\n[truncated: %d of %d characters shown. Read the cited "
@@ -435,9 +440,13 @@ def _render_findings(review_root, cell):
     the derived backup file list, never this channel."""
     slim = []
     for f in cell:
+        # A reviewer's free text is redacted as the report redacts it: the title
+        # (at load), the description, the category and the override's own words.
+        # The id, the code and the LOCATION are not text to read: the advisor is
+        # matched by the first and opens the file the last names.
         claim = {"id": f["id"], "code": f.get("code"), "severity": f["severity"],
                  "title": runio.capped_title(f["title"]),
-                 "category": f.get("category"),
+                 "category": redact.redact_tree(f.get("category")),
                  "location": claim_scope.confine_claim_location(
                      review_root, f.get("location")),
                  "description": _capped_description(f.get("description", ""))}
@@ -446,10 +455,10 @@ def _render_findings(review_root, cell):
             # The advisor needs the exact catalog-rung citation to grade it.
             # Carry only the public override contract, never arbitrary nested
             # agent keys that happen to sit beside it.
-            claim["severity_override"] = {
+            claim["severity_override"] = redact.redact_tree({
                 key: override[key] for key in ("from", "to", "reason", "rung")
                 if key in override
-            }
+            })
         slim.append(claim)
     return json.dumps(slim, indent=2)
 

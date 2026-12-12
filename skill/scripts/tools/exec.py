@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 
+from scripts import redact
 from .base import (MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_STDERR_BYTES,
                    OUTPUT_WATCH_INTERVAL, _drain, _kill_process_tree,
                    _output_size, _raise_if_output_capped, read_capped)
@@ -35,6 +36,7 @@ def drain_stderr_async(proc, cap=MAX_TOOL_STDERR_BYTES, on_chunk=None):
     """
     chunks: collections.deque[bytes] = collections.deque()
     kept = [0]
+    dropped = [False]
 
     def _pump():
         try:
@@ -48,6 +50,7 @@ def drain_stderr_async(proc, cap=MAX_TOOL_STDERR_BYTES, on_chunk=None):
                 kept[0] += len(chunk)
                 while kept[0] > cap and len(chunks) > 1:
                     kept[0] -= len(chunks.popleft())
+                    dropped[0] = True
         except Exception:
             pass
 
@@ -57,7 +60,14 @@ def drain_stderr_async(proc, cap=MAX_TOOL_STDERR_BYTES, on_chunk=None):
 
     def join(timeout=2.0):
         thread.join(timeout)
-        return b"".join(chunks)
+        data = b"".join(chunks)
+        if dropped[0]:
+            # What is kept starts where a read happened to end. A token that read
+            # split is a fragment no redactor knows, and every caller redacts this
+            # afterwards: nothing is kept of the line the cut went through, or of a
+            # private key whose header went with the head (`redact.after_a_lost_head`).
+            data = redact.after_a_lost_head(data)
+        return data
 
     return join
 
@@ -225,7 +235,11 @@ def run_tool(cmd, timeout, ok_codes=(0, 1), capture_stderr=False,
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
 
     if rc not in ok_codes:
-        excerpt = (stderr or b"")[-1000:].decode("utf-8", errors="replace").strip()
+        # Redacted whole and then cut: the last 1,000 characters of a scanner's
+        # stderr are printed here on every path, and only the controller's is
+        # redacted again.
+        excerpt = redact.redact_diagnostic(
+            (stderr or b"").decode("utf-8", errors="replace"), 1000, tail=True).strip()
         details = f": {excerpt}" if excerpt else ""
         print(f"tool {cmd[0]} exited {rc}{details}", file=sys.stderr)
 
