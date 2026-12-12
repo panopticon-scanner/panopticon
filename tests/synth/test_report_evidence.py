@@ -1015,6 +1015,27 @@ class TestAConfirmedFindingIsNotAbsorbed(unittest.TestCase):
         self.assertEqual([e["queue_id"] for e in queue], [fp, "q-crit", fp + "-1"])
         self.assertIs(queue[-1]["finding"], high)
 
+    def test_a_restored_members_priority_is_read_on_the_runs_catalog(self):
+        # #3878: the entry a member comes back under carries the triage tier the
+        # queue would have given it, on the severity it is published at. `SEC-A2A`
+        # filed LOW is published CRITICAL: tier 1, and not a LOW's 6.
+        import scripts.ocrdb as ocrdb
+        from scripts.synth import verdicts as verdicts_mod
+        member, crit = _agentic(fid="AG-L", sev="LOW", title="raised"), _agentic(**self.CRIT)
+        member["code"] = "SEC-A2A"
+        run = report_mod.RunConfig(target="t", fail_on="high", timestamp="2026-10-20T00:00:00Z")
+        for published, tier in ((verdicts_mod.Published(run, None, ocrdb.load_bundle()), 1),
+                                (None, 6)):
+            with self.subTest(published=published is not None):
+                crit[corroborate_mod.ABSORBED_FIELD] = [member]
+                queue = [{"queue_id": "q-crit", "priority": 0, "finding": crit}]
+                fs = findings_mod.FindingSet(findings=[], verdict_bundles={"AG-L": [
+                    {"finding_id": "AG-L", "verdict": "CONFIRMED", "reasoning": "r",
+                     "stage": "primary"}]})
+                verdicts_mod.restore_confirmed(fs, [crit], queue, published=published)
+                self.assertIs(queue[-1]["finding"], member)
+                self.assertEqual(tier, queue[-1]["priority"])
+
     def test_the_carrier_never_reaches_an_artifact(self):
         survivors = corroborate_mod.dedupe([_agentic(**self.HIGH), _agentic(**self.CRIT)])
         self.assertEqual([m["id"] for m in only(survivors)[corroborate_mod.ABSORBED_FIELD]], ["AG-H"])

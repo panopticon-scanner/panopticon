@@ -466,7 +466,9 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
                 continue        # this claim is in the report on this verdict already
             findings.append(member)
             back.append(member)
-            queue.append(_returning_entry(member, fp, queue, taken))
+            # (The catalog the run handed in; with none handed, as claimed.)
+            queue.append(_returning_entry(
+                member, fp, queue, taken, None if bundle is corroborate_mod.LOAD else bundle))
         _part_the_pair(survivor, absorbed, back)
         # #3786: a member that comes back brings its own lines, so whoever carried
         # them for it gives them up and one hit is not shown on two rows.
@@ -479,13 +481,16 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             _weigh_the_group(survivor, absorbed, back, weights, stands_for)
 
 
-def _returning_entry(member, key, queue, taken):
+def _returning_entry(member, key, queue, taken, bundle=None):
     """The queue entry of a member that comes back as its own finding.
 
     #3773: an advisory comes back under its GROUP's id, the one its survivor was
     asked about under: it is answered by that entry's answer, and gets no ordinal. Any
-    other finding gets its fingerprint, with the first free ordinal."""
-    entry = {"priority": evidence_mod.triage_priority(member), "finding": member}
+    other finding gets its fingerprint, with the first free ordinal. Its `priority`
+    is read as the queue reads one: on the severity that would be published,
+    against `bundle` (#3878)."""
+    entry = {"priority": evidence_mod.triage_priority(
+        member, codes_mod.severity_after_discipline(member, bundle)), "finding": member}
     if advisory_groups.group_of(member) is not None:
         slot = next((e for e in queue if e["queue_id"] == key and "covers" in e), None)
         own = str(member.get("id"))

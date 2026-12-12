@@ -1322,6 +1322,19 @@ class TestTheSeverityFloorReadsThePublishedSeverity(unittest.TestCase):
                                  report["meta"]["coverage"]["severity_floor"])
                 self.assertEqual([], report_mod.validate_report(report)[0])
 
+    def test_a_claim_the_floor_leaves_out_cannot_fail_a_gate_set_below_the_floor(self):
+        """What follows from the last test, and the CHANGELOG says it. `COD-A1A` filed
+        CRITICAL is published MEDIUM, confirmed. Under `--severity high --fail-on
+        medium` it was in the report and failed the gate; left out, it cannot, as no
+        other finding published MEDIUM could under that floor."""
+        for floor, gate, shown in (("high", "PASS", []), ("medium", "FAIL", ["MEDIUM"])):
+            with self.subTest(floor=floor):
+                report, _asked = self._drive("COD-A1A", "CRITICAL", self.CONFIRMED,
+                                             self._with_ranges(), "medium",
+                                             flags=("--severity", floor))
+                self.assertEqual(shown, [f["severity"] for f in report["findings"]])
+                self.assertEqual(gate, report["summary"]["gate"])
+
     def test_with_no_floor_the_report_says_there_was_none(self):
         report, _asked = self._drive("COD-A1A", "CRITICAL", self.CONFIRMED, self._with_ranges())
         self.assertEqual(["MEDIUM"], [f["severity"] for f in report["findings"]])
@@ -1407,6 +1420,61 @@ class TestTheVerifyCapCutsFromTheBottomOfWhatIsPublished(unittest.TestCase):
         self.assertEqual({"the claim": ("MEDIUM", "unverified"),
                           "claim 2": ("HIGH", "advisor_confirmed")}, shown)
         self.assertEqual(((1, 0), "FAIL"), (cut, gate))
+
+    def test_a_corroborated_high_does_not_take_a_criticals_slot(self):
+        """The seat's M1 on this change. The queue's own triage order put a
+        corroborated or reinforced HIGH ahead of an uncorroborated CRITICAL. With the
+        published severity read, a claim filed INFO reaches that rank: two cells file
+        `TST-A1A` at INFO with an empty override, two lines apart. Each is published
+        HIGH and each corroborates the other, so under `--max-verify 2` they took both
+        slots and a CRITICAL its advisors would confirm was cut: INCONCLUSIVE, where
+        the run as it was before FAILs. The queue compares the published severity
+        first, and keeps its triage order among claims published at one severity."""
+        files = {"src/app.py": "def f():\n    return 1\n\n\ndef g():\n    return 2\n",
+                 "src/other.py": "def h():\n    return 3\n"}
+        self._repo = lambda: make_git_repo(
+            test_case=self, files=files, branch="main", user_email="t@t", user_name="t",
+            groups_yml="groups:\n  Core:\n    match: ['src/**']\n    panels: [COD]\n")
+
+        def claim(domain, code, severity, title, where, line, override=ABSENT):
+            filed = {"domain": domain, "code": code, "severity": severity, "title": title,
+                     "description": title, "source_role": "domain_panel",
+                     "location": {"file": where, "line_start": line}}
+            if override is not ABSENT:
+                filed["severity_override"] = override
+            return filed
+
+        def land(root, *_claim):
+            """The first cell files a corroborated claim and the CRITICAL; the second
+            cell files the claim that corroborates the first."""
+            req = runio._load_json(runio._pano(root, "dispatch-request.json"))
+            if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
+                return False
+            run_id = run_manifest.load_manifest(root)["run_id"]
+            self.assertGreaterEqual(len(req["entries"]), 2)
+            for i, entry in enumerate(req["entries"]):
+                group, domain = os.path.basename(entry["out_file"])[len("findings-"):-len(".json")].rsplit("-", 1)
+                claims = {0: [claim(domain, "TST-A1A", "INFO", "untested one", "src/app.py", 1, {}),
+                              claim(domain, "SEC-A2A", "CRITICAL", "the critical", "src/other.py", 1)],
+                          1: [claim(domain, "TST-A1A", "INFO", "untested two", "src/app.py", 2, {})]
+                          }.get(i, [])
+                runio._write_json(entry["out_file"], {"findings": claims, "_panopticon": {
+                    "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
+            return True
+        self._land_claim = land
+        report, _asked = self._drive("-", "-", self.CONFIRMED, self._with_ranges(), "high",
+                                     flags=("--max-verify", "2"))
+        shown = {f["title"]: (f["severity"], f["evidence"]["status"], bool(f.get("corroborated")))
+                 for f in report["findings"]}
+        self.assertEqual(("CRITICAL", "advisor_confirmed", False), shown["the critical"])
+        # Of the two corroborated claims one has the other slot and one is cut, and
+        # stays as the other panel left it.
+        self.assertEqual({True}, {shown[title][2] for title in ("untested one", "untested two")})
+        self.assertEqual(["advisor_confirmed", "corroborated"],
+                         sorted(shown[title][1] for title in ("untested one", "untested two")))
+        counts = report["meta"]["coverage"]["verdicts"]
+        self.assertEqual((1, 1, "FAIL"), (counts["cut"], counts["cut_at_gate_level"],
+                                          report["summary"]["gate"]))
 
     def test_with_no_cap_both_are_verified_as_before(self):
         shown, cut, gate = self._capped(("SEC-A1A", "HIGH", ABSENT), ("SEC-A2A", "LOW", ABSENT),

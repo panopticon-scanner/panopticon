@@ -790,7 +790,12 @@ def above_severity_floor(findings, severity, bundle):
     - The other way about, a claim filed at or above the floor that the discipline
       lowers to below it was in the report, under the floor. It is left out now, as
       any other finding published there is.
-    A scanner's finding is published as it was reported, so nothing changes for one.
+    The override discipline does not move a scanner's finding, so nothing changes
+    for one. The floor reads the severity BEFORE the two later caps
+    (`synth/severity_cap.py`, #3231), which lower to MEDIUM an unverified heuristic
+    scanner HIGH or CRITICAL and an unwitnessed `TST-A1*` HIGH: each needs the
+    evidence status, which is not known here. So a finding one of them lowers is in a
+    report under a floor of HIGH, as a MEDIUM, as it was.
 
     Case-blind, as the flag is (`type=str.lower`). A level that is not one raises
     `ValueError`: argparse constrains the flag, and the driver's manifest holds what

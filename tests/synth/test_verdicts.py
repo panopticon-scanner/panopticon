@@ -67,6 +67,17 @@ class EmitVerifyQueueTest(unittest.TestCase):
                 self.assertEqual(1, queue["cut_by_max_verify"])
                 self.assertEqual(expected_reads, len(reads))
 
+    def test_a_returning_members_priority_is_read_on_the_published_severity(self):
+        """A member that comes back as its own finding is queued as the queue would
+        have queued it: `SEC-A2A` filed LOW is published CRITICAL, tier 1, not the
+        tier of a LOW."""
+        import scripts.ocrdb as ocrdb
+        raised = _make_finding(severity="LOW", id="CD-002", title="raised", code="SEC-A2A")
+        for bundle, tier in ((ocrdb.load_bundle(), 1), (None, 6)):
+            entry = verdicts_mod._returning_entry(raised, "fp", [], set(), bundle)
+            self.assertEqual((tier, raised), (entry["priority"], entry["finding"]))
+        self.assertEqual(6, verdicts_mod._returning_entry(raised, "fp", [], set())["priority"])
+
     def test_does_not_mutate_the_findings(self):
         f = _make_finding(severity="HIGH", id="CD-007")
         before = json.dumps(f, sort_keys=True)

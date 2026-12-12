@@ -22,7 +22,7 @@ import scripts.evidence as evidence_mod
 import scripts.tools.base as tool_base
 
 from tests.synth.helpers import DEFAULT_TIMESTAMP, _chdir, _make_finding, _cli_args
-from tests._test_helpers import first, only
+from tests._test_helpers import first, only, shipped_catalog_with_ranges_stripped
 
 
 class TestFindingIdShape(unittest.TestCase):
@@ -1912,6 +1912,22 @@ class TestThePreparedList(unittest.TestCase):
         doc = _make_finding(title="t", code="SEC-A2A", severity="INFO",
                             **{findings_mod.DOC_TREE_FIELD: True})
         self.assertEqual([], findings_mod.above_severity_floor([doc], "medium", bundle))
+
+    def test_the_floor_reads_the_severity_after_the_domain_ceiling_too(self):
+        """The published severity is the whole of `severity_after_discipline`: the
+        range rule and then the domain ceiling (#3754). On a catalog with no ranges a
+        TST claim at CRITICAL with a reason keeps CRITICAL under the range rule and is
+        published HIGH by the ceiling. Read before the ceiling, a floor of CRITICAL
+        kept a finding the report shows at HIGH."""
+        no_ranges = shipped_catalog_with_ranges_stripped()
+        claim = _make_finding(code="TST-A1B", severity="CRITICAL",
+                              severity_override={"reason": "it guards the release"})
+        self.assertEqual(("CRITICAL", "HIGH"),
+                         (codes_mod._within_range(claim, no_ranges),
+                          codes_mod.severity_after_discipline(claim, no_ranges)))
+        self.assertEqual(1, codes_mod.published_rank(claim, no_ranges))      # HIGH
+        self.assertEqual([], findings_mod.above_severity_floor([claim], "critical", no_ranges))
+        self.assertEqual([claim], findings_mod.above_severity_floor([claim], "high", no_ranges))
 
     def test_what_the_floor_left_out_is_counted(self):
         """#3880. `meta.coverage.severity_floor`: how many findings the floor left out,

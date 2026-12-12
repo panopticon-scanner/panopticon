@@ -8,6 +8,7 @@ import unittest
 import scripts.evidence as evidence
 import scripts.ocrdb as ocrdb
 import scripts.synth.codes as codes_mod
+from tests._test_helpers import shipped_catalog_with_ranges_stripped
 from scripts._version import __version__
 
 
@@ -204,6 +205,60 @@ class TestTheQueueRanksByThePublishedSeverity(unittest.TestCase):
         self.assertGreater(evidence.triage_priority(twin), 2)        # as the LOW it claims
         self.assertEqual(["raised and corroborated", "raised", "plain", "lowered"],
                          self.titles(self.bundle, findings=self.findings + [twin])[0])
+
+    def test_the_published_severity_is_compared_before_the_triage_tier(self):
+        """The review of #3882, M1. The triage tier put a corroborated HIGH (0) ahead
+        of an uncorroborated CRITICAL (1), so a cap could cut the CRITICAL. The tier
+        orders findings only among those published at one severity."""
+        critical = _finding("D-001", "CRITICAL", title="critical")
+        one, two = (dict(self.raised, id="E-00%d" % n, title="corroborated %d" % n,
+                         code="TST-A1A", severity="INFO", severity_override={},
+                         corroborated=True, location={"file": "app.py", "line_start": 50 + n})
+                    for n in (1, 2))
+        self.assertEqual(["HIGH", "HIGH"], [codes_mod.severity_after_discipline(f, self.bundle)
+                                            for f in (one, two)])
+        self.assertLess(evidence.triage_priority(one, "HIGH"), evidence.triage_priority(critical))
+        kept, cut = self.titles(self.bundle, 2, [one, two, critical])
+        self.assertEqual("critical", kept[0])
+        self.assertEqual(1, len(cut))
+        self.assertIn(cut[0], ("corroborated 1", "corroborated 2"))
+        # Among findings published at one severity the tier still leads.
+        plain_high = _finding("F-001", "HIGH", title="plain high",
+                              location={"file": "app.py", "line_start": 70})
+        order = self.titles(self.bundle, None, [plain_high, one, two, critical])[0]
+        self.assertEqual(("critical", {"corroborated 1", "corroborated 2"}, "plain high"),
+                         (order[0], set(order[1:3]), order[3]))
+        # As claimed too, with no catalog: a corroborated HIGH after a CRITICAL.
+        filed = [_finding("G-001", "HIGH", title="high, corroborated", corroborated=True),
+                 _finding("G-002", "CRITICAL", title="critical, alone",
+                          location={"file": "app.py", "line_start": 90})]
+        self.assertEqual(["critical, alone", "high, corroborated"], self.titles(None, None, filed)[0])
+
+    def test_an_entrys_priority_is_read_on_the_published_severity(self):
+        """`priority` in `verify-queue.json` is the triage tier, and it was computed on
+        the claimed severity while the order read the published one."""
+        twin = dict(self.raised, title="raised and corroborated", corroborated=True,
+                    location={"file": "app.py", "line_start": 40})
+        entries, _cut = evidence.verify_queue_and_cut(self.findings + [twin], None, self.bundle)
+        self.assertEqual({"raised and corroborated": 0, "raised": 1, "plain": 1, "lowered": 5},
+                         {e["finding"]["title"]: e["priority"] for e in entries})
+        entries, _cut = evidence.verify_queue_and_cut(self.findings + [twin], None, None)
+        self.assertEqual({"raised and corroborated": 6, "raised": 6, "plain": 1, "lowered": 1},
+                         {e["finding"]["title"]: e["priority"] for e in entries})
+
+    def test_the_queue_reads_the_severity_after_the_domain_ceiling_too(self):
+        """As the floor does (`tests/synth/test_findings.py`): on a catalog with no
+        ranges a TST claim at CRITICAL with a reason is published HIGH by the domain
+        ceiling, and ranks as a HIGH. Read before the ceiling it took a CRITICAL's
+        rank."""
+        no_ranges = shipped_catalog_with_ranges_stripped()
+        ceilinged = _finding("H-001", "CRITICAL", title="ceilinged", code="TST-A1B",
+                             severity_override={"reason": "it guards the release"})
+        high = _finding("H-002", "HIGH", title="a high", corroborated=True,
+                        location={"file": "app.py", "line_start": 80})
+        self.assertEqual("HIGH", codes_mod.severity_after_discipline(ceilinged, no_ranges))
+        # Both HIGH: the corroborated one leads. As a CRITICAL, `ceilinged` would.
+        self.assertEqual((["a high"], ["ceilinged"]), self.titles(no_ranges, 1, [ceilinged, high]))
 
     def test_the_order_moves_and_no_queue_id_does(self):
         """Each finding is still one slot under its own fingerprint, whatever the

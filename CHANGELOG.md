@@ -14,7 +14,9 @@
     the report, and it reads the published severity and nothing else. A claim filed at or above
     the floor that the rules lower to below it was in the report, under the floor: `COD-A1A`
     (default MEDIUM) filed CRITICAL with no rung is published MEDIUM, and was shown under
-    `--severity high`. It is left out now, as any other finding published MEDIUM is.
+    `--severity high`. It is left out now, as any other finding published MEDIUM is. A claim
+    the floor leaves out cannot fail a gate either, even one set below the floor: that claim,
+    confirmed, failed `--severity high --fail-on medium`, and the run passes now.
   - **The report counts what the floor left out,** which it never did:
     `meta.coverage.severity_floor` is `{level, left_out, claimed_at_or_above}`, and null with
     no floor. `left_out` is the findings published below the floor. `claimed_at_or_above` is
@@ -29,11 +31,17 @@
   - **A claim the rules lower no longer takes the slot of a higher one.** `COD-A1A` filed
     CRITICAL (published MEDIUM) took the only slot from a HIGH that both advisors would have
     confirmed: INCONCLUSIVE at `--fail-on high`, where the uncapped run fails.
+  - **The queue compares the published severity first.** It put a corroborated or reinforced
+    HIGH ahead of an uncorroborated CRITICAL, so a cap could cut the CRITICAL. Corroboration
+    now orders findings only among those published at one severity. An entry's `priority` in
+    `verify-queue.json` is read on the published severity too.
   - `meta.coverage.verdicts.cut_at_gate_level` counts by the same severity. A cut claim filed
     LOW and published CRITICAL was counted as below a gate at CRITICAL.
   - With neither flag a run publishes the same findings, at the same severities and with the
-    same verdicts; only the order of its verify queue moves. A scanner's finding is published
-    as it was reported, so neither flag reads one differently.
+    same verdicts; only the order of its verify queue moves.
+  - Both flags read the severity before the two later caps (#3231), which lower to MEDIUM an
+    unverified heuristic scanner HIGH or CRITICAL and an unwitnessed `TST-A1*` HIGH. The
+    override rules do not move a scanner's finding, so for one nothing here changes.
 - **`driver persist` and crash recovery name a catalog they cannot read (#3881).** Since #3875
   the check of a backup advisor's reply reads the OCRDb catalog. A catalog that could not be
   read, or was not there, ended `driver persist` in a Python traceback, and a `driver loop`
