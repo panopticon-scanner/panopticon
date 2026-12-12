@@ -21,6 +21,7 @@ import json
 
 import scripts.grouping_engine as grouping_engine
 import scripts.plan_contract as plan_contract
+import scripts.redact as redact
 import scripts.run_manifest as run_manifest
 import scripts.safe_write as safe_write
 import scripts.tolerant_json as tolerant_json
@@ -90,7 +91,10 @@ def _limitation_line(name, detail):
         return line
     head = "  - %s (" % name
     room = _LIMITATION_LINE - len(head) - len(_TRUNCATED) - 1   # the ")"
-    return head + (detail[:room] if room > 0 else "") + _TRUNCATED + ")"
+    # The detail is redacted whole, then trimmed (`redact.redact_diagnostic`, which
+    # gives "" for no room): a credential the trim split is no credential to a
+    # redactor that runs afterwards.
+    return head + redact.redact_diagnostic(detail, room) + _TRUNCATED + ")"
 
 
 def _limitations_clause(limitations, artifact=_FALLBACK_ARTIFACT):

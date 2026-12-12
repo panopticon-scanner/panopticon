@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Security: a target's names and a config's values are redacted before they are cut.** The
+  last five places with the order the entry below describes, cut and then redact. Each bounds
+  a text for a record the report or a run status carries, and the report's own redaction ran
+  after the cut: a scanner rule's name in the suppression tallies and its label in the repair
+  disclosure, a committed config's key or value recorded with a refusal, an app trace row's
+  reason, a readiness warning carried on each status, and a setup limitation's detail. Each
+  is redacted whole and then cut. A value that fits is as it was.
 - **Security: text is redacted before it is cut outside the report too.** #3864 made the
   report redact a value whole before bounding it, because a credential that a cut splits is a
   fragment no pattern recognises. The same order, cut and then redact, or cut and never redact,

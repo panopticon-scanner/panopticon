@@ -50,6 +50,7 @@ import scripts.host_disclosure as host_disclosure
 import scripts.inert as inert
 import scripts.hosts as hosts
 import scripts.plan_contract as plan_contract
+import scripts.redact as redact
 import scripts.repo_config as repo_config
 import scripts.run_manifest as run_manifest
 import scripts.safe_glob as safe_glob
@@ -155,15 +156,17 @@ def warnings(review_root):
 
     The artifact is in the run folder, and the host shows these to a person, so each
     line has its control and direction-override characters spelled out before it is
-    bounded: a row cannot carry a terminal sequence into the status."""
+    bounded: a row cannot carry a terminal sequence into the status. It is redacted
+    whole before that, since a check's detail can quote what a CLI said, and a
+    credential the bound split would be a fragment no later pass knows."""
     body = runio._load_json(runio._pano(review_root, READINESS))
     rows = body.get("checks") if isinstance(body, dict) else None
     found = []
     for row in rows if isinstance(rows, list) else []:
         if (isinstance(row, dict) and row.get("level") == "warn"
                 and isinstance(row.get("name"), str) and isinstance(row.get("detail"), str)):
-            found.append(inert.inert_spelling(
-                "[%s] %s" % (row["name"], row["detail"]))[:_WARNING_CHARS])
+            found.append(inert.inert_spelling(redact.redact_before_cut(
+                "[%s] %s" % (row["name"], row["detail"])))[:_WARNING_CHARS])
     return found[:_WARNINGS_MAX]
 
 
