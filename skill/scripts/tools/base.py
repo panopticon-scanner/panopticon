@@ -499,6 +499,7 @@ _NOT_ABOUT_A_CREDENTIAL = re.compile(
 # `authToken` is two words, and so is `tokenizerConfig`: a capital after a lower-case
 # letter or a digit starts one.
 _CAMEL_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_HUMP = "\x00"              # where a capital starts a word, while the list is applied
 
 
 def names_a_credential(text: Any) -> bool:
@@ -506,9 +507,16 @@ def names_a_credential(text: Any) -> bool:
 
     A listed word is taken out whole and what is left is searched, so it excuses
     only itself: `tokenizer password` still names a credential. It leaves a line
-    break behind, which no credential word spans."""
-    words = _CAMEL_HUMP.sub(" ", str(text))
-    return bool(_CREDENTIAL_WORDS.search(_NOT_ABOUT_A_CREDENTIAL.sub("\n", words)))
+    break behind, which no credential word spans.
+
+    A capital starts a word for the list, so `tokenizerConfig` is `tokenizer` and
+    `Config`. It does not end a credential word that is written with one: what is
+    left is searched with a space at each capital (`apiKey`, `privateKey`), and
+    again as it was written (`PassWord`, which the space would break in two)."""
+    humped = _CAMEL_HUMP.sub(_HUMP, str(text).replace(_HUMP, " "))
+    left = _NOT_ABOUT_A_CREDENTIAL.sub("\n", humped)
+    return bool(_CREDENTIAL_WORDS.search(left.replace(_HUMP, " "))
+                or _CREDENTIAL_WORDS.search(left.replace(_HUMP, "")))
 
 
 def about_a_credential(category: Any, title: Any, source: Any) -> bool:

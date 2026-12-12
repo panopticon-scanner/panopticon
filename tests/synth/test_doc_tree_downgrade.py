@@ -17,6 +17,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -349,10 +350,17 @@ class TestACredentialKeepsItsSeverity(_Tree):
                "Production passwordhash in guide",
                # A harmless word excuses only itself.
                "tokenizer password", "a secretary's token", "passwordless API key",
-               "an api keyring")
+               "an api keyring", "TokenizerPassword",
+               # A capital inside a credential word does not break it in two, as it
+               # does on main; and a capital between its two words joins them.
+               "PassWord", "passWord", "Leaked PassWord in the guide", "SecRet", "ToKen",
+               "CredEntials", "privateKey", "PrivateKey", "apiKEY")
         no = ("Tokenize the input", "tokenizerInput", "tokenizerConfig", "TokenizerV2",
               "passwordless login", "the secretary", "a credentialed scan",
               "a tokenizer, a secretary and a secretion", "TOKENIZER-based", "tokenizer_config",
+              # A listed word taken out leaves a gap: what stood either side of it does
+              # not close up into a credential word.
+              "apiTokenizerKey", "passTokenizerWord",
               "Live AWS access key", "keyboard", "", "quality")
         for text in yes:
             with self.subTest(names_one=text):
@@ -362,6 +370,30 @@ class TestACredentialKeepsItsSeverity(_Tree):
                 self.assertFalse(findings_mod.names_a_credential(text))
         # One list: the scanner builders ask the same words (#3864).
         self.assertIs(tool_base.names_a_credential, findings_mod.names_a_credential)
+
+    def test_what_main_counted_still_counts(self):
+        # The rule on main, before this PR: a credential word anywhere in the text.
+        # Whatever it counted still counts, however the word is cased and whatever is
+        # run together with it, unless the word is one of the listed ones.
+        on_main = re.compile(r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
+        credential_words = ("secret", "credential", "token", "password", "apikey", "api key",
+                            "api_key", "api-key", "private key", "private_key", "private-key")
+        checked = 0
+        for word in credential_words:
+            casings = {word, word.upper(), word.capitalize()}
+            # A capital at each place inside it: `pAssword`, `paSsword`, `passWord`.
+            casings.update(word[:at] + word[at].upper() + word[at + 1:] for at in range(1, len(word)))
+            for cased in sorted(casings):
+                for before in ("", "x", "X", "my", "aws_", "db", "the "):
+                    for after in ("", "s", "x", "X", "1", "hash", "Value", "_id", " here"):
+                        text = before + cased + after
+                        if any(part.lower() in self.HARMLESS for part in re.split(r"[^A-Za-z0-9]+", text)):
+                            continue
+                        self.assertTrue(on_main.search(text), text)
+                        checked += 1
+                        if not findings_mod.names_a_credential(text):
+                            self.fail("main counted %r and this does not" % text)
+        self.assertGreater(checked, 5000)
 
     def test_every_listed_word_is_harmless_in_any_case(self):
         for word in self.HARMLESS:
@@ -391,7 +423,9 @@ class TestACredentialKeepsItsSeverity(_Tree):
         for name, bundle in _catalogs():
             for title in ("Hardcoded SECRETKEY in the deployment guide",
                           "Hardcoded secretkey in the deployment guide",
-                          "Production passwordhash in guide"):
+                          "Production passwordhash in guide",
+                          # And one this PR's capital-letter split had broken in two.
+                          "Leaked PassWord in the guide"):
                 with self.subTest(catalog=name, title=title):
                     exit_code, report, _ = self.synthesize(
                         bundle, _raw("SEC-A1A", "HIGH", title=title, category="security"))
