@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **agy's prompt budget is 176 KiB on macOS (#3871, part 1).** agy takes its prompt as one
+  command-line argument, and its budget was 96 KiB everywhere, from Linux's limit on one
+  argument (131,071 bytes). With the OCRDb 0.7.0 catalogue a COD prompt is about 95 KB before
+  its first claim, so most COD cells on agy would be refused as `prompt-too-large`.
+  - **agy cuts a long prompt itself, without an error.** Measured on macOS on 2026-12-11 with
+    `gemini-4-carbon`: a 520,142-byte prompt launched and the envelope said SUCCESS, but the
+    model was handed the first 191,985 bytes and then `<truncated 328562 bytes>`. The cut is at
+    192,000 bytes, and agy counts some text of its own against it. macOS's own limit, `ARG_MAX`
+    (1 MiB for the arguments and the environment together), is far above that.
+  - **So the budget for agy on macOS is 176 KiB (180,224 bytes),** 11,776 bytes under the cut.
+    Linux and every other platform keep 96 KiB, so on Linux those COD cells are still refused,
+    by name and without a launch, until the second part of #3871. A test holds every agy budget
+    under the cut.
+  - **Only agy moves.** kimi has not been measured past Linux's limit and keeps 96 KiB
+    everywhere. claude, codex and gemini read their prompt on stdin and are unchanged.
+  - **agy's budget is no longer the same on every platform,** as #3861 said every budget was.
+    On macOS an agy advisor cell that was cut below 25 claims a part to fit 96 KiB now gets
+    larger parts, up to 25. A cell's `part_size` is still recorded at its first dispatch and
+    kept, so a run resumed on the other platform cuts its parts where it did: parts sized on
+    Linux all launch on macOS, and a part sized on macOS that is over 96 KiB is refused on Linux
+    as `prompt-too-large`, which closes its cell until `--reset`.
+
 - **Under a doc tree a finding is INFO, and stays INFO (#3863).** The planning-doc policy
   (#487) publishes a non-secret code finding under `docs/*`, `specs/*`, `plans/*` or
   `--doc-paths` at INFO. The override and range rule ran after it, saw an INFO off the code's

@@ -801,11 +801,16 @@ on Claude hooks, and always uses the return-persist path.
   alone and `--reset` clears, so the cell is disclosed as any exhausted cell is and the run goes
   on; an entry of any other checkpoint ends the
   loop `error`, naming it. The budget is 1 MiB where the host CLI reads its prompt on stdin (claude,
-  codex, gemini) and 96 KiB where it is one command-line argument (kimi, agy; on Linux one argument holds
-  131,071 bytes, `MAX_ARG_STRLEN`, and macOS takes larger ones, but the budget is the same
-  everywhere). An advisor's claims are split into smaller, equal parts until each part's prompt
-  fits with about 3 KB to spare for a retry's note, so this is only reached when the menu and one
-  claim are over the budget. The size counted is the text as the host is handed it, and only the
+  codex, gemini). Where it is one command-line argument (kimi, agy) it is 96 KiB, since on Linux one
+  argument holds 131,071 bytes (`MAX_ARG_STRLEN`). agy on macOS is the exception, at 176 KiB
+  (#3871): macOS has no such limit, but agy itself cuts a prompt at 192,000 bytes and reports
+  success, so its budget stays under that cut on every platform. So an agy
+  run started on macOS and resumed on Linux can hold a part that Linux refuses; a cell's part size
+  is kept from its first dispatch. An advisor's claims are split into smaller, equal parts until
+  each part's prompt fits with about 3 KB to spare for a retry's note. So this is reached in two
+  cases: the menu and one claim are over the budget, or an agy cell was sized on macOS and the run
+  resumed on Linux, where a smaller split would have fitted but the part size is kept. The size
+  counted is the text as the host is handed it, and only the
   runner's own refusal ends the retries: a host that prints `prompt-too-large` itself failed a
   launch, and is retried like any other.
   The per-entry cap is not a flag — re-run to resume from disk, which starts every

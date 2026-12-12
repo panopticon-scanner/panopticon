@@ -478,9 +478,11 @@ def end_retries(review_root, checkpoint, entries, errors):
     dispatch counter is left as it is: it was filled to its cap here once, and a
     sibling's refund or a pause's give-back lowered it again, and a hand-out mark a
     killed process left overrode it. The parts of a chunked verify cell share one
-    budget, so one part that cannot fit ends the cell for all of them: a part is
-    only that large when ONE claim with the menu is over the budget, which no retry
-    repairs either.
+    budget, so one part that cannot fit ends the cell for all of them. A part is
+    that large in two cases, and no retry repairs either. ONE claim with the menu
+    is over the budget. Or the cell was sized for agy on macOS, where its budget
+    is larger, and the run was resumed on Linux (#3871): its part size is kept, so
+    a part can be refused there that a smaller split would have fitted.
 
     Any other checkpoint has no such budget, and nothing downstream that would
     disclose the gap; the run stops with the failure's own name. `errors` maps an
