@@ -303,9 +303,11 @@ def test_each_search_the_pointer_prints_finds_rows_by_regex_and_by_literal_match
         searches = _guide_searches(review._render_menu(bundle, domain, str(guide)))
         assert len(searches) == 2, (domain, searches)
         for command in searches:
-            *_flags, pattern, path = command
-            assert path == str(guide)
-            with_grep = subprocess.run(command, capture_output=True, text=True, check=False)
+            program, *flags, pattern, path = command
+            # The one program this test runs, named here and not read off the prompt.
+            assert program == "grep" and path == str(guide), command
+            with_grep = subprocess.run(["grep", *flags, pattern, path],
+                                       capture_output=True, text=True, check=False)
             assert with_grep.returncode == 0 and with_grep.stdout.strip(), (domain, command)
             found = codex.call("search", {"pattern": pattern, "path": str(guide)})
             assert not found.get("isError"), (domain, pattern, found)
