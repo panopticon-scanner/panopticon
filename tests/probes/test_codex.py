@@ -225,6 +225,102 @@ def test_a_missing_global_on_either_surface_refutes_the_write_surface_proof(sinc
     assert "host-global allowlist changed" in detail
 
 
+# --- #3892: a refuted surface names what differs -------------------------------
+
+
+def _tool_policy_detail(measured, tmp_path):
+    state, _by, detail = codex_probes.probe_codex_tool_policy(
+        "codex", settings_path=str(tmp_path / "settings.json"), measure=lambda: measured)
+    assert state == hosts.REFUTED
+    return detail
+
+
+@pytest.mark.parametrize("since", SINCE)
+def test_one_more_tool_is_named_against_the_surface_it_was_added_to(since, tmp_path):
+    measured = surfaces(since)
+    _path, surface = measured[-1]
+    surface["tools"].append("exec_command")
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert "nearest known surface: Codex %s;" % since in detail
+    assert 'unexpected Code Mode tools: "exec_command"' in detail
+    assert "missing" not in detail.split(": {", 1)[0]
+    # The names that differ come before the whole measured surface, which a
+    # bounded reader cuts.
+    assert detail.index("unexpected Code Mode tools") < detail.index('"direct_tools"')
+
+
+def test_a_missing_tool_and_a_missing_direct_tool_are_named(tmp_path):
+    measured = surfaces("0.177.3")
+    _path, surface = measured[-1]
+    surface["tools"].remove("mcp__panopticon_scope__read_file")
+    surface["direct_tools"].remove("functions.wait")
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert "nearest known surface: Codex 0.177.3;" in detail
+    assert 'missing Code Mode tools: "mcp__panopticon_scope__read_file"' in detail
+    assert 'missing direct tools: "functions.wait"' in detail
+
+
+def test_both_ask_the_user_tools_are_named_against_the_newer_surface(tmp_path):
+    """One name from either row: a tie, and the newer row is the one named."""
+    measured = surfaces("0.162.1", code_mode_tools="0.177.3")
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert "nearest known surface: Codex 0.177.3;" in detail
+    assert 'unexpected direct tools: "functions.request_user_input"' in detail
+    assert "Code Mode tools" not in detail.split(": {", 1)[0]
+
+
+def test_a_surface_nearer_the_older_row_is_named_against_it(tmp_path):
+    measured = surfaces("0.162.1")
+    _path, surface = measured[-1]
+    surface["direct_tools"].append("web.run")
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert "nearest known surface: Codex 0.162.1;" in detail
+    assert 'unexpected direct tools: "web.run"' in detail
+
+
+def test_a_defined_or_unmeasured_forbidden_global_is_named(tmp_path):
+    measured = surfaces("0.177.3")
+    _path, surface = measured[-1]
+    surface["forbidden"]["fetch"] = "function"
+    surface["forbidden"].pop("require")
+    surface["forbidden"]["eval"] = "undefined"
+    detail = _tool_policy_detail(measured, tmp_path)
+    assert 'forbidden globals defined: "fetch"' in detail
+    assert 'missing forbidden-global measurements: "require"' in detail
+    assert 'unexpected forbidden-global measurements: "eval"' in detail
+    # The tool lists are a known surface's, so no surface is called nearest.
+    assert "nearest known surface" not in detail
+
+
+@pytest.mark.parametrize("tools,globals_of,expected", [
+    ("0.162.1", "0.177.3", ("the Codex 0.162.1 surface's", 'unexpected globals: "content"')),
+    ("0.177.3", "0.162.1", ("the Codex 0.177.3 surface's", 'missing globals: "content"')),
+])
+def test_one_rows_tools_under_the_others_globals_names_the_global(
+        tools, globals_of, expected, tmp_path):
+    measured = surfaces(tools, host_globals=globals_of)
+    state, _by, detail = codex_probes.probe_codex_write_surface(
+        "codex", settings_path=str(tmp_path / "settings.json"), measure=lambda: measured)
+    assert state == hosts.REFUTED
+    for text in expected:
+        assert text in detail
+
+
+def test_the_names_a_refusal_lists_are_bounded_quoted_and_redacted():
+    token = "ghp_" + "a1B2" * 9
+    many = {"tool_%02d" % index for index in range(11)}
+    assert codex_probes._names(many) == (
+        ", ".join('"tool_%02d"' % index for index in range(8)) + " and 3 more")
+    assert codex_probes._names({"one"}) == '"one"'
+    # A name is the CLI's text: a line break cannot start a line of the refusal,
+    # a long one is cut, and a credential in one is masked before the cut.
+    assert codex_probes._names({"a\nb"}) == '"a\\nb"'
+    assert codex_probes._names({"x" * 500}) == '"%s"' % ("x" * 80)
+    shown = codex_probes._names({"tool " + token})
+    assert token not in shown and token[:12] not in shown
+    assert codex_probes._names({None, 7}) == '"7", "None"'
+
+
 def test_the_author_asserted_live_host_global_classifications_are_recorded():
     assert codex_probes._AUTHOR_ASSERTED_LIVE_HOST_GLOBAL_CLASSES == {
         "ephemeral-store": frozenset({"store", "load"}),

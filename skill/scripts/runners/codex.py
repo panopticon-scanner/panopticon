@@ -179,8 +179,22 @@ class Runner(base.HostRunner):
         # of a shell that launch never asks for.
         if self.namespace != base.SETUP_NAMESPACE:
             codex_host.require_registered_shells()
+            # #3892: the shells are all there. If this run's tool-policy check
+            # still did not prove, every entry was built with no shell and would
+            # be refused one launch attempt at a time, for a reason the operator
+            # cannot act on. Say it once, with what the check found.
+            codex_host.require_proven_tool_policy(*self._tool_policy(review_root))
         self.run_dir = os.path.abspath(run_dir)
         self.review_root = os.path.abspath(review_root)
+
+    def _tool_policy(self, review_root):
+        """This run's verdict on `tool_policy_enforced` and its evidence row, read
+        as the phases read them when they decide whether an entry gets its shell
+        (`loop_batch.expected_enforced`). The row is None when nothing measured it."""
+        from scripts import hosts, loop_batch     # here: loop_batch imports the runners
+        evidence = loop_batch.evidence_for(review_root, self.namespace)
+        return (hosts.posture(self.host, evidence)[hosts.TOOL_POLICY_ENFORCED],
+                evidence.get(hosts.TOOL_POLICY_ENFORCED))
 
     @staticmethod
     def parse_envelope(entry_id, stdout, returncode, stderr=None):

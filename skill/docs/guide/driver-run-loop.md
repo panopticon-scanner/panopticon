@@ -306,7 +306,11 @@ registered shell, and there is no unenforced fallback the way there is on Claude
 where the tool restriction lives, so a launch without one would be an unrestricted child, not a
 degraded reviewer. `driver loop` therefore refuses once, up front, when a role's shell is missing
 from the registration directory (a machine that has not run `--emit-host-agents codex`, or one whose
-shells were pruned), naming that command rather than failing every entry three times. `--setup` is
+shells were pruned), naming that command rather than failing every entry three times. It refuses
+once, up front, for the other reason too (#3892): every shell is there and the run's tool-policy
+check is still not proven, which is how a Codex CLI whose tool surface this version does not know
+reads. That refusal says the shells are registered, never names the emit command, and repeats what
+the check found: the nearest known surface and each tool that differs from it. `--setup` is
 exempt from that up-front refusal, and stays exempt after #1737 gave `setup-scan` a shell of its
 own: a fresh machine can still run `driver loop --setup --host codex` before it has registered
 anything, because that dispatch has a legitimate shell-less shape — but it is no longer a silent

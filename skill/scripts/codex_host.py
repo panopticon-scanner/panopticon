@@ -20,6 +20,7 @@ import tomllib
 import scripts.codex_read_tools as codex_read_tools
 import scripts.hosts as hosts
 import scripts.model_resolver as model_resolver
+import scripts.redact as redact
 import scripts.runners.base as runners_base
 import scripts.runners.children as children
 import scripts.runners.schema as runners_schema
@@ -39,6 +40,17 @@ DEFAULT_RUNNER = children.launch
 # operator can paste it. Codex is ENFORCED-ONLY: unlike Claude there is no
 # unenforced fallback, so an unregistered machine has to be told what to run.
 REGISTER_REMEDY = "run: python3 skill/scripts/dispatch.py --emit-host-agents codex"
+# #3892: the refusal for the OTHER reason no reviewer can launch. The shells are
+# all there and the tool-policy check still did not prove -- a Codex CLI whose
+# tool surface this version does not know reads exactly so. It must not name
+# REGISTER_REMEDY: the operator has run that, and running it again changes nothing.
+TOOL_POLICY_UNPROVEN = (
+    "Codex is enforced-only, and this run's tool-policy check is %s, so no reviewer can "
+    "launch. The registered shells are all present, so registering them again changes "
+    "nothing. What the check (%s) found: %s")
+# The check's own detail ends in the whole measured surface; what differs is
+# named before that, and this much of it is shown.
+TOOL_POLICY_DETAIL_SHOWN = 900
 MAX_BYTES = 8 * 1024 * 1024
 # One real 0.161.0 surface inspection took 64.8 seconds.  Allow headroom while
 # keeping both that localhost-only measurement and the bundled-catalog dump
@@ -151,7 +163,16 @@ def _shell(entry, registration_dir):
         # refuses unless the operator accepted it explicitly. The running
         # `safety_config()` is still the confined read-only policy.
         if entry.get("id") != "setup-scan":
-            raise ValueError("Codex reviewer requires a registered shell; " + REGISTER_REMEDY)
+            # #3892: an entry is built with no shell whenever the run's
+            # tool-policy check is not proven. Missing shells are one cause, and
+            # `require_registered_shells` names them and the command that emits
+            # them. With every shell present that command is no remedy, and
+            # saying it sent an operator to register what was registered.
+            require_registered_shells(registration_dir)
+            raise ValueError(
+                "Codex reviewer entry names no registered shell, and the shells are all "
+                "registered: this run's tool-policy check is not proven, and Codex is "
+                "enforced-only. The run's posture line says what the check found")
         return safety_config()
     if not isinstance(agent, str) or not re.fullmatch(r"panopticon-[a-z0-9-]+", agent):
         raise ValueError("invalid Codex registered shell name")
@@ -206,6 +227,31 @@ def require_registered_shells(registration_dir=None):
         raise ValueError(
             "Codex is enforced-only: %d registered shell(s) missing from %s (%s); %s"
             % (len(missing), directory, ", ".join(missing), REGISTER_REMEDY))
+
+
+def require_proven_tool_policy(state, row):
+    """Refuse ONCE, before any launch, when the shells are registered and the
+    tool-policy check still did not prove (#3892).
+
+    Every entry of such a run is built with no shell, and `_shell` refuses each
+    one, three launches' worth of attempts per entry. Codex 0.177.3 was the
+    case: its tool surface was not the known one, the check refuted, and the
+    run told the operator to register shells that were all there. The runner
+    calls this from `prepare`, after `require_registered_shells`, with this
+    run's own verdict (`state`) and evidence row for the capability.
+
+    No row is not this refusal: nothing was measured, so there is nothing to
+    name, and `_shell` still refuses each entry. The row is a file on disk, so
+    what is shown of it is redacted and bounded.
+    """
+    if state == hosts.PROVEN or not isinstance(row, dict):
+        return
+    by = redact.redact_diagnostic(str(row.get("by") or "no probe named"), 80)
+    detail = str(row.get("detail") or "no detail recorded")
+    shown = redact.redact_diagnostic(detail, TOOL_POLICY_DETAIL_SHOWN)
+    if len(shown) < len(redact.redact_before_cut(detail)):
+        shown += " [...]"
+    raise ValueError(TOOL_POLICY_UNPROVEN % (state, by, shown))
 
 
 def _overrides(config, prefix=""):

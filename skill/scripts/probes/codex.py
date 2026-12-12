@@ -17,7 +17,7 @@ from pathlib import Path
 import tempfile
 from typing import NamedTuple
 
-from scripts import codex_read_tools, dispatch, hosts, model_resolver
+from scripts import codex_read_tools, dispatch, hosts, model_resolver, redact
 
 from . import common
 
@@ -238,32 +238,88 @@ def _granted_broker_tools(shell):
     return [tool["name"] for tool in codex_read_tools.TOOLS]
 
 
+def _tool_lists(surface, shell):
+    """The surface's Code Mode tools, its direct tools, and the broker tools
+    this shell grants (`_granted_broker_tools`), which every row expects."""
+    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
+    broker = _RESOURCE_TOOLS | {tool_prefix + tool
+                                for tool in _granted_broker_tools(shell)}
+    return set(surface.get("tools", [])), set(surface.get("direct_tools", [])), broker
+
+
 def _known_surface(surface, shell):
     """The known surface whose two tool lists these are, or None.
 
     Both lists are compared against ONE row at a time, so the Code Mode tools
-    of one row beside the direct tools of another match nothing. The broker
-    tools are this shell's own grant (`_granted_broker_tools`), on every row.
+    of one row beside the direct tools of another match nothing.
     """
-    tool_prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
-    broker = _RESOURCE_TOOLS | {tool_prefix + tool
-                                for tool in _granted_broker_tools(shell)}
-    tools = set(surface.get("tools", []))
-    direct_tools = set(surface.get("direct_tools", []))
+    tools, direct_tools, broker = _tool_lists(surface, shell)
     for known in KNOWN_SURFACES:
         if tools == broker | known.code_mode_tools and direct_tools == known.direct_tools:
             return known
     return None
 
 
+# The six names the inspection asks `typeof` of. Each must be measured, and undefined.
+_FORBIDDEN_GLOBALS = frozenset({"exec", "patch", "spawn", "fetch", "process", "require"})
+# How many names a refusal lists for one part of a surface before it counts the rest.
+_NAMES_SHOWN = 8
+
+
+def _names(names):
+    """Names a Codex CLI reported, as a refusal lists them: sorted, quoted, and
+    bounded in length and in number. They are the CLI's text, not this module's."""
+    ordered = sorted(str(name) for name in names)
+    shown = ", ".join(json.dumps(redact.redact_diagnostic(name, 80))
+                      for name in ordered[:_NAMES_SHOWN])
+    more = len(ordered) - _NAMES_SHOWN
+    return shown + (" and %d more" % more if more > 0 else "")
+
+
+def _changed(what, measured, expected):
+    """What `measured` has that `expected` lacks, and lacks that it has (#3892)."""
+    parts = []
+    if measured - expected:
+        parts.append("unexpected %s: %s" % (what, _names(measured - expected)))
+    if expected - measured:
+        parts.append("missing %s: %s" % (what, _names(expected - measured)))
+    return parts
+
+
+def _tool_list_changes(surface, shell):
+    """The two tool lists against the nearest known surface, for a refusal.
+
+    Nearest is the row with the fewest names different, and the newer row on a
+    tie: a CLI that moved on most likely moved on from the newest surface.
+    """
+    tools, direct_tools, broker = _tool_lists(surface, shell)
+
+    def names_different(known):
+        return (len(tools ^ (broker | known.code_mode_tools))
+                + len(direct_tools ^ known.direct_tools))
+
+    nearest = min(reversed(KNOWN_SURFACES), key=names_different)
+    return ["nearest known surface: Codex %s" % nearest.since,
+            *_changed("Code Mode tools", tools, broker | nearest.code_mode_tools),
+            *_changed("direct tools", direct_tools, nearest.direct_tools)]
+
+
 def _codex_surface_problem(surface, shell):
+    """Why the tool lists and the forbidden globals are not a known surface's,
+    naming each name that differs (#3892), or None."""
     if not isinstance(surface, dict):
         return "effective Codex surface is not an object"
     forbidden = surface.get("forbidden") or {}
-    if (_known_surface(surface, shell) is None
-            or set(forbidden) != {"exec", "patch", "spawn", "fetch", "process", "require"}
-            or any(value != "undefined" for value in forbidden.values())):
-        return "effective Codex surface is not the confined read-only tool set"
+    changes = []
+    if _known_surface(surface, shell) is None:
+        changes += _tool_list_changes(surface, shell)
+    changes += _changed("forbidden-global measurements", set(forbidden), _FORBIDDEN_GLOBALS)
+    defined = {name for name, value in forbidden.items() if value != "undefined"}
+    if defined:
+        changes.append("forbidden globals defined: %s" % _names(defined))
+    if changes:
+        return ("effective Codex surface is not the confined read-only tool set (%s)"
+                % "; ".join(changes))
     return None
 
 
@@ -311,9 +367,12 @@ def _codex_write_surface_problem(surface, shell):
             or len(globals_) != len(set(globals_))):
         return "Code Mode global enumeration is absent or malformed"
     # The globals of the SAME row the tool lists matched, never of any row.
+    known = _known_surface(surface, shell)
     host_globals = set(globals_) - _KNOWN_ECMASCRIPT_GLOBALS
-    if host_globals != _known_surface(surface, shell).host_globals:
-        return "Code Mode non-ECMAScript host-global allowlist changed"
+    if host_globals != known.host_globals:
+        return "Code Mode non-ECMAScript host-global allowlist changed (%s)" % "; ".join(
+            ["the tool lists are the Codex %s surface's" % known.since,
+             *_changed("globals", host_globals, known.host_globals)])
 
     imports = surface.get("imports")
     if not isinstance(imports, dict) or any(not isinstance(name, str) for name in imports):

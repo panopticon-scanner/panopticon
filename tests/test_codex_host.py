@@ -16,6 +16,7 @@ import pytest
 from tests._test_helpers import REPO_ROOT
 import scripts.codex_read_tools as codex_read_tools
 import scripts.codex_host as codex_host
+import scripts.hosts as hosts
 import scripts.probes.codex_surface as codex_surface
 
 
@@ -733,6 +734,69 @@ def test_the_unregistered_reviewer_error_names_the_emit_command(tmp_path):
         codex_host.command(entry, env, root, root, registration_dir=root)
     assert ("run: python3 skill/scripts/dispatch.py --emit-host-agents codex"
             in str(caught.value))
+
+
+def test_an_entry_with_no_shell_is_not_told_to_register_shells_that_are_there(tmp_path):
+    """#3892: with every shell registered, the emit command is no remedy."""
+    from scripts import dispatch
+
+    root, entry, env = _case(tmp_path)
+    entry["id"] = "review-entry"
+    registered = tmp_path / "registered"
+    dispatch.emit_host_agents("codex", str(registered))
+    with pytest.raises(ValueError) as caught:
+        codex_host.command(entry, env, root, root, registration_dir=str(registered))
+    message = str(caught.value)
+    assert "the shells are all registered" in message
+    assert "tool-policy check is not proven" in message
+    assert "--emit-host-agents" not in message
+    # One shell gone: that IS the remedy again, and the missing shell is named.
+    missing = registered / dispatch.registered_agent_filename("codex", "scout.md")
+    missing.unlink()
+    with pytest.raises(ValueError) as caught:
+        codex_host.command(entry, env, root, root, registration_dir=str(registered))
+    assert missing.name in str(caught.value)
+    assert codex_host.REGISTER_REMEDY in str(caught.value)
+
+
+@pytest.mark.parametrize("state", [hosts.REFUTED, hosts.UNKNOWN])
+def test_an_unproven_tool_policy_is_refused_with_what_the_check_found(state):
+    row = {"state": state, "by": "codex-effective-tools",
+           "detail": 'panopticon-scout.toml: not the confined set (unexpected globals: "content")'}
+    with pytest.raises(ValueError) as caught:
+        codex_host.require_proven_tool_policy(state, row)
+    message = str(caught.value)
+    assert "tool-policy check is %s" % state in message
+    assert "registered shells are all present" in message
+    assert "codex-effective-tools" in message
+    assert row["detail"] in message and not message.endswith("[...]")
+    assert "--emit-host-agents" not in message
+
+
+def test_a_proven_tool_policy_or_one_never_measured_is_not_this_refusal():
+    row = {"state": hosts.REFUTED, "by": "codex-effective-tools", "detail": "anything"}
+    assert codex_host.require_proven_tool_policy(hosts.PROVEN, row) is None
+    for nothing_measured in (None, "refuted", ["refuted"]):
+        assert codex_host.require_proven_tool_policy(hosts.REFUTED, nothing_measured) is None
+        assert codex_host.require_proven_tool_policy(hosts.UNKNOWN, nothing_measured) is None
+
+
+def test_the_tool_policy_refusal_shows_a_bounded_and_redacted_detail():
+    token = "ghp_" + "a1B2" * 9
+    lead = "panopticon-scout.toml: not the confined set (unexpected direct tools: \"web.run\"): "
+    # The credential lies across the cut: ten characters of it before, the rest after.
+    filler = "x" * (codex_host.TOOL_POLICY_DETAIL_SHOWN - len(lead) - 11)
+    row = {"state": hosts.REFUTED, "by": "b" * 500, "detail": lead + filler + " " + token + " tail"}
+    with pytest.raises(ValueError) as caught:
+        codex_host.require_proven_tool_policy(hosts.REFUTED, row)
+    message = str(caught.value)
+    assert lead in message and message.endswith(" [...]")
+    assert token[:10] not in message and "tail" not in message
+    assert "b" * 81 not in message
+    assert len(message) < codex_host.TOOL_POLICY_DETAIL_SHOWN + 400
+    # A row with nothing in it still refuses, and says so.
+    with pytest.raises(ValueError, match="no probe named.*no detail recorded"):
+        codex_host.require_proven_tool_policy(hosts.UNKNOWN, {})
 
 
 def test_registered_shell_preflight_checks_every_role_and_sorted_missing_names(tmp_path, monkeypatch):

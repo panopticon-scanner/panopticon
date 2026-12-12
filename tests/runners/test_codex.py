@@ -485,6 +485,120 @@ def test_prepare_skips_the_shell_check_for_the_setup_namespace(tmp_path, registe
         runner.prepare(str(tmp_path), str(tmp_path))
 
 
+# --- #3892: the shells are registered and the tool-policy check did not prove ---
+
+
+def _evidence(review_root, state, detail, by="codex-effective-tools"):
+    """This run's capability evidence, where the runner and the phases read it."""
+    path = review_root / ".panopticon" / "host-capabilities.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "schema_version": 1, "host": "codex", "probed_at": "T",
+        "capabilities": {"tool_policy_enforced": {"state": state, "by": by, "detail": detail}},
+    }), encoding="utf-8")
+
+
+def _refuted_by_one_more_tool(registered):
+    """What the real probe says of the 0.177.3 surface with one tool it does not know."""
+    from scripts import codex_read_tools, dispatch, hosts
+    import scripts.probes.codex as codex_probes
+
+    shell = str(registered / dispatch.registered_agent_filename("codex", "scout.md"))
+    prefix = "mcp__%s__" % codex_read_tools.MCP_SERVER_KEY
+    surface = {
+        "tools": [*(prefix + tool for tool in codex_probes._granted_broker_tools(shell)),
+                  *sorted(codex_probes._RESOURCE_TOOLS), "message_user__request_user_input",
+                  "message_user__send_message_to_user_async"],
+        "direct_tools": ["functions.exec", "functions.wait"],
+        "forbidden": dict.fromkeys(("exec", "patch", "spawn", "fetch", "process", "require"),
+                                   "undefined"),
+        "globals": [], "reads": [],
+    }
+    state, by, detail = codex_probes.probe_codex_tool_policy(
+        "codex", settings_path="settings.json", measure=lambda: [(shell, surface)])
+    assert state == hosts.REFUTED
+    return by, detail
+
+
+def test_prepare_refuses_once_when_the_shells_are_there_and_the_tool_policy_is_refuted(
+        tmp_path, registered):
+    by, detail = _refuted_by_one_more_tool(registered)
+    _evidence(tmp_path, "refuted", detail, by)
+    launcher = mock.Mock(side_effect=AssertionError("must not launch"))
+    runner = codex.Runner(runner=launcher)
+    with pytest.raises(ValueError) as caught:
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    message = str(caught.value)
+    assert "enforced-only" in message
+    assert "tool-policy check is refuted" in message
+    assert "registered shells are all present" in message
+    # What changed, in the probe's own words, and the probe that said it.
+    assert "codex-effective-tools" in message
+    assert "nearest known surface: Codex 0.177.3" in message
+    assert 'unexpected Code Mode tools: "message_user__send_message_to_user_async"' in message
+    # Never the command the operator has already run.
+    assert "--emit-host-agents" not in message
+    launcher.assert_not_called()
+    assert runner.run_dir is None
+
+
+def test_prepare_refuses_an_unknown_tool_policy_that_was_measured(tmp_path, registered):
+    _evidence(tmp_path, "unknown", "effective Codex inspection could not run: timed out")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError, match="tool-policy check is unknown.*timed out"):
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+
+
+def test_prepare_accepts_a_proven_tool_policy(tmp_path, registered):
+    _evidence(tmp_path, "proven", "effective Codex V8 ALL_TOOLS inspected")
+    runner = codex.Runner(runner=mock.Mock())
+    runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    assert runner.run_dir == str(tmp_path / "run")
+
+
+def test_a_proven_row_from_evidence_this_host_cannot_read_is_still_unproven(
+        tmp_path, registered):
+    """The verdict is `hosts.posture`'s, as the phases read it, never the row's
+    own word: a state this module does not know is unknown."""
+    _evidence(tmp_path, "PROVEN!", "a state no probe writes")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError, match="tool-policy check is unknown"):
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+
+
+def test_a_missing_shell_is_still_the_first_refusal(tmp_path, registered):
+    """Both are true on a machine that never registered: the remedy that works comes first."""
+    from scripts import dispatch
+    (registered / dispatch.registered_agent_filename("codex", "scout.md")).unlink()
+    _evidence(tmp_path, "refuted", "Codex reviewer shell is missing")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    with pytest.raises(ValueError) as caught:
+        runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    assert "registered shell(s) missing" in str(caught.value)
+    assert codex_host.REGISTER_REMEDY in str(caught.value)
+
+
+def test_setup_stands_down_for_an_unproven_tool_policy_too(tmp_path, registered):
+    """`--setup` on a machine whose check is not proven runs shell-less behind
+    the operator's acceptance, as before; this refusal is about reviewers."""
+    _evidence(tmp_path, "refuted", "anything")
+    runner = codex.Runner(runner=mock.Mock(side_effect=AssertionError("must not launch")))
+    runner.namespace = "setup"
+    runner.prepare(str(tmp_path / "run"), str(tmp_path))
+    assert runner.run_dir == str(tmp_path / "run")
+
+
+@pytest.mark.parametrize("body", ["", "[1, 2]", '{"capabilities": 7}',
+                                  '{"capabilities": {"tool_policy_enforced": "refuted"}}'])
+def test_evidence_that_measured_nothing_is_left_to_the_entry_refusal(tmp_path, registered, body):
+    """No row, no refusal here: there is nothing to name. `_shell` still refuses
+    every entry that carries no shell."""
+    path = tmp_path / ".panopticon" / "host-capabilities.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(body, encoding="utf-8")
+    codex.Runner(runner=mock.Mock()).prepare(str(tmp_path / "run"), str(tmp_path))
+
+
 # --- M-2: a transient error the turn recovered from is not a failed entry ----
 
 
