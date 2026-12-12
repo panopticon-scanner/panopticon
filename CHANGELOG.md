@@ -15,10 +15,17 @@
     published at the default, unless its override gives a reason and cites the rung that
     reaches the severity it claims; it never goes above the range's ceiling or below its
     floor, except down by one of the controlled modifiers. `COD-A1A` claimed HIGH with
-    nothing beside it is MEDIUM; with `"rung": "raise_when[0]"` and a reason it is HIGH. In
-    most domains no code reaches CRITICAL at all. Scanner findings, findings with no code, a
-    severity nobody could read and the doc-tree policy's INFO are as they were.
-    `skill/docs/guide/evidence.md` has the rule.
+    nothing beside it is MEDIUM; with `"rung": "raise_when[0]"` and a reason it is HIGH.
+    Scanner findings, findings with no code, a severity nobody could read and the doc-tree
+    policy's INFO are as they were. `skill/docs/guide/evidence.md` has the rule. Two things
+    follow for anyone comparing runs across the bump:
+    - **Claims move at every level, HIGH as well as CRITICAL.** A coded claim with no
+      `severity_override` goes back to its code's default, and 5 codes default to CRITICAL,
+      75 to HIGH, 247 to MEDIUM, 118 to LOW and 12 to INFO.
+    - **Only 21 of the 457 codes can be published at CRITICAL:** 16 in SEC, 3 in COD and 2 in
+      AGT. No code in ARC, DAT, LNG, TST, ACC, OPS or QAL has a ceiling of CRITICAL. So at the
+      default gate (`--fail-on critical`) a coded reviewer finding from those seven domains
+      cannot fail a run, whatever its reviewer claims. One with no code still can.
   - **The domain ceilings (#3754) lower no coded finding further.** Each code's own range is at
     or under its domain's ceiling and is applied first, so `severity_ceiling` is no longer
     written for a coded finding. The table stays for what it still decides: a claim with no
