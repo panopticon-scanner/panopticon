@@ -129,6 +129,10 @@ The host contract (5.2, plan 6):
   yours to stop. The same holds for a reply `driver persist` refuses **without keeping it**: an
   empty reply, or one whose record under `rejected/` could not be written, leaves nothing on disk,
   so it is not charged either.
+  `driver persist` exits 1 for a reply it refuses and 2 when it cannot judge one at all: first
+  contact halts, or a read of the run's own fails, such as an OCRDb catalog that cannot be read
+  (#3881; the check of a backup reply reads it). On 2 it prints one line, writes and keeps
+  nothing, and charges nothing: put the install right and persist the same reply again.
 - **`driver readiness [target] [run flags] [--json]` is the preflight, and it is not part of the
   loop.** Run it before you launch anything. It writes nothing under the target and launches nothing
   — host CLIs are located with `shutil.which` and never started, and the Docker probe is the
