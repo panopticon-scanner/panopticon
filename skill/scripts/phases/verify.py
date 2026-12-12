@@ -418,15 +418,22 @@ def _capped_description(description):
     an advisor that cannot see the cut would treat a severed sentence as the
     reviewer's whole argument.
 
-    Redacted whole, and then cut (`redact.redact_before_cut`). The report shows this
-    text redacted; the prompt showed it as written, and cut through whatever stood
-    at the cap. The advisor is handed what the report will say."""
-    text = redact.redact_before_cut(str(description or ""))
-    if len(text) <= _CLAIM_DESC_CAP:
-        return text
+    Redacted whole, and then cut. The prompt showed this text as written, and cut
+    through whatever stood at the cap.
+
+    A text that fits is redacted as the report redacts it (`redact.redact`) and
+    nothing more: all of it is shown. Only a text that is really cut goes through
+    `redact.redact_before_cut`, which keeps nothing after a private-key header that
+    has no END. That rule is for a cut, which can take the END; applied to a text
+    that fits, it took the rest of a claim that only QUOTED a header ("line 1 of
+    deploy.pem is ...") and left no mark. So a cut text can show less than the
+    report does, and says so."""
+    whole = redact.redact(str(description or ""))
+    if len(whole) <= _CLAIM_DESC_CAP:
+        return whole
+    kept = redact.redact_before_cut(str(description or ""))[:_CLAIM_DESC_CAP]
     return ("%s\n\n[truncated: %d of %d characters shown. Read the cited "
-            "location for the rest.]"
-            % (text[:_CLAIM_DESC_CAP], _CLAIM_DESC_CAP, len(text)))
+            "location for the rest.]" % (kept, len(kept), len(whole)))
 
 
 def _render_findings(review_root, cell):
@@ -440,8 +447,9 @@ def _render_findings(review_root, cell):
     the derived backup file list, never this channel."""
     slim = []
     for f in cell:
-        # A reviewer's free text is redacted as the report redacts it: the title
-        # (at load), the description, the category and the override's own words.
+        # A reviewer's free text is redacted: the title (at load), the description,
+        # the category and the override's own words. What fits is redacted as the
+        # report redacts it; what is cut can show less (`_capped_description`).
         # The id, the code and the LOCATION are not text to read: the advisor is
         # matched by the first and opens the file the last names.
         claim = {"id": f["id"], "code": f.get("code"), "severity": f["severity"],

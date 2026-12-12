@@ -1136,6 +1136,31 @@ class TestAReadThatWasAlreadyCut(unittest.TestCase):
                 self.assertEqual(tail.encode(), redact.whole_units(data, lost_tail=True))
                 self.assertEqual(head.encode(), redact.whole_units(data, lost_head=True))
 
+    def test_each_mark_that_ends_a_unit(self):
+        """A line break; then either quote; then a blank, a tab or a carriage return."""
+        for mark in ('"', "'", " ", "\t", "\r"):
+            with self.subTest(mark=repr(mark)):
+                text = "lead" + mark + "fragment"
+                self.assertEqual("lead" + mark, redact.whole_units(text, lost_tail=True))
+                self.assertEqual("fragment", redact.whole_units(text, lost_head=True))
+                self.assertEqual(("lead" + mark).encode(),
+                                 redact.whole_units(text.encode(), lost_tail=True))
+        # The line comes first, then the quote, then the blank: the nearest of a
+        # kind, never the nearest of any.
+        self.assertEqual("a\n", redact.whole_units("a\nb \"c d", lost_tail=True))
+        self.assertEqual('b "', redact.whole_units('b "c d', lost_tail=True))
+        self.assertEqual(" d", redact.whole_units('a\tb"c\n d', lost_head=True))
+
+    def test_the_window_is_sixty_four_kibibytes_and_is_counted_from_the_cut(self):
+        self.assertEqual(64 * 1024, redact.EDGE_WINDOW)
+        run = "x" * (redact.EDGE_WINDOW - 1)
+        inside, outside = "lead\n" + run, "lead\n" + run + "x"
+        self.assertEqual("lead\n", redact.whole_units(inside, lost_tail=True))
+        self.assertEqual(outside, redact.whole_units(outside, lost_tail=True))
+        inside, outside = run + "\ntail", run + "x\ntail"
+        self.assertEqual("tail", redact.whole_units(inside, lost_head=True))
+        self.assertEqual(outside, redact.whole_units(outside, lost_head=True))
+
     def test_the_line_is_looked_for_only_near_the_cut(self):
         far = "first\n" + "x" * 50 + ' "quoted" ' + "y" * 20
         self.assertEqual("first\n", redact.whole_units(far, lost_tail=True))
@@ -1195,10 +1220,41 @@ class TestAReadThatWasAlreadyCut(unittest.TestCase):
                              inspect.getsource(getattr(guard_rules, name)), name)
         self.assertEqual(redact.EDGE_WINDOW, guard_rules.EDGE_WINDOW)
         text = "Authorization: Bearer " + BEARER + " tail"
-        for cap in range(len(text) + 2):
+        for cap in range(len("Authorization: "), len(text) + 2):
             cut = guard_rules.cut_to(text, cap)
-            self.assertLessEqual(len(cut), cap) if cap < len(text) else self.assertEqual(text, cut)
+            if cap >= len(text):
+                self.assertEqual(text, cut)
+                continue
+            self.assertLessEqual(len(cut), cap)
+            self.assertTrue(text.startswith(cut), (cap, cut))
             self.assertFalse(_shown(BEARER, redact.redact(cut)), (cap, cut))
+
+    def test_a_hooks_cut_with_no_break_in_it_keeps_nothing(self):
+        """The seat's M2. `whole_units` keeps a run with no line break, quote or
+        blank as cut, which is argued for its 64 KiB window. A hook cuts at 200
+        characters, and a URL with a token in its query has no break in it: 200
+        characters of it went to the ledger, and the redactor masks it only whole."""
+        url = ("https://api.example.test/v1/" + "p" * 145 + "?access_token=" + JWT
+               + "&page=2&" + "q" * 90)
+        self.assertEqual(187, url.index(JWT))                # the token lies across 200
+        self.assertEqual(367, len(url))
+        self.assertFalse(_shown(JWT[3:], redact.redact(url)))            # whole: masked
+        self.assertTrue(_shown(JWT[3:], redact.redact(url[:200])))       # cut: not
+        for text, cap in ((url, 200), (url + "r" * 100, guard_rules.DENIAL_REASON_CAP)):
+            with self.subTest(cap=cap):
+                cut = guard_rules.cut_to(text, cap)
+                self.assertEqual(guard_rules.NOTHING_KEPT % (len(text), cap), cut)
+                self.assertLessEqual(len(cut), cap)
+                self.assertFalse(_shown(JWT[3:], cut))
+                self.assertNotIn("example", cut)
+        self.assertEqual(guard_rules.NOTHING_KEPT % (504, 200),
+                         guard_rules.cut_to("oneunbrokenrun" * 36, 200))
+        # A break anywhere in what is kept, and the rule is the word's again.
+        for mark in ("\n", '"', "'", " ", "\t", "\r"):
+            with self.subTest(mark=repr(mark)):
+                self.assertEqual("lead" + mark, guard_rules.cut_to("lead" + mark + url, 200))
+        # And a text that fits is as it was, break or none.
+        self.assertEqual(url[:200], guard_rules.cut_to(url[:200], 200))
 
     def test_a_refused_reply_cut_before_the_redactor_keeps_nothing_of_the_cut(self):
         """`redact._safe_reply` hands the redactor the first 4 MiB of a reply. A key
@@ -1251,6 +1307,21 @@ class TestEachCutThatCameBeforeTheRedactor(unittest.TestCase):
         self.assert_hidden(capped)
         self.assertIn("[truncated: %d of " % verify._CLAIM_DESC_CAP, capped)
         self.assertEqual("short and whole", verify._capped_description("short and whole"))
+        # The seat's M1: a claim that QUOTES a private-key header and fits is shown
+        # whole, as the report shows it. The rule that keeps nothing after such a
+        # header is for a text that is really cut.
+        quoted = ("config/deploy.pem line 1 is `%s`, a committed key. "
+                  "app/tls.py:40 loads it, and the token is %s." % (PEM_BEGIN, GHP))
+        shown = verify._capped_description(quoted)
+        self.assertEqual(redact.redact(quoted), shown)
+        self.assertIn("app/tls.py:40 loads it", shown)
+        self.assert_hidden(shown)
+        long = quoted + " " + "and more to say " * 200
+        self.assertGreater(len(redact.redact(long)), verify._CLAIM_DESC_CAP)
+        cut = verify._capped_description(long)
+        self.assertNotIn("app/tls.py:40", cut)
+        self.assertIn("[REDACTED_PRIVATE_KEY]\n\n[truncated: ", cut)
+        self.assertIn(" of %d characters shown." % len(redact.redact(long)), cut)
         with tempfile.TemporaryDirectory() as root:
             claim = {"id": "COD-1", "code": "COD-A1A", "severity": "HIGH", "title": "t",
                      "category": "leak of " + GHP, "description": "it is " + GHP,
@@ -1273,6 +1344,18 @@ class TestEachCutThatCameBeforeTheRedactor(unittest.TestCase):
                 self.assert_hidden(review._hit_text(_across(8 * cap), cap))
         self.assertEqual("a plain title", review._hit_text("a  plain   title", 40))
         self.assertEqual("?", review._hit_text("", 40))
+        # A title that quotes a key header and fits is all shown (the seat's M1).
+        quoted = "the file starts with %s and is committed" % PEM_BEGIN
+        self.assertEqual(quoted, review._hit_text(quoted, 160))
+        self.assertTrue(review._hit_text(quoted + " " + "x" * 200, 160)
+                        .endswith("[REDACTED_PRIVATE_KEY]\u2026"))
+        # The path is where the reviewer finds the file, and is as written (L3).
+        hit = {"location": {"file": "srv/" + UUID + "/app.py", "line_start": 7},
+               "tool_evidence": {"rule_id": "rule-" + GHP}, "title": "leaks " + GHP}
+        rendered = review._format_tool_hits([hit])
+        self.assertIn("srv/" + UUID + "/app.py:7", rendered)
+        self.assert_hidden(rendered)
+        self.assertEqual(2, rendered.count(TOKEN_MASK))
 
     def test_a_phase_childs_capture_that_stopped_in_a_line(self):
         import scripts.phases.child as child
@@ -1379,7 +1462,7 @@ GUARDED = (
     "runners/claude.py", "runners/gemini.py", "runners/agy.py", "runners/kimi.py",
     "phases/verify.py", "phases/review.py", "phases/coverage.py", "phases/child.py",
     "phases/synthesize.py", "probes/agy.py", "probes/kimi.py", "probes/codex_surface.py",
-    "tools/exec.py", "tools/brakeman.py",
+    "tools/exec.py", "tools/brakeman.py", "tools/egress.py",
 )
 REDACTORS = {"redact", "redact_tree", "redact_before_cut", "redact_diagnostic", "redact_repr",
              "redact_cut"}
@@ -1419,7 +1502,19 @@ def cut_before_redact(source):
 
 
 class TestNoNewCutBeforeTheRedactor(unittest.TestCase):
-    """Read from the AST of the modules this change touched."""
+    """Read from the AST of the modules this change touched.
+
+    What it sees is ONE shape: a call `redact.<redactor>(...)` whose argument holds a
+    slice, or a name the same function assigned from one. It is a tripwire for that
+    shape and not a proof. It does not see:
+
+    - a cut that is never redacted at all, which is most of what this change fixed
+      (the plain tests above hold each of those);
+    - a second hop (`a = text[:9]; b = a; redact.redact(b)`), or a walrus;
+    - a bounded read (`fh.read(n)`) or a format that cuts (`'%.200s'`);
+    - a redactor imported bare (`from scripts.redact import redact`);
+    - anything in a module with no such call, which is several of those listed.
+    """
 
     def test_the_reader_knows_the_two_shapes_and_leaves_the_right_order_alone(self):
         wrong = ("def f(text):\n    return redact.redact(text[:200])\n",
@@ -1434,6 +1529,15 @@ class TestNoNewCutBeforeTheRedactor(unittest.TestCase):
         for source in wrong:
             self.assertEqual(1, len(cut_before_redact(source)), source)
         for source in right:
+            self.assertEqual([], cut_before_redact(source), source)
+        # And what it is known not to see, pinned so that nobody takes it for more.
+        unseen = ("def f(t):\n    a = t[:9]\n    b = a\n    return redact.redact(b)\n",
+                  "def f(t):\n    if (a := t[:9]):\n        return redact.redact(a)\n",
+                  "def f(fh):\n    return redact.redact(fh.read(9))\n",
+                  "def f(t):\n    return redact.redact('%.200s' % t)\n",
+                  "from scripts.redact import redact\ndef f(t):\n    return redact(t[:9])\n",
+                  "def f(t):\n    return t[:9]\n")
+        for source in unseen:
             self.assertEqual([], cut_before_redact(source), source)
 
     def test_no_guarded_module_hands_the_redactor_text_it_has_cut(self):
@@ -1565,6 +1669,35 @@ class TestWhatWasPrintedWithNoRedaction(unittest.TestCase):
         self.assertEqual("failed", dispositions["brakeman"]["status"])
         self.assertIn("ingest error", err.getvalue())
         self.assert_hidden(err.getvalue())
+
+    def test_a_capture_that_could_not_be_opened(self):
+        from unittest import mock
+        import builtins
+        import scripts.ingest_tools as ingest_tools
+        real_open = builtins.open
+
+        def refusing(path, *args, **kwargs):
+            if str(path).endswith("brakeman.json"):
+                raise OSError("the device said " + GHP)
+            return real_open(path, *args, **kwargs)
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "brakeman.json").write_text(json.dumps({"warnings": []}))
+            with contextlib.redirect_stderr(err), mock.patch.object(builtins, "open", refusing):
+                _findings, dispositions = ingest_tools.ingest_dir_detailed(d, "g1")
+        self.assertEqual("failed", dispositions["brakeman"]["status"])
+        self.assertIn("ingest skip", err.getvalue())
+        self.assertIn("the device said", err.getvalue())
+        self.assert_hidden(err.getvalue())
+
+    def test_dockers_stderr_in_an_egress_error(self):
+        import scripts.tools.egress as egress
+        said = _across(200)
+        proc = types.SimpleNamespace(stdout=b"", stderr=said.encode(), returncode=1)
+        with self.assertRaises(egress._Unavailable) as raised:
+            egress._require(lambda *a, **k: proc, ["docker", "network", "create"], "no network")
+        self.assertIn("no network (docker exited 1: ", str(raised.exception))
+        self.assert_hidden(str(raised.exception))
 
     def test_an_entrys_failure_as_the_loop_prints_it(self):
         """Read from the AST, since the function needs a live batch: wherever

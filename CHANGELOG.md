@@ -9,27 +9,34 @@
   two prompts, probe details and run-folder records. None of them puts a finding's text into
   `report.json`, the HTML page, `verify-queue.json` or the terminal summary.
   - **Where the whole text is at hand it is redacted whole, then cut:** a host CLI's or an
-    agent's words quoted in an error, a scanner's stderr excerpt, a scout's unknown domains in
-    the coverage record, and a probe's detail.
+    agent's words quoted in an error, a scanner's stderr excerpt, docker's in an egress error,
+    a scout's unknown domains in the coverage record, and a probe's detail.
   - **A read that was already cut keeps nothing of the unit the cut went through:** the line,
     or with no line break near the cut the quoted string, or the word. That is the rule for a
     scanner capture stopped at its size cap, a stderr drain that keeps its last megabyte, a
     phase child's captured output, and a refused reply over 4 MiB. A private key the cut split
-    is dropped from either side.
+    is dropped from either side, in a capture the cap cut as well.
   - **The guard hooks have no redactor,** by design, so where a hook bounds a denied call's
     arguments or its own reason it applies the same rule, and the ledger redacts what the hook
-    left. The ledger now redacts every value of a denial row, whatever the host calls the
-    arguments; it redacted `tool_input` only.
+    left. A value with no line break, quote or blank in what the cut leaves is not kept in
+    part: a marker with its length stands in its place. The ledger now redacts every value of
+    a denial row, whatever the host calls the arguments; it redacted `tool_input` only.
   - **Two prompts change for a claim that holds a credential.** The advisor is handed a
-    claim's description, category and override reason redacted, as the report shows them, and
-    the reviewer is handed scanner hits redacted. A claim's id and location are untouched: the
-    advisor is matched by the first and opens the file the second names.
+    claim's description, category and override reason redacted, and the reviewer a scanner
+    hit's rule and title. A text that fits is redacted as the report redacts it. One that is
+    cut also keeps nothing after a private-key header with no end, so it can show less than
+    the report does, and is marked as cut. A claim's id and location and a hit's path are
+    untouched: the advisor is matched by the first, and the files are found by the others.
   - Messages that printed outside text as it came are redacted: a failed entry's error on the
     loop's stderr, the usage collector's notes, an ingest error, a capture that could not be
     run, and a scanner's unmapped warning type.
   - **Limits.** `guard-denials.jsonl`, the hooks' own file in the run folder, holds a reason as
-    the hook wrote it, since the hook cannot redact; the ledger's copy is redacted. A cut run
-    of more than 64 KiB with no line break, quote or blank in it is kept as cut.
+    the hook wrote it, since the hook cannot redact; the ledger's copy is redacted. In a
+    bounded read, a cut run of more than 64 KiB with no line break, quote or blank in it is
+    kept as cut. Two patterns are wider than the unit dropped: a bearer token on the line
+    after the word `Bearer`, when the head lost ends exactly between them, and a quoted
+    `GEMINI_API_KEY` value with blanks in it, when its quote lies outside the window. Each
+    needs the cut to fall in one place in a read of over a megabyte.
 - **The dev tools start under `python3 -I` and `-P` (#3826).** Both modes leave a script's
   own directory off the import path, and the tools under `devtools/` import each other by bare
   name, so nine of them stopped with `ModuleNotFoundError` before they could print `--help`:

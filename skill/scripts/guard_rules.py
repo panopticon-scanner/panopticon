@@ -936,13 +936,21 @@ def whole_units(text, *, lost_head=False, lost_tail=False, window=EDGE_WINDOW):
     So the fragment is dropped with the unit it is in, the nearest that exists
     within `window` characters of the cut:
 
-    1. the LINE. Every pattern but the private-key block lies within one line.
+    1. the LINE. Most patterns lie within one line.
     2. with no line break that near, the QUOTED STRING: back to the last quote.
        A compact one-line JSON document is cut inside a string value.
     3. with no quote either, the WORD: back to the last blank.
 
     With none of the three in the window the text is kept as cut. That is one
     unbroken run of over 64 KiB, which is no credential this module knows.
+
+    Three patterns are wider than a line or a word, and this is what is left of
+    each. The private-key block is many lines: `redact_cut` drops it. The bearer
+    rule lets its token stand on the line after the word `Bearer`, so a head lost
+    exactly between the two leaves the token with nothing to know it by. The
+    `GEMINI_API_KEY` rule takes a quoted value with blanks in it, which the word
+    step cuts inside when the quote lies outside the window. Both need the cut to
+    fall in one place in a read of over a megabyte, and are accepted.
 
     `lost_tail`: the end was cut off, and the last unit goes. `lost_head`: the start
     was, and the first goes. For `str` or `bytes`; a private-key block the cut split
@@ -973,13 +981,26 @@ def _cut_unit(text, window, last):
     return size if last else 0
 
 
+#: What `cut_to` leaves of a text it could keep no part of.
+NOTHING_KEPT = "[cut: %d characters with no break in the first %d; none kept]"
+
+
 def cut_to(text, cap):
     """`text` cut to `cap` characters, with nothing kept of the line, the quoted
     string or the word the cut went through (`whole_units`). A text that fits is
-    returned as it is."""
+    returned as it is.
+
+    With no line break, quote or blank in what the cut leaves, the whole of it is
+    one run the cut went through, and none of it is kept: a marker with the length
+    stands in its place. `whole_units` keeps such a run as cut, which is argued for
+    its 64 KiB window; a hook cuts at a few hundred characters, and a URL with a
+    token in its query is longer than that and has no break in it."""
     if len(text) <= cap:
         return text
-    return whole_units(text[:cap], lost_tail=True)
+    head = text[:cap]
+    if not any(mark in head for mark in ("\n", '"', "'", " ", "\t", "\r")):
+        return NOTHING_KEPT % (len(text), cap)
+    return whole_units(head, lost_tail=True)
 
 
 DENIALS_FILE = "guard-denials.jsonl"

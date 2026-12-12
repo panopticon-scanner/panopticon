@@ -461,6 +461,23 @@ class TestRawCaptureRedaction(unittest.TestCase):
         self.assertNotIn(self.MARKER.encode(), written)
         self.assertIn(b"[REDACTED_TOKEN]", written)
 
+    def test_a_truncated_capture_keeps_nothing_of_a_private_key_the_cap_cut(self):
+        """The cap cut the capture inside a private key. The line the cut went
+        through is dropped (`_whole_lines`), but a key is many lines: the header and
+        the lines of key before the cut were kept, since a block with no END is no
+        block to the redactor."""
+        begin = ("-----BEGIN " + "RSA PRIVATE KEY-----").encode()
+        body = b"\n".join(b"MII" + b"A" * 60 for _ in range(40))
+        payload = b"a first line\n" + begin + b"\n" + body + b"\n"
+        with mock.patch.object(tc, "MAX_TOOL_OUTPUT_BYTES", 600):
+            written = self._stream(payload)
+        self.assertIn(b"TRUNCATED", written)
+        self.assertTrue(written.startswith(b"a first line\n[REDACTED_PRIVATE_KEY]"), written[:80])
+        self.assertNotIn(b"MIIA", written)
+        # A capture that was not cut is as it was: a whole one is the scanner's own.
+        self.assertEqual(payload, tc._redact_capture("spotbugs", payload))
+        self.assertNotIn(b"MIIA", tc._redact_capture("spotbugs", payload, cut=True))
+
     def test_every_write_path_goes_through_the_choke_point(self):
         """Structural, over the AST: every `_atomic_write` call in tool_capture.py
         names `_redact_capture` INLINE in the data it hands over. A fourth

@@ -423,7 +423,7 @@ def _stream_and_write(label, tool, proc, out_path, timeout=TOOL_TIMEOUT,
                 return _atomic_write(
                     out_path,
                     _redact_capture(
-                        tool, _whole_lines(spool.read(MAX_TOOL_OUTPUT_BYTES)))
+                        tool, _whole_lines(spool.read(MAX_TOOL_OUTPUT_BYTES)), cut=True)
                     + marker)
 
             spool.seek(0)
@@ -497,8 +497,10 @@ def _whole_lines(prefix):
     return redact.whole_units(prefix, lost_tail=True, window=_TRUNCATE_TRIM_MAX)
 
 
-def _redact_capture(tool, data):
+def _redact_capture(tool, data, cut=False):
     """The ONE redaction choke point for a raw scanner capture (#1639 P11).
+    `cut` says the size cap cut this capture: its flat pass then keeps nothing from
+    a private-key header with no END (`redact.redact_before_cut`).
 
     `.panopticon/tools/<tool>.sarif|json` is what an operator copies into a CI
     job's artifacts, and nothing masked it: the report's pass
@@ -559,7 +561,11 @@ def _redact_capture(tool, data):
             # Broken scanner JSON can contain arbitrary source fragments too.
             # Discard it without converting whole-capture failure into a clean scan.
             return b"panopticon: unusable ESLint capture\n"
-        masked = redact.redact(text)        # XML/plain-text captures
+        # XML and plain-text captures, and any capture the cap cut (it no longer
+        # parses). A cut one keeps nothing from a private-key header whose END the
+        # cap took: `_whole_lines` drops the line the cut went through, and a key
+        # is many lines.
+        masked = redact.redact_before_cut(text) if cut else redact.redact(text)
     else:
         # The parse is bounded by MAX_TOOL_OUTPUT_BYTES, and ingest already
         # parses this same file, so it adds no ceiling the pipeline lacked.

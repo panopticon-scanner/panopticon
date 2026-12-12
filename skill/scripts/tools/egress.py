@@ -62,7 +62,7 @@ import tempfile
 # below is looked up on its owner at call time, so there is one lookup site for
 # the flags every panopticon container shares (#2150, ARC-A3A). `scanner_config`
 # reaches only `tools.base`, so this closes no loop back into this module.
-from scripts import scanner_config
+from scripts import redact, scanner_config
 
 
 # Adapter -> the advisory endpoints its argv actually reaches. Sorted, so the
@@ -469,7 +469,8 @@ def _require(runner, cmd, why):
     rc, out, err = _control(runner, cmd)
     if rc != 0:
         raise _Unavailable("%s (docker exited %s%s)"
-                           % (why, rc, (": " + err[:200]) if err else ""))
+                           % (why, rc, (": " + redact.redact_diagnostic(err, 200))
+                              if err else ""))
     return out
 
 
