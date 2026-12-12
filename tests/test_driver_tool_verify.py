@@ -242,7 +242,12 @@ class TestOneListForTheQueueAndTheReport(_ToolVerifyBase):
         self.assertEqual(["HIGH"], [f["severity"] for _qid, f in asked])
         self._same_and_answered(asked, report)
 
+    # `SEC-A1A` defaults to HIGH, and since OCRDb 0.7.0 its range holds a claim to that
+    # unless the reviewer cites the rung that raises it. This claim does, so its
+    # CRITICAL stands where no policy lowers it.
     CLAIM = {"domain": "SEC", "code": "SEC-A1A", "severity": "CRITICAL",
+             "severity_override": {"reason": "reachable without authentication",
+                                   "rung": "raise_when[0]"},
              "title": "injection in the example", "category": "injection", "description": "x",
              "location": {"file": "docs/example.py", "line_start": 10}}
 

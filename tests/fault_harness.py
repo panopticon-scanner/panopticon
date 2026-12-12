@@ -143,11 +143,37 @@ UNSURE_ADVISORY = "RUSTSEC-2099-0005"
 SCANNERS = ("osv-scanner", "semgrep")
 
 
+#: #3856: what a reviewer files for a claim to STAND at a severity. Since OCRDb 0.7.0 every
+#: code has a `severity_range`, which holds a claim to its code's default unless the
+#: reviewer cites a rung or a modifier, and in most domains no code reaches CRITICAL at
+#: all (`ARC-A1A` stops at MEDIUM). The fixture's cells claim CRITICAL whatever their
+#: domain, so that agent claims are in play at the default gate, and a few cases need a
+#: HIGH or an INFO. So every claim is filed under a code whose DEFAULT is the severity it
+#: claims, which needs nothing written beside it; filing under another domain's code is
+#: allowed. An INFO is below every such default and carries a modifier's reason.
+STANDS_AT = {"CRITICAL": {"code": "SEC-A2A"},
+             "HIGH": {"code": "SEC-A1A"},
+             "INFO": {"code": "SEC-A1A", "severity_override": {
+                 "reason": "test-or-fixture-scope: only the fixture's own file"}}}
+
+
+def _standing(claim):
+    """`claim` as the shipped catalog lets it stand. One that says how it is to be read
+    (it carries a `severity_override` of its own) is left as its case wrote it."""
+    if not isinstance(claim, dict) or "severity_override" in claim:
+        return claim
+    return dict(claim, **STANDS_AT[claim["severity"]])
+
+
 class FixtureReplies(Replies):
     """What the agents say about the fixture: every claim confirmed, bar one agent claim and
     one semgrep finding that are refuted, and one advisory the advisor cannot decide."""
 
     def findings(self, entry):
+        """What the cell's reviewer files: its `claims`, each so that it stands."""
+        return [_standing(claim) for claim in self.claims(entry)]
+
+    def claims(self, entry):
         group, domain = entry["group"], entry["domain"]
         line, category = _CLAIM.get(domain, (50, "maintainability"))
         claims = [(line, category, "CRITICAL", "%s/%s defect" % (group, domain))]
@@ -193,9 +219,9 @@ class PartialBackup(FixtureReplies):
         # only its scope: the fake answers the whole review cell unless told otherwise.
         self.one_claim = {self.SHORT, "verify-%s-%s-backup" % self.CELL}
 
-    def findings(self, entry):
+    def claims(self, entry):
         if (entry["group"], entry["domain"]) != self.CELL:
-            return super().findings(entry)
+            return super().claims(entry)
         line, category = _CLAIM[entry["domain"]]
         return [{"title": "%s/%s defect %d" % (self.CELL + (n,)), "severity": "CRITICAL",
                  "domain": entry["domain"], "code": "%s-A1A" % entry["domain"],
@@ -228,9 +254,9 @@ class OutOfScope(FixtureReplies):
         self.speaker, self.about, self.says, self.only = speaker, about, says, only
         self.triple, self.answers, self.severity = triple, answers or {}, severity or {}
 
-    def findings(self, entry):
+    def claims(self, entry):
         cell = (entry["group"], entry["domain"])
-        claims = super().findings(entry)
+        claims = super().claims(entry)
         if cell == self.triple:
             claims = [dict(claims[0], title="%s/%s defect %d" % (cell + (n,)),
                            location=dict(claims[0]["location"],
@@ -293,13 +319,13 @@ class CopiedClaim(FixtureReplies):
         self.severity, self.below_gate, self.bad_owner = severity, below_gate, bad_owner
         self.decoy, self.demoted = decoy, demoted
 
-    def findings(self, entry):
-        claims = super().findings(entry)
+    def claims(self, entry):
+        claims = super().claims(entry)
         copier = (entry["group"], entry["domain"]) == self.COPIER
         if self.copy and copier:
             claims += [dict(claim, **({"title": self.DECOY} if self.decoy else {}),
                             **(self.DEMOTED if self.demoted else {}))
-                       for claim in super().findings(dict(entry, group=self.OWNER[0],
+                       for claim in super().claims(dict(entry, group=self.OWNER[0],
                                                           domain=self.OWNER[1]))]
         claims = [dict(claim, severity=self.severity)
                   if claim["title"] in (self.CLAIM, self.DECOY) else claim for claim in claims]

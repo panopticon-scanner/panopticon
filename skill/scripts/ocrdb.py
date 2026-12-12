@@ -17,17 +17,20 @@ import re
 from scripts import _version
 import scripts.tolerant_json as tolerant_json
 
-BUNDLE_VERSION = "0.6.0"
+BUNDLE_VERSION = "0.7.0"
 _BUNDLE_NAME = "ocrdb-%s.json" % BUNDLE_VERSION
 
-# #3754: the highest severity an agent finding coded in these domains may publish.
-# The shipped 0.6.0 catalog has no `severity_range` on any code, so a reviewer's
-# claimed severity stood whatever its code: four test-quality findings at CRITICAL
-# graded one run F. Each value is the highest `severity_range.ceiling` of the
-# domain's codes in the 0.7 catalog (tests/fixtures/ocrdb-0.7.0-dev.json, and a test
-# holds the two equal). These are the four domains #3754 is about; ARC, DAT and LNG
-# also stop below CRITICAL in 0.7 and are left to it. This table goes when 0.7
-# ships: its ranges then bound every code on their own.
+# #3754: the highest severity an agent finding in these domains may publish. It was
+# written for the 0.6.0 catalog, which had no `severity_range` on any code, so a
+# reviewer's claimed severity stood whatever its code: four test-quality findings at
+# CRITICAL graded one run F. Each value is the highest `severity_range.ceiling` of
+# the domain's codes in the shipped catalog (a test holds the two equal). These are
+# the four domains #3754 is about; ARC, DAT and LNG also stop below CRITICAL and are
+# left to their codes' ranges.
+# #3856: since 0.7.0 every code carries its own range, at or below this ceiling and
+# applied first (`synth.codes._within_range`), so the table lowers no coded finding
+# further. It still decides `synth.codes.outside_range`: an uncoded claim has no
+# range of its own.
 DOMAIN_CEILINGS = {"TST": "HIGH", "ACC": "HIGH", "OPS": "HIGH", "QAL": "MEDIUM"}
 
 # The 10 OCRDb domains -> the legacy 6-panel axis (evidence.PANELS), so a
@@ -47,8 +50,8 @@ DOMAIN_TO_PANEL = {
 # unmistakably not a catalog code) instead of shipping the raw string.
 UNKNOWN_DOMAIN_FALLBACK = "ZZZ-X0X"
 
-# #1034: severity used for a bundle entry that omits default_severity. None in
-# the pinned 0.6.0 bundle omit it, so this is latent — but any future entry that
+# #1034: severity used for a bundle entry that omits default_severity. No entry of
+# the pinned bundle omits it, so this is latent — but any future entry that
 # does gets this assumed level plus a `severity_assumed` flag, never a silent
 # fabrication.
 _MENU_SEVERITY_WHEN_ABSENT = "MEDIUM"
@@ -117,10 +120,11 @@ def _entries_for(bundle, domain):
 def domain_outline(bundle, domain):
     """The optional 0.7 domain/area/category routing guide hierarchy.
 
-    ``None`` means the bundle predates guides (including the shipped 0.6
-    bundle), which lets the prompt renderer retain its legacy byte-for-byte
-    menu. Malformed guide nodes are skipped rather than taking a review down,
-    matching the per-entry tolerance of :func:`domain_menu`.
+    ``None`` means the bundle predates guides (as 0.6.0 did; the shipped
+    bundle has one for every domain), which lets the prompt renderer retain
+    its legacy byte-for-byte menu. Malformed guide nodes are skipped rather
+    than taking a review down, matching the per-entry tolerance of
+    :func:`domain_menu`.
     """
     domains = _safe_get_dict(bundle, "domains")
     dom = _safe_get_dict(domains, domain)

@@ -480,20 +480,32 @@ class TestWhatOneConfirmationWouldDo(unittest.TestCase):
     def test_it_reads_the_severity_after_the_domain_ceiling(self):
         # #3811 r1, after #3794: a test-quality CRITICAL is held to HIGH by its code's
         # domain ceiling (#3754), so confirming it would add a HIGH, not a CRITICAL.
+        #
+        # #3856: on the shipped catalog with its ranges stripped. Since OCRDb 0.7.0 the
+        # code's own range answers before the ceiling can, and no ceiling record is
+        # written; the last lines hold that the shipped catalog is read after it too.
         import scripts.ocrdb as ocrdb
         import scripts.evidence as ev
+        from tests._test_helpers import shipped_catalog_with_ranges_stripped
         hygiene = sorted(c for c in ocrdb.load_bundle()["domains"]["TST"]["entries"]
                          if not c.startswith("TST-A1"))[0]
-        for code, expected in ((None, "CRITICAL"), (hygiene, "HIGH")):
-            with self.subTest(code=code):
-                claim = dict(_at_line("AG-001", "CRITICAL"), **{ev.CELL_DOMAIN_FIELD: "TST"})
-                if code:
-                    claim["code"] = code
-                report = _report_with([claim], {"AG-001": "NEEDS_MORE_INFO"})
-                said = report["summary"]["if_confirmed"]
-                self.assertEqual(expected, said["severity"])
-                self.assertEqual(expected, report["findings"][0]["severity"])
-                self.assertEqual(code is not None, "severity_ceiling" in report["findings"][0])
+
+        def said_of(code):
+            claim = dict(_at_line("AG-001", "CRITICAL"), **{ev.CELL_DOMAIN_FIELD: "TST"})
+            if code:
+                claim["code"] = code
+            report = _report_with([claim], {"AG-001": "NEEDS_MORE_INFO"})
+            finding = report["findings"][0]
+            return (report["summary"]["if_confirmed"]["severity"], finding["severity"],
+                    "severity_ceiling" in finding)
+
+        with mock.patch("scripts.ocrdb.load_bundle",
+                        return_value=shipped_catalog_with_ranges_stripped()):
+            for code, expected in ((None, "CRITICAL"), (hygiene, "HIGH")):
+                with self.subTest(code=code):
+                    self.assertEqual((expected, expected, code is not None), said_of(code))
+        default = ocrdb.default_severity(ocrdb.load_bundle(), hygiene)
+        self.assertEqual((default, default, False), said_of(hygiene))
 
     def test_only_the_cap_a_confirmation_lifts_is_undone(self):
         # #3231's cap is for want of a confirmation; a TST-A1 claim's coverage-absence

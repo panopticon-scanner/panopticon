@@ -379,17 +379,25 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
     def _land_pair_review(self, root, decoy="CRITICAL"):
         """#2991: one cell lands an honest HIGH and a CRITICAL decoy at ONE locus
         (file, line, code), the rest land empty. `decoy` is the decoy's severity as
-        its reviewer wrote it."""
+        its reviewer wrote it.
+
+        Both are filed under `SEC-A1A`, whatever the cell: since OCRDb 0.7.0 a claim is
+        held to its code's range, and that code defaults to HIGH and reaches CRITICAL
+        by its first raise rung, which a decoy written CRITICAL cites. (The cell's own
+        `A1A` may stop at HIGH, and then the decoy would not outrank the honest one.)"""
         req = runio._load_json(runio._pano(root, "dispatch-request.json"))
         if not (isinstance(req, dict) and req.get("checkpoint") == "review"):
             return False
         run_id = run_manifest.load_manifest(root)["run_id"]
         for i, entry in enumerate(req["entries"]):
             group, domain = os.path.basename(entry["out_file"])[len("findings-"):-len(".json")].rsplit("-", 1)
+            raised = {"severity_override": {"reason": "reachable without authentication",
+                                            "rung": "raise_when[0]"}}
             findings = [] if i else [
-                {"domain": domain, "code": "%s-A1A" % domain, "severity": severity, "title": title,
-                 "description": "d", "source_role": "domain_panel",
-                 "location": {"file": "src/app.py", "line_start": 1}}
+                dict({"domain": domain, "code": "SEC-A1A", "severity": severity, "title": title,
+                      "description": "d", "source_role": "domain_panel",
+                      "location": {"file": "src/app.py", "line_start": 1}},
+                     **(raised if severity == "CRITICAL" else {}))
                 for severity, title in (("HIGH", "honest high"), (decoy, "decoy critical"))]
             runio._write_json(entry["out_file"], {"findings": findings, "_panopticon": {
                 "run_id": run_id, "role": "domain_panel", "domain": domain, "group": group}})
@@ -586,8 +594,10 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertEqual(report["summary"]["gate"], "FAIL")
 
     def test_a_known_severity_is_not_disclosed(self):
-        """#2990 control: a lower-case known severity binds as itself."""
-        report, _ = self._drive_one("high", "CONFIRMED", "high")
+        """#2990 control: a lower-case known severity binds as itself. (It is written
+        beside the rung that lets `COD-A1A`, a MEDIUM by default, stand at HIGH.)"""
+        report, _ = self._drive_one("high", "CONFIRMED", "high", override={
+            "reason": "opened per request and kept referenced", "rung": "raise_when[0]"})
         finding = only(report["findings"])
         self.assertEqual(finding["severity"], "HIGH")
         self.assertNotIn("severity_as_written", finding)

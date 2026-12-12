@@ -115,6 +115,25 @@ def record_verify_scope(run_dir, group, domain, claim_ids, stage="primary"):
         json.dump(body, fh)
 
 
+def shipped_catalog_with_ranges_stripped():
+    """The shipped OCRDb catalog ALTERED: every code's `severity_range` taken out.
+
+    That is how the catalog was until 0.7.0 (#3856), which gave every code a range.
+    A range holds a reviewer's claim to its code's default unless the reviewer cites
+    a rung, so on the shipped catalog a rule that acts on a claimed severity mostly
+    never sees one off its default. A test of such a rule on its own (the domain
+    ceiling of #3754, a merge that ranks by claimed severity) runs on this, and says
+    so. A fresh copy each time: the caller may change it."""
+    import copy
+    import scripts.ocrdb as ocrdb
+    stripped = copy.deepcopy(ocrdb.load_bundle())
+    for domain in stripped["domains"].values():
+        for entry in domain["entries"].values():
+            if isinstance(entry, dict):
+                entry.pop("severity_range", None)
+    return stripped
+
+
 def adopt_panopticon(review_root):
     """#3271: make a fixture's `.panopticon/` OURS -- the stamped `owner.json`
     first contact writes into every directory a run of ours starts -- so the

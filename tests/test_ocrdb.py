@@ -1,5 +1,6 @@
 """Tests for OCRDb domain catalog loading, validation, and domain-to-panel mapping."""
 
+import hashlib
 import json
 import os
 import tempfile
@@ -12,15 +13,17 @@ import scripts.ocrdb as ocrdb
 class TestOcrdb(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.bundle = ocrdb.load_bundle()  # the vendored 0.6.0 file
+        cls.bundle = ocrdb.load_bundle()  # the vendored 0.7.0 file
         # #run7 TST-E1A: fail clearly here if the vendored bundle didn't load,
         # instead of letting earlier (alphabetically-ordered) tests trip over a
         # None bundle with a confusing IndexError/TypeError.
         assert cls.bundle is not None, "vendored ocrdb bundle failed to load"
 
     def test_vendored_bundle_loads_with_ten_domains(self):
-        self.assertIsNotNone(self.bundle, "vendored ocrdb-0.6.0.json must load")
-        self.assertEqual(self.bundle["version"], "0.6.0")
+        self.assertIsNotNone(self.bundle, "vendored ocrdb-0.7.0.json must load")
+        self.assertEqual(self.bundle["version"], "0.7.0")
+        self.assertEqual(ocrdb.BUNDLE_VERSION, self.bundle["version"])
+        self.assertEqual(os.path.basename(ocrdb.DEFAULT_BUNDLE_PATH), "ocrdb-0.7.0.json")
         self.assertEqual(len(self.bundle["domains"]), 10)
 
     def test_domain_menu_returns_sorted_entries(self):
@@ -180,7 +183,7 @@ class TestDomainCriteria(unittest.TestCase):
     def test_real_bundle_has_criteria_across_domains(self):
         b = ocrdb.load_bundle()
         total = sum(len(ocrdb.domain_criteria(b, d)) for d in b["domains"])
-        self.assertGreater(total, 100)  # 129 in 0.6.0, every domain represented
+        self.assertGreater(total, 100)  # 129 in 0.6.0; every code of 0.7.0 has them
         for d in b["domains"]:
             for c in ocrdb.domain_criteria(b, d):
                 self.assertEqual(set(c), {"code", "name", "criteria"})
@@ -205,6 +208,125 @@ class TestDomainCriteria(unittest.TestCase):
         self.assertEqual(ocrdb.domain_criteria(None, "SEC"), [])
         self.assertEqual(ocrdb.domain_criteria({}, "SEC"), [])
         self.assertEqual(ocrdb.domain_criteria(ocrdb.load_bundle(), "ZZZ"), [])
+
+
+# #3856: the release assets of OCRDb v0.7.0, by the digests its release page lists.
+RELEASE_BUNDLE_SHA256 = "a626b1a050f583d5a71165b4e881ab57b9f270c9fb1228603bf0970b3bed0ea6"
+RELEASE_GUIDE_SHA256 = "82edbf870560d19a4f822682edb6bfb22a81139993ba4654c4906e0e5564c9c3"
+GUIDE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "fixtures", "ocrdb-0.7.0-guide.tsv")
+_SEVERITIES = ("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def _file_bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+class TestTheVendoredRelease(unittest.TestCase):
+    """#3856: the shipped catalog is the 0.7.0 release asset, unchanged, and every code
+    of it is read by the range path that 0.6.0, which had no range, left dormant."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bundle = ocrdb.load_bundle()
+        assert cls.bundle is not None, "vendored ocrdb bundle failed to load"
+        cls.entries = {code: entry for block in cls.bundle["domains"].values()
+                       for code, entry in block["entries"].items()}
+
+    def test_the_bundle_is_the_release_asset_byte_for_byte(self):
+        self.assertEqual(RELEASE_BUNDLE_SHA256,
+                         hashlib.sha256(_file_bytes(ocrdb.DEFAULT_BUNDLE_PATH)).hexdigest())
+
+    def test_it_holds_457_codes_in_the_ten_domains(self):
+        self.assertEqual({"ACC": 11, "AGT": 16, "ARC": 71, "COD": 99, "DAT": 27, "LNG": 9,
+                          "OPS": 9, "QAL": 51, "SEC": 87, "TST": 77},
+                         {domain: len(block["entries"])
+                          for domain, block in self.bundle["domains"].items()})
+        self.assertEqual(457, len(self.entries))
+        # A code is filed under its own domain, so `domain_of` finds its entry.
+        self.assertEqual([], [code for domain, block in self.bundle["domains"].items()
+                              for code in block["entries"] if ocrdb.domain_of(code) != domain])
+
+    def test_every_code_has_a_range_the_reader_accepts_with_its_default_inside(self):
+        unread, outside = [], []
+        for code in self.entries:
+            bounds = ocrdb.severity_range(self.bundle, code)
+            default = ocrdb.default_severity(self.bundle, code)
+            if bounds is None or default not in _SEVERITIES:
+                unread.append(code)
+                continue
+            floor, ceiling = bounds["floor"], bounds["ceiling"]
+            if not (floor in _SEVERITIES and ceiling in _SEVERITIES
+                    and _SEVERITIES.index(floor) <= _SEVERITIES.index(default)
+                    <= _SEVERITIES.index(ceiling)):
+                outside.append((code, floor, default, ceiling))
+        self.assertEqual([], unread)
+        self.assertEqual([], outside)
+
+    def test_every_rung_can_be_cited_and_lands_inside_the_range(self):
+        # `synth.codes._cited_rung_target` reads `condition` and `to`. A raise rung has to
+        # reach above the default and stop at the ceiling; a lower rung the other way.
+        wrong = []
+        for code, entry in self.entries.items():
+            bounds = entry["severity_range"]
+            default = _SEVERITIES.index(entry["default_severity"])
+            floor, ceiling = (_SEVERITIES.index(bounds[key]) for key in ("floor", "ceiling"))
+            for name, low, high in (("raise_when", default + 1, ceiling),
+                                    ("lower_when", floor, default - 1)):
+                rungs = bounds.get(name, [])
+                if not isinstance(rungs, list):
+                    wrong.append((code, name, "not a list"))
+                    continue
+                for index, rung in enumerate(rungs):
+                    target = rung.get("to") if isinstance(rung, dict) else None
+                    if not (target in _SEVERITIES and low <= _SEVERITIES.index(target) <= high
+                            and isinstance(rung.get("condition"), str)
+                            and rung["condition"].strip()):
+                        wrong.append((code, "%s[%d]" % (name, index), target))
+        self.assertEqual([], wrong)
+
+    def test_a_code_with_room_to_move_has_a_rung_to_cite(self):
+        # Above the default only a cited `raise_when` rung is honoured, so a code whose
+        # ceiling is above its default and has no such rung could never be raised.
+        stuck = []
+        for code, entry in self.entries.items():
+            bounds = entry["severity_range"]
+            default = _SEVERITIES.index(entry["default_severity"])
+            if _SEVERITIES.index(bounds["ceiling"]) > default and not bounds.get("raise_when"):
+                stuck.append((code, "raise_when"))
+            if _SEVERITIES.index(bounds["floor"]) < default and not bounds.get("lower_when"):
+                stuck.append((code, "lower_when"))
+        self.assertEqual([], stuck)
+
+    def test_every_code_has_criteria(self):
+        listed = {item["code"] for domain in self.bundle["domains"]
+                  for item in ocrdb.domain_criteria(self.bundle, domain)}
+        self.assertEqual(set(self.entries), listed)
+
+    def test_no_fallback_code_is_an_entry(self):
+        # `<DOM>-X0X` is the catalog-gap signal because it is NOT in the catalog
+        # (`validate_code`). 0.7.0 filled 59 gaps with ordinary codes, not with these.
+        for domain in list(self.bundle["domains"]) + [ocrdb.UNKNOWN_DOMAIN]:
+            with self.subTest(domain=domain):
+                self.assertFalse(ocrdb.validate_code(self.bundle, ocrdb.domain_fallback(domain)))
+        self.assertEqual([], [code for code in self.entries if ocrdb.is_fallback_code(code)])
+
+    def test_every_domain_has_a_guide(self):
+        self.assertEqual([], [domain for domain in self.bundle["domains"]
+                              if not ocrdb.domain_outline(self.bundle, domain)])
+
+    def test_the_guide_fixture_is_the_release_asset_byte_for_byte(self):
+        self.assertEqual(RELEASE_GUIDE_SHA256,
+                         hashlib.sha256(_file_bytes(GUIDE_FIXTURE)).hexdigest())
+
+    def test_the_generator_writes_the_release_s_guide_byte_for_byte(self):
+        # OCRDb's build writes this file too, and pins it against a copy of panopticon's
+        # output. This is the other direction: our generator, on the bundle we ship,
+        # against the file OCRDb released.
+        rendered = ocrdb.render_guide_tsv(self.bundle)
+        self.assertIsNotNone(rendered)
+        self.assertEqual(_file_bytes(GUIDE_FIXTURE), rendered.encode("utf-8"))
 
 
 if __name__ == "__main__":

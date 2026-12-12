@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **The OCRDb catalog is 0.7.0 (#3856).** `skill/reference/ocrdb-0.7.0.json` is the release
+  asset, byte for byte, in place of 0.6.0. It has 457 codes, 59 more than before, among them the
+  new area `COD-H`. Every code now has a `severity_range` and `criteria`, and every domain, area
+  and category has a guide. No code that 0.6.0 had changed its name or its default severity.
+  The bump changes the catalog and one constant, `ocrdb.BUNDLE_VERSION`. No prompt, phase or
+  synthesis code changed. What follows is the catalog taking effect through code that was
+  already there:
+  - **A reviewer's severity is held to its code's range (#3330).** Until now no shipped code
+    had a range, so a claimed severity stood unless it sat beside a `severity_override` with
+    no reason. Now a coded reviewer finding whose severity is not its code's default is
+    published at the default, unless its override gives a reason and cites the rung that
+    reaches the severity it claims; it never goes above the range's ceiling or below its
+    floor, except down by one of the controlled modifiers. `COD-A1A` claimed HIGH with
+    nothing beside it is MEDIUM; with `"rung": "raise_when[0]"` and a reason it is HIGH. In
+    most domains no code reaches CRITICAL at all. Scanner findings, findings with no code, a
+    severity nobody could read and the doc-tree policy's INFO are as they were.
+    `skill/docs/guide/evidence.md` has the rule.
+  - **The domain ceilings (#3754) lower no coded finding further.** Each code's own range is at
+    or under its domain's ceiling and is applied first, so `severity_ceiling` is no longer
+    written for a coded finding. The table stays for what it still decides: a claim with no
+    code from one of the four domains, rated above the ceiling, is flagged
+    `severity_outside_range`.
+  - **The reviewer's and the advisor's prompts carry more of the catalog.** The code menu
+    opens with the domain's guide, shows each code's default with its permitted range and
+    rungs, and points at an all-domain routing guide that the review phase now writes into
+    the run folder. Every code has criteria, where 129 had. The largest menu and criteria
+    together are 87 KB (COD), where they were 12 KB (DAT).
+  - **Seventeen codes are about a credential, where twelve were (#3863).** The set is read off
+    the catalog's names. `SEC-B3D`, `SEC-B3E`, `SEC-B3F`, `SEC-C3E` and `SEC-H3D` join it, and
+    a finding under one of them keeps its severity under a doc tree.
+  - **Reports are stamped `meta.ocrdb_version: 0.7.0`.**
 - **agy's prompt budget is 176 KiB on macOS (#3871, part 1).** agy takes its prompt as one
   command-line argument, and its budget was 96 KiB everywhere, from Linux's limit on one
   argument (131,071 bytes). With the OCRDb 0.7.0 catalogue a COD prompt is about 95 KB before

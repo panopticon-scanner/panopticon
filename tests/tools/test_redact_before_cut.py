@@ -358,7 +358,7 @@ class TestADiagnosticExcerpt(unittest.TestCase):
 def _claim(field=None, value=None, **more):
     """A finding as a reviewer's file holds it, with `value` in `field`."""
     claim = {"title": TITLE, "description": "d", "confidence": "CERTAIN", "category": "quality",
-             "code": "COD-A1A", "severity": "HIGH",
+             "code": "COD-B1A", "severity": "HIGH",
              "location": {"file": "src/app.py", "line_start": 1}}
     claim.update(more)
     if field == "location.file":
@@ -900,13 +900,16 @@ class TestTheDocPolicyAsksWhatWasWritten(_Published):
 
     def test_with_each_severity_the_gate_proved_it_with(self):
         category = DB_URL % "password" + " " + "X" * 2001
-        for name, written in (("unreadable", "SEVERE"), ("CRITICAL", "CRITICAL"),
-                              ("null", None), ("missing", ...)):
+        # A severity nobody could read stays CRITICAL (#3860). One a reviewer wrote is a
+        # claim, and the catalog holds it to its code: `COD-B1A` goes no higher than HIGH.
+        for name, written, published in (("unreadable", "SEVERE", "CRITICAL"),
+                                         ("CRITICAL", "CRITICAL", "HIGH"),
+                                         ("null", None, "CRITICAL"), ("missing", ..., "CRITICAL")):
             with self.subTest(severity=name):
                 claim = _claim(category=category, location=dict(DOC), severity=written)
                 if written is ...:
                     del claim["severity"]
-                self.assertEqual((1, "CRITICAL", None), self.outcome(claim))
+                self.assertEqual((1, published, None), self.outcome(claim))
 
     def test_a_mask_s_own_name_is_no_credential_word(self):
         for name, category in (("a token that fits", GHP),

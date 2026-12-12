@@ -135,14 +135,31 @@ Certification is unchanged.
   unknown and the row is left out.
 - To have an unpinned requirement audited, pin it.
 
-**A reviewer's severity is held to its code's domain (#3754).** The shipped OCRDb catalog (0.6.0)
-has no severity ranges, so a reviewer's claimed severity stood whatever its code: a copy-pasted
-docstring rated CRITICAL failed the gate. Until the 0.7 catalog ships, four domains have a ceiling,
-the highest of their codes' 0.7 ceilings: test quality (TST), accessibility (ACC) and operations
-and CI hygiene (OPS) at HIGH, code quality (QAL) at MEDIUM.
-- An agent finding whose code the catalog knows, in one of the four domains, rated above the
-  ceiling, is published at the ceiling, with `severity_ceiling: {from, domain, ceiling}`; the
-  ids are in `meta.severity_ceiling`. A `severity_override` does not lift it past the ceiling.
+**A reviewer's severity is held to its code's range (#3330, #3856).** Since OCRDb 0.7.0 every
+code in the shipped catalog has a `severity_range`: a floor, a ceiling, and the conditions under
+which a finding may sit above its code's default (`raise_when`) or below it (`lower_when`). The
+reviewer's menu shows them. A reviewer's coded finding is published at:
+- its code's default, when that is the severity it claims, and also when it claims another and
+  has no `severity_override` beside it, or one that gives no reason;
+- the severity it claims, when its override gives a reason and cites the rung that reaches it
+  (`"rung": "raise_when[0]"`). A claim that goes further than the cited rung is published at
+  the rung's severity, and none goes above the ceiling or below the floor;
+- the severity it claims, when that is below the default and the override's reason is one of
+  the controlled modifiers (`test-or-fixture-scope: ...`).
+
+Not held to a range: a scanner's finding, a finding with no code or with one the catalog does not
+know, a severity nobody could read (below), and the doc-tree policy's INFO. Until 0.7.0 no shipped
+code had a range, so of these rules only the one about an override with no reason applied.
+
+**Four domains also have a ceiling (#3754).** It was written for the 0.6.0 catalog, where a
+reviewer's claimed severity stood whatever its code: a copy-pasted docstring rated CRITICAL failed
+the gate. Test quality (TST), accessibility (ACC) and operations and CI hygiene (OPS) stop at
+HIGH, and code quality (QAL) at MEDIUM: the highest ceiling of each domain's codes.
+- Since 0.7.0 a code's own range is applied first and is at or under its domain's ceiling, so the
+  ceiling lowers no coded finding further and writes no `severity_ceiling` record for one. On a
+  catalog whose code has no range, a finding rated above the ceiling is published at the
+  ceiling, with `severity_ceiling: {from, domain, ceiling}` and its id in
+  `meta.severity_ceiling`, and a `severity_override` does not lift it past the ceiling.
 - The code's domain decides, not the reviewer's: a SEC code filed by a TST reviewer keeps
   CRITICAL.
 - A claim with no code, or a code the catalog does not know, keeps its severity: lowering it
