@@ -281,6 +281,12 @@ def _guide_example_prefix(domain, outline):
 
 
 def _render_guide_pointer(domain, outline, guide_path):
+    """The prompt's pointer at the all-domain guide, with two searches to copy.
+
+    #3876: each pattern is plain text, with nothing a regular expression reads
+    specially. A reviewer on Codex has one search tool and it matches a literal
+    substring (`codex_read_tools`), so `^SEC-A1` found no row there and said so
+    without an error, which reads as "there is no such code"."""
     if not _guide_is_readable(guide_path):
         return []
     path = runio._prompt_safe(os.path.abspath(guide_path))
@@ -289,7 +295,7 @@ def _render_guide_pointer(domain, outline, guide_path):
     return [
         "All-domain OCRDb routing guide — `%s`" % path,
         "Before choosing between close codes or citing outside %s, grep it:" % domain,
-        "  grep '^%s' %s" % (prefix, quoted_path),
+        "  grep '%s' %s" % (prefix, quoted_path),
         "  grep -i 'timeout' %s" % quoted_path,
     ]
 
