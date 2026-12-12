@@ -39,11 +39,12 @@
     credential, token, password, API key, private key) count anywhere in a word, as before:
     `authtoken`, `PGPASSWORD`, `SECRETKEY`, `passwordhash`, `password1`. So a finding about a
     tokenizer was read as one about a credential, kept its HIGH under `docs/` and failed the
-    gate. A short list of whole words no longer counts: `tokenize` and `tokenise` in their forms
-    (`tokenizer`, `tokenization`), `passwordless`, `secretary`, `secretarial`, `secretariat`,
-    `secretive`, `secrete`, `secretion` and `credentialed`. A listed word excuses only itself
-    (`tokenizer password` still names a credential), `tokenizerConfig` reads as `tokenizer`,
-    and a word nobody listed keeps the finding's severity.
+    gate. A list of 26 whole words no longer counts: `tokenize` and `tokenise` with `-s`, `-r`,
+    `-rs`, `-ing`, `-ation` and `-ations`; `passwordless`; `secretary`, `secretaries`,
+    `secretarial`, `secretariat`; `secretive`; `secrete`, `secretion` and their forms. A listed
+    word excuses only itself (`tokenizer password` still names a credential),
+    `tokenizerConfig` reads as `tokenizer`, and a word nobody listed keeps the finding's
+    severity. `tokenized` and `credentialed` are not listed: each can describe a real secret.
   - **One catalogue for the run.** The policy reads the catalogue now. `synthesize` reads it
     once, before any rule does, and hands that one to the policy, the verify queue and the
     verdict stage, and the driver's tool-verify queue does the same. A catalogue that cannot

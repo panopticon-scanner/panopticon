@@ -66,7 +66,7 @@ severity, redteam bypasses entirely, and every downgrade is disclosed at
 `meta.coverage.doc_policy`). A finding is about a secret when its title, category or source
 holds secret, credential, token, password, API key or private key, anywhere in a word
 (`auth_token`, `authToken`, `SECRETKEY`, `password1`), except in a few whole words that are not
-about one (`tokenizer`, `passwordless`, `secretary`, `secretive`, `credentialed`); or when the
+about one (`tokenizer`, `passwordless`, `secretary`, `secretive`, 26 in all); or when the
 catalogue's name for its code, or for the category it files the code under, holds one of those
 words (`SEC-B3A`, the `secrets-handling` codes; #3863). A code the catalogue gives no readable
 name or category for counts as one about a secret. Only a path that names an existing regular file

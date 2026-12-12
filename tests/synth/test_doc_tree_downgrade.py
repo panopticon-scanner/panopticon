@@ -325,13 +325,14 @@ class TestACredentialKeepsItsSeverity(_Tree):
                     self.assertEqual(("PASS", 0), (report["summary"]["gate"], exit_code))
 
     # Whole words that hold a credential word and are not about a credential: the
-    # list the owner ruled, and one more this file already held (`credentialed`).
-    HARMLESS = ("tokenize", "tokenizes", "tokenized", "tokenizer", "tokenizers", "tokenizing",
-                "tokenization", "tokenizations", "tokenise", "tokenises", "tokenised",
+    # list the owner ruled, 26 words. `tokenized`, `tokenised` and `credentialed` came
+    # off it again: each can describe a real secret.
+    HARMLESS = ("tokenize", "tokenizes", "tokenizer", "tokenizers", "tokenizing",
+                "tokenization", "tokenizations", "tokenise", "tokenises",
                 "tokeniser", "tokenisers", "tokenising", "tokenisation", "tokenisations",
                 "passwordless", "secretary", "secretaries", "secretarial", "secretariat",
                 "secretive", "secrete", "secretes", "secreted", "secreting", "secretion",
-                "secretions", "credentialed")
+                "secretions")
 
     def test_the_words(self):
         yes = ("hardcoded password", "Passwords in the guide", "API key in guide", "api_key",
@@ -354,9 +355,15 @@ class TestACredentialKeepsItsSeverity(_Tree):
                # A capital inside a credential word does not break it in two, as it
                # does on main; and a capital between its two words joins them.
                "PassWord", "passWord", "Leaked PassWord in the guide", "SecRet", "ToKen",
-               "CredEntials", "privateKey", "PrivateKey", "apiKEY")
+               "CredEntials", "privateKey", "PrivateKey", "apiKEY",
+               # Taken off the list again: each can describe a real secret.
+               "tokenized", "tokenised", "credentialed", "TOKENIZED", "Credentialed",
+               "Tokenized webhook URL in the guide",
+               "Credentialed database URL in the deployment guide", "a credentialed scan",
+               # A digit in front makes it another word, as a letter does.
+               "2tokenizer")
         no = ("Tokenize the input", "tokenizerInput", "tokenizerConfig", "TokenizerV2",
-              "passwordless login", "the secretary", "a credentialed scan",
+              "passwordless login", "the secretary",
               "a tokenizer, a secretary and a secretion", "TOKENIZER-based", "tokenizer_config",
               # A listed word taken out leaves a gap: what stood either side of it does
               # not close up into a credential word.
@@ -407,7 +414,7 @@ class TestACredentialKeepsItsSeverity(_Tree):
         # it is another word, which nobody listed, and that keeps the severity.
         for word in self.HARMLESS:
             for longer in (word + "x", word + "s2", word + "2", "x" + word, "de" + word,
-                           word + "password", word.upper() + "X"):
+                           "2" + word, word + "password", word.upper() + "X"):
                 if longer.lower() in self.HARMLESS:
                     continue                # `tokenizer` + `s` is `tokenizers`
                 with self.subTest(word=longer):
@@ -425,7 +432,10 @@ class TestACredentialKeepsItsSeverity(_Tree):
                           "Hardcoded secretkey in the deployment guide",
                           "Production passwordhash in guide",
                           # And one this PR's capital-letter split had broken in two.
-                          "Leaked PassWord in the guide"):
+                          "Leaked PassWord in the guide",
+                          # And two whose word was on the list of harmless ones.
+                          "Tokenized webhook URL in the guide",
+                          "Credentialed database URL in the deployment guide"):
                 with self.subTest(catalog=name, title=title):
                     exit_code, report, _ = self.synthesize(
                         bundle, _raw("SEC-A1A", "HIGH", title=title, category="security"))

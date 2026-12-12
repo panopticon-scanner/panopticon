@@ -482,6 +482,14 @@ AS_WRITTEN = "_as_written"
 # first letter to its last: `tokenizer`, `passwordless`, `secretary`. A word nobody
 # listed keeps the finding's severity (#3868, owner ruling).
 #
+# Not on the list, though they look as if they belong: `tokenized`, `tokenised` and
+# `credentialed`. Each can describe a real secret ("Tokenized webhook URL in the
+# guide", "Credentialed database URL").
+#
+# "A whole word" is by ASCII letters and digits. A listed word with a letter of
+# another alphabet against it (`tokenizer` and an accented letter) still reads as
+# the listed word.
+#
 # It was the other way about for a while inside #3863: a word had to END with a
 # credential word, so that a finding about a tokenizer was not read as one about a
 # token. That also let `SECRETKEY` and `passwordhash` through, which main had kept.
@@ -489,12 +497,11 @@ _CREDENTIAL_WORDS = re.compile(
     r"secret|credential|token|password|api[-_ ]?key|private[-_ ]key", re.I)
 _NOT_ABOUT_A_CREDENTIAL = re.compile(
     r"(?<![A-Za-z0-9])(?:"
-    r"tokeni[sz](?:e|es|ed|er|ers|ing|ation|ations)"    # tokenize, tokeniser, tokenization
+    r"tokeni[sz](?:e|es|er|ers|ing|ation|ations)"       # tokenize, tokeniser, tokenization
     r"|passwordless"
     r"|secretar(?:y|ies|ial|iat)"
     r"|secretive"
     r"|secret(?:e|es|ed|ing|ion|ions)"                  # to secrete, a secretion
-    r"|credentialed"                                    # a credentialed scan
     r")(?![A-Za-z0-9])", re.I)
 # `authToken` is two words, and so is `tokenizerConfig`: a capital after a lower-case
 # letter or a digit starts one.
