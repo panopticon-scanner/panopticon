@@ -54,6 +54,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -61,6 +62,9 @@ import tomllib
 import urllib.parse
 import urllib.request
 
+if __name__ == "__main__":  # run by path: keeps devtools/ on sys.path under -I and -P (#3826)
+    import runpy
+    runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "_skill_bootstrap.py"))
 from pin_requirements import parse_requirements, rewrite_requirements
 from requirement_policy import (LINUX_ARCHES, REQUIREMENTS_FILES,
                                 check_requirements, requirements_arches,

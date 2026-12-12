@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The dev tools start under `python3 -I` and `-P` (#3826).** Both modes leave a script's
+  own directory off the import path, and the tools under `devtools/` import each other by bare
+  name, so nine of them stopped with `ModuleNotFoundError` before they could print `--help`:
+  `matrix_stability`, `bump_pins`, `report_pin_bump`, `report_model_sweep`, `file_issues`,
+  `file_fixmes`, `code_scanning_audit`, `reconcile_apply` and `triage`. Isolated mode is how
+  an operator keeps the working directory and the `PYTHON*` variables out of the import path
+  while a tool reads a report or a requirements file they point it at.
+  - `skill/scripts/_bootstrap.py` is still the one place that writes `sys.path`. It now takes
+    directories to keep on the path, and `devtools/_skill_bootstrap.py` hands it the tools' own
+    directory: after `skill/`, once, and left where it is when it is already there. It is
+    never the working directory.
+  - `bump_pins.py` did not run the bootstrap, having no skill import of its own. It does now.
+  - Nothing changes for a tool run the documented way, without either flag.
 - **`--severity` and `--max-verify` read the severity a finding is published at (#3880,
   #3878).** Both read the severity its reviewer claimed, before the override rules moved it. A
   reviewer's finding filed below its code's default is published at the default: with no valid

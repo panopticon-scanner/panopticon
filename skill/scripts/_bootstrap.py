@@ -27,7 +27,8 @@ Running it again is a no-op: the rewrite is idempotent. Imported as a module
 `__main__` block, and `skill/` is already on the path.
 
 `devtools/_skill_bootstrap.py` runs this same file, so this stays the only sys.path
-mutation in the tree, which the guard in tests/test_import_shape.py enforces.
+mutation in the tree, which the guard in tests/test_import_shape.py enforces. It
+hands over its own directory to keep on the path (`KEEP_ON_PATH`, #3826).
 Stdlib only, and nothing from this tree: it runs before `scripts` resolves.
 """
 import os
@@ -45,17 +46,28 @@ def _resolves_to(entry, target):
         return False
 
 
-def rewritten(entries):
-    """`entries` without `skill/scripts` (or a stale `skill/`), `skill/` first."""
-    return [SKILL] + [entry for entry in entries
-                      if not _resolves_to(entry, SCRIPTS) and not _resolves_to(entry, SKILL)]
+def rewritten(entries, keep=()):
+    """`entries` without `skill/scripts` (or a stale `skill/`), `skill/` first.
+
+    `keep` (#3826) is directories that must be on the path as well: each is put
+    right after `skill/` unless an entry already resolves to it. A dev tool names
+    its own directory so, since the tools there import each other flat and
+    `python3 -I` or `-P` leaves a script's directory off the path. They are given
+    resolved, as `SKILL` is."""
+    rest = [entry for entry in entries
+            if not _resolves_to(entry, SCRIPTS) and not _resolves_to(entry, SKILL)]
+    missing = [directory for directory in keep
+               if not any(_resolves_to(entry, directory) for entry in rest)]
+    return [SKILL] + missing + rest
 
 
 # Run by path (`runpy.run_path`, so `__name__` is "<run_path>"), this rewrites
 # sys.path. Imported as `scripts._bootstrap` -- only a test does that -- it
 # changes nothing, so `rewritten` can be checked on a plain list.
 if __name__ != "scripts._bootstrap":
-    sys.path[:] = rewritten(sys.path)
+    # `KEEP_ON_PATH` is set by whoever runs this file with directories of its own
+    # to keep (`devtools/_skill_bootstrap.py`); an entry script here sets none.
+    sys.path[:] = rewritten(sys.path, globals().get("KEEP_ON_PATH", ()))
     # #3779: a phase child holds its driver's run lock by an inherited descriptor
     # (`scripts.run_lock`). It stops here: closed on exec, so nothing this process
     # starts holds the review root, however it is started. Only what a lock is: a
