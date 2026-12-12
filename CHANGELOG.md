@@ -48,6 +48,13 @@
     the catalog's names. `SEC-B3D`, `SEC-B3E`, `SEC-B3F`, `SEC-C3E` and `SEC-H3D` join it, and
     a finding under one of them keeps its severity under a doc tree.
   - **Reports are stamped `meta.ocrdb_version: 0.7.0`.**
+- **The OCRDb guide's search example works on Codex (#3876).** With a catalog that has guides,
+  a reviewer's and an advisor's prompt points at an all-domain routing guide and prints two
+  searches to copy. The first was `grep '^SEC-A1' <guide>`. A reviewer on Codex has one search
+  tool and it matches a literal substring, so `^SEC-A1` found no row and gave no error, which
+  reads as "there is no such code". The example is now `grep 'SEC-A1' <guide>`, which finds the
+  rows either way. No shipped catalog has had a guide, so the line has not been shown on a real
+  run; OCRDb 0.7.0 (#3856) is the first that has one.
 - **agy's prompt budget is 176 KiB on macOS (#3871, part 1).** agy takes its prompt as one
   command-line argument, and its budget was 96 KiB everywhere, from Linux's limit on one
   argument (131,071 bytes). With the OCRDb 0.7.0 catalogue a COD prompt is about 95 KB before

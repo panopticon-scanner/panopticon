@@ -191,14 +191,14 @@ def test_a_bundle_without_guides_has_no_guide_document_or_pointer(tmp_path):
     absent = tmp_path / "ocrdb-guide.tsv"
     rendered = review._render_menu(bundle, "TST", str(absent))
     assert "ocrdb-guide.tsv" not in rendered
-    assert "grep '^TST-F1'" not in rendered
+    assert "grep 'TST-F1'" not in rendered
 
 
 def test_07_pointer_requires_the_document_and_immediately_follows_domain_guide(tmp_path):
     bundle = _bundle_07()
     guide = tmp_path / "ocrdb-guide.tsv"
     without = review._render_menu(bundle, "TST", str(guide))
-    assert "grep '^TST-F1'" not in without
+    assert "grep 'TST-F1'" not in without
     guide.write_text(ocrdb.render_guide_tsv(bundle), encoding="utf-8")
     rendered = review._render_menu(bundle, "TST", str(guide))
     lines = rendered.splitlines()
@@ -207,7 +207,7 @@ def test_07_pointer_requires_the_document_and_immediately_follows_domain_guide(t
     pointer_index = next(i for i, line in enumerate(lines)
                          if "ocrdb-guide.tsv" in line)
     assert pointer_index == domain_index + 1
-    assert "grep '^TST-F1'" in rendered
+    assert "grep 'TST-F1'" in rendered
     assert "grep -i 'timeout'" in rendered
     assert "Before choosing between close codes or citing outside TST" in rendered
 
@@ -298,3 +298,44 @@ def test_panel_prompt_requires_citable_rungs_and_controlled_modifiers():
     assert "linked all-domain routing guide" in template
     advisor = dispatch.load_template("domain-advisor.md")[1]
     assert "linked all-domain routing guide" in advisor
+
+
+def _guide_searches(rendered_menu):
+    """The search commands the guide pointer prints, each as an argument list."""
+    import shlex
+    return [shlex.split(line) for line in rendered_menu.splitlines()
+            if line.strip().startswith("grep ")]
+
+
+def test_each_search_the_pointer_prints_finds_rows_by_regex_and_by_literal_match(tmp_path):
+    """#3876: `grep '^SEC-A1' <guide>` finds rows with grep and none with a search
+    that matches a literal substring, which is all a reviewer on Codex has. No row
+    and no error reads as "there is no such code". Every domain's two examples are
+    run both ways, as they are printed."""
+    import subprocess
+    from scripts import codex_read_tools
+    bundle = _bundle_07()
+    guide = tmp_path / "ocrdb-guide.tsv"
+    guide.write_text(ocrdb.render_guide_tsv(bundle), encoding="utf-8")
+    codex = codex_read_tools.Reader({"reads": [str(guide)]}, str(tmp_path))
+    assert len(bundle["domains"]) == 10
+    for domain in sorted(bundle["domains"]):
+        searches = _guide_searches(review._render_menu(bundle, domain, str(guide)))
+        assert len(searches) == 2, (domain, searches)
+        for command in searches:
+            program, *flags, pattern, path = command
+            # The one program this test runs, named here and not read off the prompt.
+            assert program == "grep" and path == str(guide), command
+            with_grep = subprocess.run(["grep", *flags, pattern, path],
+                                       capture_output=True, text=True, check=False)
+            assert with_grep.returncode == 0 and with_grep.stdout.strip(), (domain, command)
+            found = codex.call("search", {"pattern": pattern, "path": str(guide)})
+            assert not found.get("isError"), (domain, pattern, found)
+            literal = "".join(part.get("text", "") for part in found["content"])
+            assert literal.strip(), "a literal search for %r finds no row" % pattern
+            # And why: plain text, with nothing a regular expression reads specially.
+            assert pattern == pattern.strip() and not set(pattern) & set("^$.*+?[](){}|\\"), pattern
+            # The domain's own example leads to the domain's own rows, both ways.
+            if pattern.startswith(domain):
+                assert any(row.startswith(pattern) for row in with_grep.stdout.splitlines())
+                assert ":%s" % pattern in literal
