@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from tests._test_helpers import REPO_ROOT
 import scripts.discovery as discovery
@@ -42,6 +43,19 @@ class TestRedact(unittest.TestCase):
         out = redact.redact("Authorization: Bearer " + "z" * 24)
         self.assertIn("Bearer [REDACTED]", out)
         self.assertNotIn("z" * 24, out)
+
+    def test_masks_bearer_in_any_letter_case(self):
+        """#3758 row 6. HTTP reads the scheme name without regard to case, and a log or a
+        curl line writes `bearer` and `BEARER` as readily as `Bearer`. The rule's `(?i)` is
+        what covers them; without it only the capitalised word was masked, and no test
+        used another spelling."""
+        for token in ("z" * 24, "abc.def-ghi_jkl.mnop0123", "a1B2c3D4e5F6g7H8i9J0"):
+            for word in ("bearer", "BEARER", "Bearer", "bEaReR"):
+                with self.subTest(word=word, token=token):
+                    self.assertEqual("authorization: %s [REDACTED]" % word,
+                                     redact.redact("authorization: %s %s" % (word, token)))
+                    out = redact.redact("curl -H 'x: y' sent %s %s to the host" % (word, token))
+                    self.assertEqual("curl -H 'x: y' sent %s [REDACTED] to the host" % word, out)
 
     # #3291: the sk- pattern is left-anchored. Every hit of the unanchored one
     # in the #3173 audit was a word ending in `sk` -- a semgrep rule id -- and
@@ -264,6 +278,37 @@ class TestAKeyLongerThanTheRuleBound(unittest.TestCase):
         kept, _truncated = redact._safe_reply("prose\n" + fake_pem(self.LINES) + "\ntail")
         self._assert_no_key_line(kept)
         self.assertTrue(kept.endswith("\ntail"), kept[-40:])
+
+    def test_the_stored_reply_keeps_nothing_from_a_key_header_with_no_end(self):
+        """#3758 row 3. The redactor masks a private key as a block, BEGIN to END. A header
+        whose END is missing, or lies past the scan horizon, is no block: the redactor leaves
+        it and every key line under it. `_safe_reply` drops everything from such a header
+        on, and that cut is the only thing between those lines and the rejected-reply
+        record. With the cut removed, every test passed."""
+        body = self.LINES
+        text = "prose before\n" + pem_begin() + "\n" + body + "\n"
+        # The redactor alone keeps the header and the key lines under it.
+        self.assertIn(body.splitlines()[0], redact.redact_tree(text))
+        kept, truncated = redact._safe_reply(text)
+        self.assertEqual("prose before\n", kept)
+        self.assertTrue(truncated)
+        self.assertNotIn("A" * 64, kept)
+
+    def test_a_key_whose_end_lies_past_the_scan_horizon_is_dropped_from_its_header(self):
+        """The same cut, reached the way the docstring names: the END is in the reply, and
+        beyond what the redactor is handed."""
+        block = fake_pem(self.LINES)
+        with mock.patch.object(redact, "REDACT_CAP", 400), \
+                mock.patch.object(redact, "REJECTED_CAP", 300):
+            text = "prose before\n" + block + "\nprose after\n"
+            self.assertGreater(text.index(pem_end()), 400)        # the END is past the horizon
+            kept, truncated = redact._safe_reply(text)
+        self.assertEqual("prose before\n", kept)
+        self.assertTrue(truncated)
+        self.assertNotIn("A" * 64, kept)
+        # A header that HAS its END in range is a block, masked whole, and the rest is kept.
+        whole, _truncated = redact._safe_reply("prose before\n" + block + "\nprose after\n")
+        self.assertEqual("prose before\n[REDACTED_PRIVATE_KEY]\nprose after\n", whole)
 
     def test_a_report_leaf_keeps_no_key_line(self):
         tree = redact.redact_tree({"findings": [{"id": "SEC-1",
