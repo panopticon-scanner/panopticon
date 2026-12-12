@@ -63,6 +63,29 @@
     Nothing pins a run to the catalog it started on. A run begun on 0.6.0 and resumed after
     the update goes on with 0.7.0 and says nothing: cells already reviewed were shown the old
     menu, and their findings are then held to the new ranges.
+- **An advisor is asked about a claim on the severity it is published at (#3875).** Whether a
+  review cell gets a primary advisor, and a confirmed claim a backup, was scored on the severity
+  the reviewer claimed. The report publishes the severity the override rules leave, which can be
+  higher, and it is raised after the verify phase has passed the claim by. The score now reads
+  the higher of the two, in every place that scores: the verify phase's primary and backup
+  rounds, its check that the phase is done, the check of a backup reply against the claims it
+  was handed, and the report's count of what was owed an answer.
+  - **On the shipped catalog (OCRDb 0.6.0) one kind of claim moves:** a claim filed below its
+    code's default with a `severity_override` that gives no reason. The override is dropped and
+    the claim is published at the default. `SEC-A2A` (default CRITICAL) filed LOW that way was
+    published CRITICAL and unverified, no advisor was asked, and the gate passed with
+    `coverage_certified: true`. It now goes to the primary advisor and, confirmed, to the
+    backup. Filed MEDIUM that way and confirmed by one advisor, it failed the gate without the
+    second opinion a CRITICAL gets; it now gets one, and a backup that rejects it discards it.
+  - **On a catalog with severity ranges** the same holds for every claim filed below its code's
+    default without a valid override, which the range rule raises to the default (#3330).
+  - **Nothing that was verified stops being verified.** A claim the rules lower is scored on the
+    severity its reviewer wrote, as before.
+  - **A claim that was owed an answer and has none makes the run INCONCLUSIVE** and its coverage
+    not certified, where it passed as certified.
+  - The published severity does not change. A run that holds such claims launches more advisors.
+  - The verify phase's done check and the backup reply check now read the catalog, and refuse
+    one they cannot read by name (`OCRDb bundle unreadable`).
 - **The OCRDb guide's search example works on Codex (#3876).** With a catalog that has guides,
   a reviewer's and an advisor's prompt points at an all-domain routing guide and prints two
   searches to copy. The first was `grep '^SEC-A1' <guide>`. A reviewer on Codex has one search

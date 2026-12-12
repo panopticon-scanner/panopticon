@@ -1646,7 +1646,8 @@ class TestTheBackupRoundIsBuiltWithTheGuide(_Cell):
             return real(*args, **kwargs)
         with (mock.patch.object(verify, "_verify_entry", recording),
               mock.patch.object(verify, "_cell_backup_findings",
-                                lambda root, manifest, group, domain: self.loaded()),
+                                lambda root, manifest, group, domain, bundle=None:
+                                self.loaded()),
               mock.patch("scripts.dispatch.registered_agent_name",
                          return_value="panopticon-domain-advisor")):
             guide = review._ensure_ocrdb_guide(self.root, self.bundle)

@@ -58,6 +58,8 @@ from tests.synth.test_verdict_scope import SCHEMA_PATH, _Verdicts, record, verdi
 # (`tests/test_verdict_quality.py`, `tests/synth/test_unread_severity.py`); the tests
 # here that need a range put one on a code themselves (`ranged`).
 NO_RANGES = shipped_catalog_with_ranges_stripped()
+#: The shipped catalog as it is, for the tests that say they want its ranges.
+WITH_RANGES = ocrdb.load_bundle()
 _catalog = mock.patch("scripts.ocrdb.load_bundle", return_value=NO_RANGES)
 
 
@@ -1300,6 +1302,38 @@ class TestOwedFollowsWhatTheControllerAsked(_Verdicts):
         self.assertFalse(verdicts_mod.Owed([declared])(declared))
         self.assertTrue(verdicts_mod.Owed([])({"id": "TL-1", "severity": "LOW"}))
 
+    def test_owed_is_scored_on_the_severity_that_is_published(self):
+        """#3875. `Owed` scores the gate as the verify phase does: on the higher of
+        the severity claimed and the one the report would publish, against the run's
+        catalog. `SEC-A2A` filed LOW with no override is published CRITICAL where
+        there are ranges; scored as claimed, it owed nothing and the run passed as
+        certified. By the file's cell and by the declared cell alike."""
+        ranged = WITH_RANGES
+        self.assertIs(NO_RANGES, ocrdb.load_bundle())      # the module's catalog
+        filed = {"id": "SEC-1", "severity": "LOW", "code": "SEC-A2A", "domain": "SEC",
+                 "_group": "g3", evidence_mod.CELL_DOMAIN_FIELD: "SEC"}
+        declared = {"id": "SEC-2", "severity": "LOW", "code": "SEC-A2A", "domain": "SEC",
+                    "_group": "g1"}
+        self.assertEqual("CRITICAL", codes_mod.severity_after_discipline(filed, ranged))
+        for name, bundle, owes in (("ranges", ranged, True),
+                                   ("no ranges", ocrdb.load_bundle(), False),
+                                   ("no catalog", None, False)):
+            with self.subTest(name):
+                owed = verdicts_mod.Owed([filed, declared], bundle=bundle)
+                self.assertEqual({("g3", "SEC")} if owes else set(), owed.cells)
+                self.assertEqual({("g1", "SEC"), ("g3", "SEC")} if owes else set(),
+                                 owed.declared)
+                self.assertEqual((owes, owes), (owed(filed), owed(declared)))
+                self.assertEqual(owed.declared,
+                                 plan_mod.engaged_matrix_cells([filed, declared], bundle))
+        # An override that gives no reason is raised to the default on any catalog.
+        bare = dict(filed, severity_override={})
+        self.assertTrue(verdicts_mod.Owed([bare], bundle=ocrdb.load_bundle())(bare))
+        # A claim the report will lower is owed its answer as before.
+        above = dict(filed, code="COD-A1A", severity="CRITICAL")
+        self.assertEqual("MEDIUM", codes_mod.severity_after_discipline(above, ranged))
+        self.assertTrue(verdicts_mod.Owed([above], bundle=ranged)(above))
+
 
 GATE_RANK = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
 GRADES = ["S", "A", "B", "C", "D", "F", "X"]       # best first
@@ -2294,8 +2328,8 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
         """The groups whose review cell reaches the verify gate, scored as the driver
         scores it: over every claim in the cell's file, whatever domain each declares."""
         return {group for group in ("g1", "g2", "g3")
-                if score_gate.should_engage_primary([f for f in loaded
-                                                     if f.get("_group") == group])}
+                if score_gate.should_engage_primary(
+                    [f for f in loaded if f.get("_group") == group], ocrdb.load_bundle())}
 
     def test_the_property(self):
         rng = random.Random(self.SEED)

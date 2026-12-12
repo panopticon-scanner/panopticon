@@ -170,6 +170,20 @@ HIGH, and code quality (QAL) at MEDIUM: the highest ceiling of each domain's cod
   the four and it is rated above that ceiling, it carries `severity_outside_range: {domain,
   ceiling}` (ids in `meta.severity_outside_range`).
 - Scanner findings are never touched.
+
+**An advisor is asked about a claim on the severity it is published at (#3875).** A review cell
+gets a primary advisor, and a confirmed claim its backup, when a score of the cell's claims
+reaches a floor. The score weighs each claim's severity, and it reads the higher of two: the
+severity the reviewer wrote, and the one the report publishes after the rules above.
+- A claim the rules raise is asked about as what it will be published at. `SEC-A2A` (default
+  CRITICAL) filed LOW with a `severity_override` that gives no reason is published CRITICAL. It
+  goes to the primary advisor and, once confirmed, to the backup. Scored as LOW it went to
+  neither, and was published CRITICAL and unverified in a run that passed.
+- A claim the rules lower is asked about as before, on the severity its reviewer wrote. Nothing
+  that was verified stops being verified.
+- The report counts what was owed an answer by the same score (`coverage_certified`, and the
+  `INCONCLUSIVE` gate for a claim that was owed one and has none).
+- The published severity is not changed by any of this.
 - The terminal summary has one line for each list, and the finding's card on the page says it.
 
 **A severity nobody could read is CRITICAL, and stays CRITICAL (#2990, #3210, #3860).** A
