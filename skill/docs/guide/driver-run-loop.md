@@ -464,11 +464,16 @@ unenforced launch also carries `--disallowedTools=<UNENFORCED_DENIED_TOOLS>`, wh
 operator's own user-scope allow rules (#1753). `--bare`
 and `--safe-mode` are never passed: both disable hooks, and either would silently un-arm the read
 and write guards. `--setting-sources user` also keeps the reasoning effort the operator last saved
-with `/effort`, so every launch names its role's effort itself (#3893): as
-`CLAUDE_CODE_EFFORT_LEVEL` in the child's environment, which Claude Code puts above an agent's
-`effort:`, `--effort` and the saved settings, and as `--effort <level>` on the argv where the CLI
-advertises the flag. A level the operator exported is replaced for the child, and the loop says so
-once on stderr. **Codex:** the child's process cwd is the same empty, run-owned scratch directory
+with `/effort`, so every launch names its role's effort itself (#3893), as
+`CLAUDE_CODE_EFFORT_LEVEL`, which Claude Code puts above an agent's `effort:`, `--effort` and the
+saved settings. It is set in two places, because an `env` entry in the operator's user settings
+replaces a variable the child merely inherits: in the child's environment, and as an `env` entry
+in the settings file the launch names. That file is `host-settings-effort/<level>.json` in the run
+folder, a copy of the armed `host-settings.json` made at launch, one per level since a batch can
+mix them; the guards go on arming `host-settings.json`, and the copies are guard state like it.
+`--effort <level>` rides on the argv too where the CLI advertises the flag. A level the operator
+exported is replaced for the child, and the loop says so once on stderr. **Codex:** the child's
+process cwd is the same empty, run-owned scratch directory
 `--cd` names, outside the review root — not the review root itself — so whichever root the CLI keys
 its discovery off, it finds nothing of the target's; `project_doc_max_bytes = 0` suppresses
 `AGENTS.md`, while `features.skip_host_skill_discovery` is measured **not** to suppress project

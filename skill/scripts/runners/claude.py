@@ -8,6 +8,7 @@ import sys
 import threading
 
 import scripts.dispatch as dispatch
+import scripts.guard_rules as guard_rules
 import scripts.model_resolver as model_resolver
 import scripts.probes.common as probes_common
 import scripts.redact as redact
@@ -209,12 +210,63 @@ def unenforced_argv_problem(cmd):
 # and /env-vars, read 2026-12-12): this environment variable; a level picked in the
 # session; an agent's `effort:`; `--effort`; the saved settings; the model's default.
 # The variable is therefore the one channel that holds for an `--agent` launch, whose
-# registered shell carries an `effort:` of its own, and setting it in the child's
-# environment replaces whatever the operator exported. `--effort` rides beside it
-# where the CLI advertises the flag: it says the same thing on the argv, and it is
-# the fallback on a build that would not read the variable.
+# registered shell carries an `effort:` of its own.
+#
+# WHERE the variable is set matters (#3896 review). The child's environment is not
+# enough: an `env` entry in a settings file replaces the value the process inherited,
+# and `--setting-sources user` loads the operator's user settings, where such an entry
+# is ordinary. So the level is ALSO written as an `env` entry in the file `--settings`
+# names, which outranks user settings (`effort_settings`). `--effort` rides beside
+# both where the CLI advertises the flag.
+#
+# What still outranks the run: managed (enterprise) settings, and a `maxEffortLevel`
+# cap in user or managed settings, which lowers a level above it. Neither is the
+# run's to set; the guide says so.
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT_FLAG = "--effort"
+
+
+def effort_settings(settings_path, effort):
+    """The settings file a launch at `effort` is pointed at (#3896 review): the
+    armed one, copied, with `env: {CLAUDE_CODE_EFFORT_LEVEL: <effort>}` added.
+
+    One file per LEVEL, never one per batch: a verify batch mixes roles, and so
+    levels, and its entries launch at the same time. The copy is made at launch,
+    from what the armed file holds at that moment, so it carries exactly the hooks
+    `Guards.arm` last wrote; arming and disarming go on reading and writing
+    SETTINGS_FILE and never see this one. It is written only when it would change.
+
+    Returns `settings_path` itself when there is no effort, and when the armed
+    file cannot be read as a JSON object. There is then nothing to copy the hooks
+    from, and a file holding the `env` entry alone would launch a reviewer with no
+    guard where the armed path would not have launched one.
+
+    Raises OSError when the copy cannot be written, or when its directory is a
+    symbolic link: the run folder sits inside the reviewed tree.
+    """
+    if not effort or not settings_path:
+        return settings_path
+    try:
+        with open(settings_path, encoding="utf-8") as fh:
+            armed = json.load(fh)
+    except (OSError, ValueError):
+        return settings_path
+    if not isinstance(armed, dict):
+        return settings_path
+    directory = os.path.join(os.path.dirname(settings_path), base.EFFORT_SETTINGS_DIR)
+    if os.path.islink(directory):
+        raise OSError("%s is a symbolic link" % directory)
+    env = armed.get("env")
+    wanted = dict(armed, env={**(env if isinstance(env, dict) else {}), EFFORT_ENV: effort})
+    path = os.path.join(directory, "%s.json" % effort)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current = None if os.path.islink(path) else json.load(fh)
+    except (OSError, ValueError):
+        current = None
+    if current != wanted:
+        guard_rules.atomic_write_json(path, wanted, indent=2)
+    return path
 
 
 def entry_effort(entry):
@@ -353,6 +405,8 @@ class Runner(base.HostRunner):
         # Entries launch from a pool of threads, and the operator is told once.
         self._said_operator_effort = False
         self._operator_effort_lock = threading.Lock()
+        # ...and several entries of one level write one settings file between them.
+        self._effort_settings_lock = threading.Lock()
 
     def prepare(self, run_dir, review_root):
         """Resolve this run's three guard paths and make sure the folder the
@@ -580,7 +634,9 @@ class Runner(base.HostRunner):
         The run's value wins: whatever the operator exported is replaced in the
         child's environment, and said once per run on stderr, since an operator
         who set it expects it to apply. The way to change a role's effort is its
-        PANOPTICON_MODEL_<ROLE> override, which the run records.
+        PANOPTICON_MODEL_<ROLE> override, which the run records. This half alone
+        does not hold against an `env` entry in the operator's user settings;
+        `effort_settings` is the half that does.
 
         An entry that names no effort is one a version before #3893 wrote. Its
         launch is left as it was, the operator's variable included.
@@ -624,7 +680,15 @@ class Runner(base.HostRunner):
         if problem:                     # #3893: never an unchecked value in the child's environment
             return base.RunResult.refused(entry.get("id"), "refused before launch: %s (#3893)" % problem)
         run_env = self.effort_env(self.launch_env(env), effort)
-        cmd = self.command(entry, self.settings_path, self.max_turns)
+        try:
+            with self._effort_settings_lock:
+                settings = effort_settings(self.settings_path, effort)
+        except OSError as exc:          # #3893: never at a level the run did not set
+            return base.RunResult.refused(
+                entry.get("id"), "refused before launch: the settings file that sets this "
+                "entry's effort could not be written (%s) (#3893)"
+                % redact.redact_diagnostic("%s: %s" % (type(exc).__name__, exc), 200))
+        cmd = self.command(entry, settings, self.max_turns)
         problem = unenforced_argv_problem(cmd)
         if problem:                     # #2061: never launch an unenforced reviewer unconfined
             return base.RunResult.refused(entry.get("id"), "refused before launch: %s (#2061)" % problem)

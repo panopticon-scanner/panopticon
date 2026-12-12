@@ -84,19 +84,25 @@ role in `model-profiles.yml` now names an `effort`, `medium` for all five: that 
 default of Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5. The levels are `low`, `medium`, `high`,
 `xhigh` and `max`. How it is applied depends on who launches the agent:
 
-- **Headless.** The runner sets the entry's effort as `CLAUDE_CODE_EFFORT_LEVEL` in the child's
-  environment and, where the CLI advertises it, as `--effort`. Claude Code reads the variable
-  above an agent's `effort:`, `--effort` and the saved settings, so the run's value wins. If the
-  operator exported the variable, it is replaced for the child and the loop says so once.
+- **Headless.** The runner sets the entry's effort as `CLAUDE_CODE_EFFORT_LEVEL`, which Claude
+  Code reads above an agent's `effort:`, `--effort` and the saved settings. It sets it in the
+  child's environment and in the `env` of the settings file the launch names, which outranks an
+  `env` entry in the operator's user settings; and as `--effort` where the CLI advertises it. If
+  the operator exported the variable, it is replaced for the child and the loop says so once.
+  The setup scan, the write canary and the output-shape probe are launched the same way.
+- **What can still override a headless run.** Managed (enterprise) settings outrank what a
+  launch passes, and a `maxEffortLevel` cap in user or managed settings lowers a level above
+  it. Neither is the run's to set, and the report still records the level that was requested.
 - **Session mode.** The driver launches nothing. The shipped workflow passes each entry's effort
   on its launch, and each registered agent names its role's as `effort:` in its frontmatter (run
   `--emit-host-agents claude` again after upgrading). The run cannot set the session's own
   environment: a `CLAUDE_CODE_EFFORT_LEVEL` the session was started with still wins, and
   `driver loop` prints a NOTICE when it sees one.
 - **Changing a role's effort.** Set `PANOPTICON_MODEL_<ROLE>` to a JSON object with an `effort`,
-  such as `{"model":"claude-opus-5-5","effort":"xhigh"}`. An override that names only a model
-  keeps the role's effort. A value that is not one of the five levels is refused before anything
-  is dispatched. In session mode an overridden effort differs from the one the registered agent
+  such as `{"model":"claude-opus-5-5","effort":"xhigh"}` or `{"effort":"xhigh"}`. An override
+  that names only a model keeps the role's effort, and one that names only an effort keeps the
+  role's model. A value that is not one of the five levels is refused before anything is
+  dispatched. In session mode an overridden effort differs from the one the registered agent
   names, and the loop says so: use a headless run to be sure of it.
 - **In the report.** A headless run's ledger rows carry `requested_effort`, and the report puts it
   beside the model in `meta.models_used` and `meta.cost.dispatches`. It is what the launch asked

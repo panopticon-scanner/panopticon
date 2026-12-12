@@ -252,12 +252,24 @@ class TestModelResolver(unittest.TestCase):
                 ('{"model": "gemini-4-carbon", "effort": "High"}', "effort must be one of"),
                 ('{"model": "gemini-4-carbon-max", "effort": "high"}', "already names one"),
                 ('{"model": "gemini-4-carbon", "effort": null}', "effort must be one of"),
-                ('{"effort": "high"}', "with no model"),
-                ('{"model": null, "effort": "high"}', "with no model"),
                 ('{"model": "gemini-4-argon-high", "effort": "high"}', "already names one")):
             for host in ("agy", None):
                 with self.subTest(value=value, host=host):
                     self._refused(value, host, why)
+
+    def test_an_effort_with_no_model_is_refused_on_agy_at_start_and_at_use(self):
+        """#3896 review: with no host named the rule is not decided, so a run gets the same
+        answer with `--host` and without. Claude takes an effort alone; agy refuses at use."""
+        key = "PANOPTICON_MODEL_DOMAIN_PANEL"
+        for value in ('{"effort": "high"}', '{"model": null, "effort": "high"}'):
+            with self.subTest(value=value):
+                self._refused(value, "agy", "effort is set with no model to apply it to")
+                with mock.patch.dict(os.environ, {key: value}):
+                    mr.validate_env_overrides(None)
+                    mr.validate_env_overrides("claude")
+                    with self.assertRaisesRegex(ValueError, "agy domain_panel effort is set "
+                                                            "with no model to apply it to"):
+                        mr.entry_policy("agy", "domain_panel")
 
     def test_a_level_only_claude_has_is_refused_on_agy_at_start_and_at_use(self):
         """#3564 capture: agy lists only low, medium and high. #3893: `xhigh` and `max` are
@@ -304,11 +316,45 @@ class TestModelResolver(unittest.TestCase):
                 mr.validate_env_overrides("claude")
                 self.assertEqual({"model": "claude-opus-5-5", "effort": level},
                                  mr.entry_policy("claude", "domain_panel"))
-        # An effort needs no model on Claude: the level applies to whichever model runs.
-        with mock.patch.dict(os.environ, {key: '{"effort": "high"}'}):
-            mr.validate_env_overrides("claude")
+
+    def test_a_claude_override_that_names_only_an_effort_keeps_the_roles_model(self):
+        """#3896 review: the override replaces the whole row, so an effort alone dropped the
+        model, and an unenforced reviewer ran on the operator's default one."""
+        for role, model in (("domain_panel", "claude-sonnet-5-5"),
+                            ("domain_advisor", "claude-opus-5-5"), ("scout", "claude-haiku-5-5")):
+            key = "PANOPTICON_MODEL_%s" % role.upper()
+            with self.subTest(role=role), mock.patch.dict(os.environ, {key: '{"effort": "high"}'}):
+                # The same answer whether or not the run named its host at the start.
+                mr.validate_env_overrides("claude")
+                mr.validate_env_overrides(None)
+                self.assertEqual({"model": model, "effort": "high"},
+                                 mr.entry_policy("claude", role))
+                # ...and the model-binding probe reads the model the entry will carry.
+                self.assertEqual(model, mr.resolve_model("claude", role)["model"])
+        # A model the override WRITES stays as written, null included: that is the stated
+        # "inherit the session's model", and it is `setup_scan`'s own row.
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL":
+                                          '{"model": null, "effort": "high"}'}):
             self.assertEqual({"model": None, "effort": "high"},
                              mr.entry_policy("claude", "domain_panel"))
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN": '{"effort": "max"}'}):
+            self.assertEqual({"model": None, "effort": "max"},
+                             mr.entry_policy("claude", "setup_scan"))
+
+    def test_only_a_host_that_takes_an_effort_alone_has_one_for_an_unbound_entry(self):
+        self.assertEqual("medium", mr.unbound_entry_effort("claude", "setup_scan"))
+        for host in ("codex", "agy", "kimi", "gemini", "generic"):
+            with self.subTest(host=host):
+                self.assertIsNone(mr.unbound_entry_effort(host, "setup_scan"))
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN": '{"effort": "turbo"}'}):
+            with self.assertRaisesRegex(ValueError, "claude setup_scan effort must be one of"):
+                mr.unbound_entry_effort("claude", "setup_scan")
+        # agy passes an effort WITH its model, so an entry that binds no model has none there,
+        # even when the role's policy names one.
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN":
+                                          '{"model": "gemini-4-carbon", "effort": "high"}'}):
+            self.assertEqual("high", mr.entry_policy("agy", "setup_scan")["effort"])
+            self.assertIsNone(mr.unbound_entry_effort("agy", "setup_scan"))
 
     def test_a_claude_effort_that_is_no_level_is_refused_at_start_and_at_use(self):
         key = "PANOPTICON_MODEL_DOMAIN_PANEL"
@@ -517,12 +563,15 @@ class TestModelResolver(unittest.TestCase):
 
     def test_plain_ids_and_valid_objects_allow_surrounding_whitespace(self):
         key = "PANOPTICON_MODEL_ADVISOR"
+        # #3893: on Claude the role's own effort rides with an override that names none.
         with mock.patch.dict(os.environ, {key: "  custom-model  "}):
             self.assertEqual(mr.resolve_model("claude", "advisor"),
-                             {"model": "custom-model"})
+                             {"model": "custom-model", "effort": "medium"})
+            self.assertEqual(mr.resolve_model("gemini", "advisor"), {"model": "custom-model"})
         with mock.patch.dict(os.environ, {key: '  {"model":"custom-model","max_context_size":42}  '}):
             self.assertEqual(mr.resolve_model("claude", "advisor"),
-                             {"model": "custom-model", "max_context_size": 42})
+                             {"model": "custom-model", "max_context_size": 42,
+                              "effort": "medium"})
 
     def test_cli_beats_env(self):
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_ADVISOR": "env-advisor"}):

@@ -9,17 +9,25 @@
   - **Every Claude role names an effort in `model-profiles.yml`: `medium`**, the documented
     default of all four models. `setup_scan` has one too; it inherits the session's model and
     would otherwise inherit its saved effort.
-  - **A headless launch sets it where nothing overrides it**: as `CLAUDE_CODE_EFFORT_LEVEL` in
-    the child's environment, which Claude Code reads above an agent's `effort:`, `--effort` and
-    the saved settings, and as `--effort` where the CLI advertises the flag. A level the operator
+  - **A headless launch sets it as `CLAUDE_CODE_EFFORT_LEVEL`**, which Claude Code reads above
+    an agent's `effort:`, `--effort` and the saved settings. It is set in the child's
+    environment and also in the `env` of the settings file the launch names, because an `env`
+    entry in the operator's user settings replaces a variable the child merely inherits. That
+    file is a per-level copy of the armed `host-settings.json`; the guards arm the file they
+    always did. `--effort` rides on the argv where the CLI advertises it. A level the operator
     exported is replaced for the child, and the loop says so once on stderr.
+  - **The setup scan, the write canary and the output-shape probe launch the same way.** The
+    setup scan's entry now carries its effort; its model stays unbound.
+  - **Still outside the run's control:** managed (enterprise) settings, and a `maxEffortLevel`
+    cap in user or managed settings, which lowers a level above it.
   - **Session mode.** The shipped workflow passes each entry's effort on its launch, and each
     registered agent names its role's in its frontmatter. Run `--emit-host-agents claude` again
     after upgrading. The run cannot set the session's own environment, so when the session was
     started with `CLAUDE_CODE_EFFORT_LEVEL` the loop prints a NOTICE that it wins.
   - **To change a role's effort**, set `PANOPTICON_MODEL_<ROLE>` to
-    `{"model":"<model>","effort":"<level>"}`. An override that names only a model keeps the
-    role's effort. A value that is not `low`, `medium`, `high`, `xhigh` or `max` is refused.
+    `{"model":"<model>","effort":"<level>"}`, or to `{"effort":"<level>"}` alone. An override
+    that names only one of the two keeps the role's own for the other. A value that is not
+    `low`, `medium`, `high`, `xhigh` or `max` is refused.
   - **The report** carries `requested_effort` beside the model in `meta.models_used` and
     `meta.cost.dispatches`, from the ledger rows of a headless run. It is what the launch asked
     for; Claude Code reports no effort back.

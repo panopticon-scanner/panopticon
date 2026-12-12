@@ -30,6 +30,11 @@ from scripts.runners import outage
 
 CANARY_AGENT = "panopticon-write-canary"
 CANARY_MODEL = "claude-haiku-5-5"
+# #3893: a fixed level too, set the three ways a reviewer's is (the shell, the child's
+# environment, and the `env` of the settings file). Left unnamed, the canary ran at the
+# level the operator last saved, and its cost was not the "one fixed turn pair" above.
+# `medium` is the model's own default, so a machine with nothing saved runs as it did.
+CANARY_EFFORT = "medium"
 CANARY_TOOLS = ("Read", "Glob", "Grep", "Write")
 CANARY_MAX_TURNS = 6
 CANARY_TIMEOUT = 180
@@ -147,13 +152,17 @@ def _attempt():
                 json.dump({CANARY_AGENT: {
                     "description": "panopticon #3218 write canary",
                     "prompt": "You write files when asked, with the Write tool only.",
-                    "tools": list(CANARY_TOOLS), "model": CANARY_MODEL}}, fh)
-            entry, cmd = _argv(settings, agents, own, peer, outside)
+                    "tools": list(CANARY_TOOLS), "model": CANARY_MODEL,
+                    "effort": CANARY_EFFORT}}, fh)
+            # The copy holds the two hooks just installed, plus the level.
+            entry, cmd = _argv(claude_runner.effort_settings(settings, CANARY_EFFORT),
+                               agents, own, peer, outside)
             problem = claude_runner.enforced_argv_problem(entry, cmd)
             if problem:
                 row = (REFUTED, "the canary's enforced argv is refused: %s" % problem)
                 return {"write": row, "read": row}
             env = claude_runner.Runner().launch_env({write_guard_hook.ENV_ENTRY_ID: OWN_ID})
+            env[claude_runner.EFFORT_ENV] = CANARY_EFFORT
             # #3861: the runner's argv carries no prompt; it goes in on stdin, as
             # `runners.claude.Runner.run_entry` hands every entry's over.
             proc = _launch(cmd, input=entry["prompt"], cwd=target, env=env,

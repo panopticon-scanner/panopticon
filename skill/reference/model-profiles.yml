@@ -32,8 +32,10 @@ hosts:
   # version and profile gave different reviews on different machines. `medium` is the
   # documented default of all four models below, and of the session models `setup_scan`
   # inherits (https://code.claude.com/docs/en/model-config, read 2026-12-12). A headless
-  # launch sets it as CLAUDE_CODE_EFFORT_LEVEL, which nothing in Claude Code overrides; a
-  # registered agent carries it as `effort:` for a session-mode run.
+  # launch sets it as CLAUDE_CODE_EFFORT_LEVEL, in the child's environment and in the `env`
+  # of the settings file it passes, which outranks the operator's user settings. Managed
+  # settings, and a `maxEffortLevel` cap, can still override it. A registered agent carries
+  # it as `effort:` for a session-mode run.
   claude:
     scout:
       model: claude-haiku-5-5

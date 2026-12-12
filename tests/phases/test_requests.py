@@ -142,10 +142,13 @@ class TestBoundModel(unittest.TestCase):
     def test_returns_the_resolved_model_string(self):
         with mock.patch.object(model_resolver, "resolve_model",
                                return_value={"model": "SENTINEL", "alias": "x"}) as rm:
-            # #3893: on Claude the role's effort rides beside the model, as on Codex.
-            self.assertEqual({"model": "SENTINEL", "effort": "medium"},
-                             requests.bound_policy("claude", "domain_panel"))
+            self.assertEqual({"model": "SENTINEL"}, requests.bound_policy("claude", "domain_panel"))
         rm.assert_called_once_with("claude", "domain_panel")
+        # #3893: on Claude the effort the resolver names rides beside the model, as on Codex.
+        with mock.patch.object(model_resolver, "resolve_model",
+                               return_value={"model": "SENTINEL", "effort": "high", "alias": "x"}):
+            self.assertEqual({"model": "SENTINEL", "effort": "high"},
+                             requests.bound_policy("claude", "domain_panel"))
 
     def test_a_host_with_no_model_policy_binds_none(self):
         # generic: registry row, no profile table, no fallback table (#3494

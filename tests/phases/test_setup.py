@@ -276,10 +276,45 @@ class TestDriverSetup(unittest.TestCase):
         # so the exception stays a decision rather than becoming an omission.
         d = self._repo()
         with mock.patch.object(model_resolver, "resolve_model",
-                               return_value={"model": "SENTINEL"}) as rm:
+                               return_value={"model": "SENTINEL", "effort": "high"}) as rm:
             entry = setup._setup_scan_entry(d, "PROMPT", "claude")
         self.assertIsNone(entry["model"])
-        rm.assert_not_called()
+        # #3893: the resolver IS read now, for the effort alone. The model it names is
+        # still not taken.
+        rm.assert_called_once_with("claude", "setup_scan")
+        self.assertEqual("high", entry["effort"])
+
+    def test_the_setup_scans_entry_carries_its_effort_and_keeps_its_model_unbound(self):
+        """#3896 review: `_setup_scan_entry` wrote `model: None` by hand and never read the
+        policy, so a headless scan ran at the operator's saved effort and an effort in
+        PANOPTICON_MODEL_SETUP_SCAN was accepted and ignored."""
+        d = self._repo()
+        entry = setup._setup_scan_entry(d, "PROMPT", "claude")
+        self.assertEqual((None, "medium", False),
+                         (entry["model"], entry["effort"], entry["enforced"]))
+        write_host_evidence(d, {hosts.TOOL_POLICY_ENFORCED: hosts.PROVEN})
+        entry = setup._setup_scan_entry(d, "PROMPT", "claude")
+        self.assertEqual((None, "medium", True),
+                         (entry["model"], entry["effort"], entry["enforced"]))
+        for override, effort in (('{"effort": "xhigh"}', "xhigh"),
+                                 ('{"model": "claude-opus-5-5", "effort": "low"}', "low"),
+                                 ("claude-opus-5-5", "medium")):
+            with self.subTest(override=override), \
+                    mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN": override}):
+                entry = setup._setup_scan_entry(d, "PROMPT", "claude")
+                self.assertIsNone(entry["model"])          # R-F4-2: a named model is not bound
+                self.assertEqual(effort, entry["effort"])
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SETUP_SCAN": '{"effort": "turbo"}'}):
+            with self.assertRaisesRegex(ValueError, "effort must be one of"):
+                setup._setup_scan_entry(d, "PROMPT", "claude")
+
+    def test_a_host_that_takes_no_effort_alone_gets_none_on_its_setup_entry(self):
+        d = self._repo()
+        for host in ("codex", "kimi", "agy", "gemini", "generic"):
+            with self.subTest(host=host):
+                entry = setup._setup_scan_entry(d, "PROMPT", host)
+                self.assertNotIn("effort", entry)
+                self.assertIsNone(entry["model"])
 
     def test_setup_scan_names_its_registered_shell_on_a_proven_host(self):
         # #1737 (AGT-B1D): the one dispatch that reads the WHOLE untrusted

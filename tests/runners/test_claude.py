@@ -732,6 +732,174 @@ class TestTheEntrysEffortIsSetWhereNothingOverridesIt(unittest.TestCase):
         self.assertEqual((None, None), claude_runner.entry_effort(None))
 
 
+class TestTheLevelIsAlsoInTheSettingsTheLaunchNames(unittest.TestCase):
+    """#3896 review: an `env` entry in the operator's user settings replaces the variable
+    the child inherits, and `--setting-sources user` loads those settings. So each launch
+    names a copy of the armed settings file that also sets the level in `env`: what
+    `--settings` passes outranks user settings. One copy per level, because a verify batch
+    mixes levels; the guards go on arming the file they always did."""
+
+    ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+
+    def armed(self, d):
+        import scripts.orchestrate as orchestrate
+        run_dir = os.path.join(d, ".panopticon", "runs", "t")
+        os.makedirs(run_dir)
+        seen = []
+
+        def fake_run(cmd, **kw):
+            seen.append(list(cmd))
+            return mock.Mock(returncode=0, stdout=json.dumps(ENVELOPE), stderr="")
+
+        runner = claude_runner.Runner("claude", runner=fake_run)
+        runner.prepare(run_dir, review_root=d)
+        entry = dict(_entry(True), out_file=os.path.join(run_dir, "findings-app-SEC.json"),
+                     scope={"files": [], "dirs": [os.path.abspath(d)]})
+        orchestrate.Guards("headless", run_dir=run_dir).arm([entry])
+        return runner, run_dir, entry, seen
+
+    @staticmethod
+    def named(cmd):
+        return cmd[cmd.index("--settings") + 1]
+
+    @staticmethod
+    def load(path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_the_launch_names_a_copy_of_the_armed_file_that_also_sets_the_level(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, seen = self.armed(d)
+            armed = self.load(runner.settings_path)
+            result = runner.run_entry(dict(entry, effort="medium"), {})
+            self.assertTrue(result.ok, result.error)
+            (cmd,) = seen
+            copy = os.path.join(run_dir, base.EFFORT_SETTINGS_DIR, "medium.json")
+            self.assertEqual(copy, self.named(cmd))
+            self.assertEqual(1, cmd.count("--settings"))
+            self.assertEqual(dict(armed, env={self.ENV: "medium"}), self.load(copy))
+            # The same two hooks the guards armed, entry for entry...
+            self.assertEqual(2, len(armed["hooks"]["PreToolUse"]))
+            self.assertIn(write_guard_hook._hook_entry(runner.allowlist_path),
+                          self.load(copy)["hooks"]["PreToolUse"])
+            self.assertIn(read_guard_hook._hook_entry(runner.scope_path),
+                          self.load(copy)["hooks"]["PreToolUse"])
+            # ...and the armed file is as the guards left it: they never see the copy.
+            self.assertEqual(armed, self.load(runner.settings_path))
+            self.assertEqual(["hooks"], sorted(self.load(runner.settings_path)))
+
+    def test_a_batch_that_mixes_levels_gets_one_file_for_each(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, seen = self.armed(d)
+            for level in ("medium", "xhigh", "medium"):
+                runner.run_entry(dict(entry, effort=level), {})
+            names = [os.path.relpath(self.named(cmd), run_dir) for cmd in seen]
+            self.assertEqual([os.path.join(base.EFFORT_SETTINGS_DIR, level + ".json")
+                              for level in ("medium", "xhigh", "medium")], names)
+            for level in ("medium", "xhigh"):
+                copy = self.load(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR, level + ".json"))
+                self.assertEqual({self.ENV: level}, copy["env"])
+                self.assertEqual(self.load(runner.settings_path)["hooks"], copy["hooks"])
+            self.assertEqual(["medium.json", "xhigh.json"],
+                             sorted(os.listdir(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR))))
+
+    def test_the_copy_is_written_once_and_follows_the_armed_file_when_that_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, seen = self.armed(d)
+            real = claude_runner.guard_rules.atomic_write_json
+            with mock.patch.object(claude_runner.guard_rules, "atomic_write_json",
+                                   side_effect=real) as written:
+                for _ in range(3):
+                    runner.run_entry(dict(entry, effort="medium"), {})
+                self.assertEqual(1, written.call_count)
+                # A later arm writes the armed file again; the next launch's copy has it.
+                armed = self.load(runner.settings_path)
+                armed["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": []})
+                with open(runner.settings_path, "w", encoding="utf-8") as fh:
+                    json.dump(armed, fh)
+                runner.run_entry(dict(entry, effort="medium"), {})
+                self.assertEqual(2, written.call_count)
+            copy = self.load(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR, "medium.json"))
+            self.assertEqual(armed["hooks"], copy["hooks"])
+
+    def test_an_env_the_armed_file_already_has_is_kept_and_the_level_is_ours(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, _seen = self.armed(d)
+            armed = dict(self.load(runner.settings_path), env={"OTHER": "1", self.ENV: "max"})
+            with open(runner.settings_path, "w", encoding="utf-8") as fh:
+                json.dump(armed, fh)
+            runner.run_entry(dict(entry, effort="low"), {})
+            copy = self.load(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR, "low.json"))
+            self.assertEqual({"OTHER": "1", self.ENV: "low"}, copy["env"])
+
+    def test_with_nothing_to_copy_the_launch_names_the_file_it_always_did(self):
+        """Never a file holding the `env` entry alone: that would launch a reviewer with
+        no guard where the armed path would not have launched one."""
+        for body in (None, "not json", "[1, 2]", '"hooks"'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                runner, run_dir, entry, seen = self.armed(d)
+                if body is None:
+                    os.unlink(runner.settings_path)
+                else:
+                    with open(runner.settings_path, "w", encoding="utf-8") as fh:
+                        fh.write(body)
+                result = runner.run_entry(dict(entry, effort="medium"), {})
+                self.assertTrue(result.ok, result.error)
+                self.assertEqual(runner.settings_path, self.named(seen[0]))
+                self.assertFalse(os.path.exists(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR)))
+
+    def test_an_entry_with_no_effort_names_the_armed_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, seen = self.armed(d)
+            runner.run_entry(entry, {})
+            self.assertEqual(runner.settings_path, self.named(seen[0]))
+            self.assertFalse(os.path.exists(os.path.join(run_dir, base.EFFORT_SETTINGS_DIR)))
+
+    def test_a_copy_that_cannot_be_written_is_refused_before_launch(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner, _run_dir, entry, seen = self.armed(d)
+            with mock.patch.object(claude_runner.guard_rules, "atomic_write_json",
+                                   side_effect=OSError("No space left on device")):
+                result = runner.run_entry(dict(entry, effort="medium"), {})
+            self.assertEqual([], seen)
+            self.assertFalse(result.ok)
+            self.assertIn("refused before launch: the settings file that sets this entry's "
+                          "effort could not be written (OSError: No space left on device) "
+                          "(#3893)", result.error)
+
+    def test_a_planted_link_where_the_copies_go_is_refused_and_not_written_through(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as elsewhere:
+            runner, run_dir, entry, seen = self.armed(d)
+            os.symlink(elsewhere, os.path.join(run_dir, base.EFFORT_SETTINGS_DIR))
+            result = runner.run_entry(dict(entry, effort="medium"), {})
+            self.assertEqual([], seen)
+            self.assertFalse(result.ok)
+            self.assertIn("is a symbolic link", result.error)
+            self.assertEqual([], os.listdir(elsewhere))
+
+    def test_entries_launched_at_once_share_one_whole_file(self):
+        import concurrent.futures
+        with tempfile.TemporaryDirectory() as d:
+            runner, run_dir, entry, seen = self.armed(d)
+            real = claude_runner.guard_rules.atomic_write_json
+            with mock.patch.object(claude_runner.guard_rules, "atomic_write_json",
+                                   side_effect=real) as written, \
+                    concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(
+                    lambda index: runner.run_entry(dict(entry, effort="medium"), {}), range(24)))
+            self.assertTrue(all(result.ok for result in results))
+            self.assertEqual(1, written.call_count)
+            self.assertEqual({os.path.join(run_dir, base.EFFORT_SETTINGS_DIR, "medium.json")},
+                             {self.named(cmd) for cmd in seen})
+            self.assertEqual({self.ENV: "medium"}, self.load(self.named(seen[0]))["env"])
+
+    def test_the_copies_are_guard_state(self):
+        """A write grant on one would take the hooks off the next launch, so a carried
+        grant under that directory is dropped like one on the armed file."""
+        self.assertIn(base.EFFORT_SETTINGS_DIR, base.GUARD_STATE)
+        self.assertIn(base.SETTINGS_FILE, base.GUARD_STATE)
+
+
 class TestPrepareReadsWhetherTheCliTakesTheEffortFlag(unittest.TestCase):
     """#3893: off the one `--help` read `prepare` already makes. A CLI without the flag
     is not refused: the environment variable decides."""

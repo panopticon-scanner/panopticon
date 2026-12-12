@@ -278,6 +278,9 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _EFFORT_KEYS = {"codex": "model_reasoning_effort", "agy": "effort", "claude": "effort"}
 # The levels an `effort` may name, by the host that reads it.
 _EFFORT_LEVELS = {"agy": AGY_EFFORTS, "claude": CLAUDE_EFFORTS}
+# The hosts whose CLI takes an effort with no model beside it. agy does not: it
+# passes the two together. No Claude model ID names an effort, either.
+_EFFORT_NEEDS_NO_MODEL = frozenset({"claude"})
 
 
 # Any effort a model ID may end in. Wider than AGY_EFFORTS on purpose: a `-xhigh` or `-max`
@@ -308,12 +311,15 @@ def effort_key_problem(host, cfg):
         levels = _EFFORT_LEVELS.get(host, CLAUDE_EFFORTS)
         if cfg["effort"] not in levels:
             return "effort must be one of %s" % ", ".join(levels)
-        if host == "claude":
-            # #3893: Claude Code takes an effort with no model beside it, and no
-            # Claude model ID names one.
+        if host in _EFFORT_NEEDS_NO_MODEL:
+            # #3893: Claude Code takes an effort with no model beside it, and
+            # `resolve_model` fills in the role's own model for the launch.
             return None
         if not cfg.get("model"):
-            return "effort is set with no model to apply it to"
+            # With no host named yet this is not decided either, so a run gets the
+            # same answer with `--host` and without: Claude accepts it, and agy
+            # refuses it at use (`entry_policy`).
+            return None if host is None else "effort is set with no model to apply it to"
         if names_effort(cfg.get("model")):
             return "effort is set beside a model ID that already names one"
     return None
@@ -428,7 +434,29 @@ def resolve_model(host, role, cli_overrides=None):
     cfg = _resolve_raw(host, role, cli_overrides)
     if host == "kimi":
         return _normalize_kimi_model(cfg, role)
+    if host == "claude":
+        return _with_the_roles_own(cfg, role)
     return cfg
+
+
+def _with_the_roles_own(cfg, role):
+    """#3893: what a Claude override leaves unnamed is the role's own, never the operator's.
+
+    An override replaces the whole row. One that names only a model would launch with no
+    effort, at the level the operator last saved; one that names only an effort would launch
+    an unenforced reviewer with no model, on the operator's default. Each key the override
+    does not carry is filled from the role's profile row. A key it carries stays as written,
+    `"model": null` included: that is the stated "inherit the session's model".
+
+    Here and not in `entry_policy`, so the model-binding probe, which compares this function's
+    answer with the registered shell, sees the model the entry will carry.
+    """
+    own = registration_config("claude", role)
+    filled = dict(cfg)
+    for key in ("model", "effort"):
+        if key not in filled and own.get(key) is not None:
+            filled[key] = own[key]
+    return filled
 
 
 def entry_policy(host, role, strict=None):
@@ -451,13 +479,6 @@ def entry_policy(host, role, strict=None):
     extra = {"codex": ("model_reasoning_effort",), "agy": ("effort",),
              "claude": ("effort",)}.get(host, ())
     policy = {"model": cfg.get("model"), **{key: cfg[key] for key in extra if cfg.get(key)}}
-    if host == "claude" and "effort" not in policy:
-        # #3893: an override that names only a model replaces the whole row. Its
-        # launch must still name an effort, or it runs at the operator's saved one,
-        # which is what this key exists to end. The role's own, then.
-        effort = registration_config(host, role).get("effort")
-        if effort:
-            policy["effort"] = effort
     if host == "agy" and _env_override(role):
         # #3576: the agy runner never substitutes a model the operator named.
         policy["model_override"] = True
@@ -468,6 +489,20 @@ def entry_policy(host, role, strict=None):
         # operator-named models carry none, so nothing downstream can fall back.
         policy["fallbacks"] = {route: list(ladders[route]) for route in sorted(ladders)}
     return policy
+
+
+def unbound_entry_effort(host, role):
+    """The effort for an entry that keeps its MODEL unbound, or None (#3893).
+
+    `setup_scan` is the case: its entry says `model: None` whatever the policy resolves, so
+    the session's model runs it. On a host whose CLI takes an effort alone, the entry still
+    carries the role's effort, or the scan runs at the operator's saved level. On any other
+    host an effort cannot be applied without the model it belongs to, so there is none.
+    The override is checked as every entry's is (`entry_policy`).
+    """
+    if host not in _EFFORT_NEEDS_NO_MODEL:
+        return None
+    return entry_policy(host, role).get("effort")
 
 
 def _as_model_dict(v):

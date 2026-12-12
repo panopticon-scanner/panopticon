@@ -90,6 +90,16 @@ CELL = {"id": "review-app-SEC", "delivery": "return_json",
 
 class ShapeProofTest(unittest.TestCase):
 
+    def test_the_probe_goes_out_at_the_effort_of_the_cell_it_is_copied_from(self):
+        """#3896 review: it copied the cell's shell and model and not its effort, so the
+        probe ran at the operator's saved level."""
+        with tempfile.TemporaryDirectory() as run_dir:
+            self.assertEqual("xhigh", shape_probe.probe_entry(
+                dict(CELL, effort="xhigh"), run_dir)["effort"])
+            # A cell that names none, on any host, gets no such key.
+            for cell in (CELL, dict(CELL, effort=None), dict(CELL, effort="")):
+                self.assertNotIn("effort", shape_probe.probe_entry(cell, run_dir))
+
     def _prove(self, runner, elapsed_ms=120, entry=None, env=None, host="fake"):
         """`prove` with the clock pinned, so a verdict that turns on a
         duration is a fact about the rule rather than about the test host."""

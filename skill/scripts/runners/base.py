@@ -71,8 +71,14 @@ SCOPE_FILE = "read-scope.json"
 # directory named by SCOPE_FILE's stem), and the hooks' denial record. A carried write grant on
 # any of them is dropped at install, never carried: a writable allowlist is a self-grant the hook
 # re-reads on every call.
-GUARD_STATE = (SETTINGS_FILE, ALLOWLIST_FILE, SCOPE_FILE, os.path.splitext(SCOPE_FILE)[0],
-               guard_rules.DENIALS_FILE)
+#
+# #3893: and the directory of per-effort settings files a Claude launch is pointed at
+# (`runners/claude.effort_settings`). Each is a copy of SETTINGS_FILE with one `env` entry
+# added, so it holds the same two hooks, and a write grant on one would be a way to take
+# them off the next launch.
+EFFORT_SETTINGS_DIR = "host-settings-effort"
+GUARD_STATE = (SETTINGS_FILE, EFFORT_SETTINGS_DIR, ALLOWLIST_FILE, SCOPE_FILE,
+               os.path.splitext(SCOPE_FILE)[0], guard_rules.DENIALS_FILE)
 # The loop's per-launch ledger, beside the settings file in the run folder.
 # Named here for the same one-owner reason: `ledger.Ledger` writes it
 # and the usage probe names it as the headless evidence surface, and the two
