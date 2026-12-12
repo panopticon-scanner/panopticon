@@ -808,6 +808,92 @@ class BootstrapTest(unittest.TestCase):
             after = self.bootstrap.rewritten([os.path.join(link, "scripts"), link, "/x"])
         self.assertEqual(after, [self.bootstrap.SKILL, "/x"])
 
+    def test_a_directory_to_keep_goes_after_skill_unless_it_is_already_there(self):
+        """#3826: `devtools/` for the dev tools, which `python3 -I` and `-P` leave off
+        the path. Added once, after `skill/`; left where it is when it is there."""
+        skill, keep = self.bootstrap.SKILL, os.path.realpath(DEVTOOLS)
+        rewritten = self.bootstrap.rewritten
+        self.assertEqual([skill, keep, "/x"], rewritten(["/x"], keep=(keep,)))
+        self.assertEqual([skill, keep], rewritten([], keep=(keep,)))
+        there = rewritten(["/x", keep, "/y"], keep=(keep,))
+        self.assertEqual([skill, "/x", keep, "/y"], there)
+        self.assertEqual(there, rewritten(there, keep=(keep,)))            # and once only
+        with tempfile.TemporaryDirectory() as directory:
+            link = os.path.join(directory, "linked-devtools")
+            os.symlink(keep, link)
+            self.assertEqual([skill, link, "/x"], rewritten([link, "/x"], keep=(keep,)))
+        # Nothing asked for, nothing added: an entry script of the skill.
+        self.assertEqual([skill, "/x"], rewritten(["/x"]))
+        self.assertEqual([skill, "/x"], rewritten(["/x"], keep=()))
+
+
+def _sibling_importing_tools():
+    """The dev tools that are run by path and import another dev tool by its bare
+    name, read from the AST."""
+    names = {path.stem for path in DEVTOOLS.glob("*.py")}
+    found = []
+    for path in sorted(DEVTOOLS.glob("*.py")):
+        _, tree = _parse(path)
+        imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imported.add(node.module.split(".")[0])
+        if imported & names and any(_is_main_guard(node) for node in tree.body):
+            found.append(path)
+    return found
+
+
+class DevToolsUnderTheIsolatedFlagsTest(unittest.TestCase):
+    """#3826. `python3 -I` and `-P` leave a script's own directory off sys.path, and
+    the dev tools import each other by bare name, so nine of them could not start
+    under either. Isolated mode is how an operator keeps the working directory and
+    the `PYTHON*` variables out of the import path while a tool reads a file they
+    point it at."""
+
+    def test_there_are_such_tools_and_each_runs_the_bootstrap(self):
+        tools = _sibling_importing_tools()
+        self.assertGreaterEqual(len(tools), 9, [path.name for path in tools])
+        for path in tools:
+            with self.subTest(tool=path.name):
+                _, tree = _parse(path)
+                self.assertTrue(any(_runs_bootstrap(node, "_skill_bootstrap.py")
+                                    for node in tree.body))
+
+    def test_each_starts_under_both_flags_wherever_it_starts_without_one(self):
+        """From another directory, with no PYTHONPATH. A tool that cannot start plain
+        here (a dependency this interpreter lacks) is not asked to start isolated."""
+        started = 0
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for path in _sibling_importing_tools():
+                plain = _python([str(path), "--help"], elsewhere, [], timeout=120)
+                if plain.returncode != 0:
+                    continue
+                started += 1
+                for flag in ("-I", "-P"):
+                    with self.subTest(tool=path.name, flag=flag):
+                        proc = _python([flag, str(path), "--help"], elsewhere, [], timeout=120)
+                        self.assertEqual(0, proc.returncode, proc.stderr[-400:])
+                        self.assertEqual(plain.stdout, proc.stdout)
+        self.assertGreaterEqual(started, 7)
+
+    def test_the_tools_own_directory_is_what_is_added_and_never_the_working_one(self):
+        program = ("import json, os, runpy, sys\n"
+                   "runpy.run_path(sys.argv[1])\n"
+                   "print(json.dumps([os.path.realpath(p or os.curdir) for p in sys.path]))\n")
+        boot = str(DEVTOOLS / "_skill_bootstrap.py")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for flag in ("-I", "-P"):
+                with self.subTest(flag=flag):
+                    proc = _python([flag, "-c", program, boot], elsewhere, [])
+                    self.assertEqual(0, proc.returncode, proc.stderr)
+                    path = json.loads(proc.stdout)
+                    self.assertEqual([os.path.realpath(SKILL_ROOT), os.path.realpath(DEVTOOLS)],
+                                     path[:2])
+                    self.assertEqual(1, path.count(os.path.realpath(DEVTOOLS)))
+                    self.assertNotIn(os.path.realpath(elsewhere), path)
+
 
 class SkillBootstrapTest(unittest.TestCase):
     """`devtools/_skill_bootstrap.install(repo)`, which `replay_report --repo`

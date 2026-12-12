@@ -7,8 +7,10 @@ Rather than edit sys.path itself, this runs that checkout's
 tests/test_import_shape.py allows no other).
 
 A CLI runs it by path inside its `if __name__ == "__main__":` block, which
-finds this file under `python3 -P` too (the CLIs' own flat sibling imports,
-like `import gh_transport`, still need `devtools/` on sys.path, as on main):
+finds this file under `python3 -P` and `-I` too. Those modes leave a script's own
+directory off sys.path, and the CLIs import each other flat (`import
+gh_transport`), so the skill's bootstrap is handed this directory to keep there
+(#3826). It is this file's own directory, never the working one:
 
     if __name__ == "__main__":
         import runpy
@@ -16,13 +18,14 @@ like `import gh_transport`, still need `devtools/` on sys.path, as on main):
                                     "_skill_bootstrap.py"))
 
 and `replay_report --repo` calls `install(repo)` to replay another checkout's
-skill. Stdlib only, and `devtools/` stays where it is on sys.path, since the
-tools here import each other flat.
+skill. Stdlib only. `devtools/` stays where it is on sys.path when it is there,
+and is put after `skill/` when it is not.
 """
 import importlib.util
 import os
 
-REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+DEVTOOLS = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(DEVTOOLS)
 
 
 def install(repo=REPO):
@@ -32,6 +35,9 @@ def install(repo=REPO):
     if spec is None or spec.loader is None or not os.path.isfile(path):
         raise SystemExit("%s has no skill/scripts/_bootstrap.py; it predates #3505" % repo)
     module = importlib.util.module_from_spec(spec)
+    # #3826: this directory too, for the tools' flat imports of each other. Read by
+    # the bootstrap as it runs; one that predates it puts `skill/` there and no more.
+    vars(module)["KEEP_ON_PATH"] = (DEVTOOLS,)
     spec.loader.exec_module(module)     # its __name__ is not scripts._bootstrap
     return module.SKILL
 
