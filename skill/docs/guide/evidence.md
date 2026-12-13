@@ -9,7 +9,11 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   confirms an exact package/version match against both a sourceless workspace/path entry in
   Cargo.lock and one confined, in-tree member manifest publishable to crates.io (`publish` absent
   or true, or a registry list containing `crates-io`). The claim is therefore that this project's
-  own version is affected, not that a third-party dependency is used. npm follows the same rule
+  own version is affected, not that a third-party dependency is used. A Cargo advisory the proof
+  refuses (a crate with `publish = false`, set or inherited from the workspace, say) goes to the
+  advisor, who is granted the lock and the manifests that declare its package (#3747,
+  `tool_evidence.identity_files`) and answers `needs_more_info` when nothing in scope shows the
+  released version. npm follows the same rule
   (#3623): an exact match against the review root's own `package-lock.json` /
   `npm-shrinkwrap.json` (lockfile v2+; a nested or vendored lock is somebody else's root) entry
   outside `node_modules` -- the root, or a workspace / `file:` package npm linked (#3653: every
