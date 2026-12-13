@@ -271,6 +271,7 @@ groups:
       - tests/tools/git_repo.py
       - tests/tools/test_base.py
       - tests/tools/test_redact_before_cut.py
+      - tests/test_gate_reason_redacted.py
       - tests/tools/test_sarif_utils.py
       - tests/tools/test_legacy_sarif.py
       - tests/tools/test_legacy_sarif_integration.py
@@ -281,6 +282,7 @@ groups:
       - tests/test_first_party_advisories_jvm.py
       - tests/test_first_party_shared_readers.py
       - tests/test_first_party_trivy_record.py
+      - tests/test_first_party_identity_files.py
       - tests/test_ansi_in_capture.py
       - tests/test_bundler_audit_text_report.py
       - tests/test_advisory_groups.py

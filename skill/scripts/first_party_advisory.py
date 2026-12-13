@@ -5,6 +5,15 @@ Cargo.lock. An exact scanner package/version match against only those entries is
 first-party only when one confined, bounded Cargo.toml read also proves an
 in-tree, publishable package with that identity.
 
+Cargo has no review-root exception, and must not get one (#3747 ruling). npm and
+Python exempt the review root's own package from their "not published" flags;
+Cargo does not exempt `publish = false`, set or inherited from the workspace. A
+crate nobody publishes has no released version to match, and its declared number
+can be a placeholder (`1.0.0`): marking it would confirm a HIGH advisory with no
+advisor, about a version that does not exist. Such an advisory stays with the
+advisor, who is granted the lock and the manifests that declare its package
+(`identity_files`) and is told the declared number alone does not confirm it.
+
 npm (#3623): a package-lock.json / npm-shrinkwrap.json (lockfile v2+) lists the
 root project and every workspace / ``file:`` package at a key outside
 ``node_modules``. An exact match against only those entries is first-party when
@@ -121,6 +130,10 @@ class IngestCache:
         # their identity, was an unstable read. Not a cause: a registry copy of the
         # same identity keeps it with the advisor too. Disclosed per tool as a delta.
         self.unstable_denials = 0
+        # #3747: for each Cargo.lock, the manifests the walk read and parsed whole,
+        # by the package name each declares. An advisory left with the advisor is
+        # granted the lock and the ones that declare its package, and no others.
+        self.declared_by: dict[str, dict[str, set[str]]] = {}
 
 
 def _cargo_lock_path(target_root, finding):
@@ -412,6 +425,7 @@ def _publishable_manifest_identities(lock_path, target_root, cache: IngestCache)
     queue: list[tuple[str, dict[str, object]]] = [(root_manifest, {})]
     seen: dict[str, dict[str, object]] = {}
     matches: dict[tuple[str, str], list[bool]] = {}
+    declared = cache.declared_by.setdefault(lock_path, {})
 
     while queue:
         if len(seen) >= MAX_CARGO_MANIFESTS:
@@ -433,6 +447,11 @@ def _publishable_manifest_identities(lock_path, target_root, cache: IngestCache)
             workspace_package = (local_workspace if local_workspace is not None
                                  else inherited)
             package = document.get("package", _MISSING)
+            if isinstance(package, dict) and isinstance(package.get("name"), str):
+                # #3747: read and parsed whole (an unstable read is None above), so
+                # this file is one the advisor may be granted for this name, whether
+                # or not the identity is proved.
+                declared.setdefault(package["name"], set()).add(os.path.realpath(manifest_path))
             if package is not _MISSING:
                 package_fact = _manifest_package(package, workspace_package)
                 if package_fact is None:
@@ -1063,6 +1082,43 @@ def mark(findings, target_root, cache: IngestCache):
             continue
 
 
+#: #3747: how many files one advisory's `identity_files` may name: the lock and the
+#: manifests that declare its package. A workspace with more twins than this is
+#: ambiguous anyway; the first ones, sorted, are named.
+MAX_IDENTITY_FILES = 6
+
+
+def _record_identity_files(finding, tool_evidence, lock_path, package, origins,
+                           target_root, cache):
+    """#3747: name, on an advisory the proof did not mark, the lock and the manifests
+    the proof read for its package, so the advisor that is asked about it may read
+    them. Only Cargo, whose walk reads the manifests (`declared_by`).
+
+    Only files the proof read whole and stably: the lock must have parsed and listed
+    this identity (`origins` not empty) and must not be an unstable read; a manifest
+    is named only when it parsed and declares this package's name. A masked or
+    out-of-mount finding returns before any read, and names nothing. The paths are
+    repository-relative and inert, and are no part of the finding's identity:
+    `finding_fingerprint` reads `rule_id` and `package_name` only."""
+    if (os.path.basename(lock_path) != "Cargo.lock" or not origins
+            or lock_path in cache.unstable_reads):
+        return
+    manifests = cache.declared_by.get(lock_path, {}).get(package[0], set())
+    paths = []
+    for path in [lock_path, *sorted(manifests)]:
+        real = os.path.realpath(path)
+        if (not _inside(target_root, real) or real in cache.unstable_reads
+                or (real != os.path.realpath(lock_path) and real not in manifests)):
+            continue
+        relative = os.path.relpath(real, target_root)
+        if relative not in paths:
+            paths.append(relative)
+    if paths:
+        finding["tool_evidence"] = dict(
+            tool_evidence, **{evidence.IDENTITY_FILES: [
+                inert_text(path, mode="path") for path in paths[:MAX_IDENTITY_FILES]]})
+
+
 def _mark_finding(finding, target_root, cache):
     """Classify one finding; the public loop owns fail-closed isolation."""
     tool = evidence.tool_name(finding)
@@ -1137,6 +1193,8 @@ def _mark_finding(finding, target_root, cache):
         raise
     if origins != {evidence.FIRST_PARTY_PACKAGE_ORIGIN}:
         cache.unstable_denials += _unstable_decided(cache, lock_path, origins)
+        _record_identity_files(finding, tool_evidence, lock_path, package, origins,
+                               target_root, cache)
         return
     name, version = package
     marked = dict(tool_evidence)

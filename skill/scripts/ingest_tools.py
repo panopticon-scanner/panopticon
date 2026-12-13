@@ -142,6 +142,14 @@ def list_tools_dir(tools_dir):
 NOT_A_REGULAR_FILE = "not a regular file"
 
 
+def _reason_line(exc):
+    """The first line of an exception's text, redacted WHOLE before it is cut, for a
+    disposition's `reason`. An operating-system or parser error can quote the
+    capture; the reason is stored, published and printed by the CI gate, so every
+    reader gets this text and none redacts it again."""
+    return (redact.redact_before_cut(str(exc)).splitlines() or [""])[0]
+
+
 _MORE_THAN_ONE_CAPTURE = "more than one capture for one adapter: %s"
 _CAPTURES_NAMED = 4
 
@@ -1139,8 +1147,7 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             print("ingest skip %s: %s" % (path, redact.redact_before_cut(str(e))),
                   file=sys.stderr)
             dispositions[tool] = {"status": "failed", "findings": 0,
-                                  "reason": "unparseable: %s"
-                                  % (str(e).splitlines() or [""])[0]}
+                                  "reason": "unparseable: %s" % _reason_line(e)}
             continue
         if not raw.strip():
             print("ingest skip %s: empty output file" % path, file=sys.stderr)
@@ -1202,8 +1209,7 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             print("ingest error %s: %s" % (path, redact.redact_before_cut(str(e))),
                   file=sys.stderr)
             dispositions[tool] = {"status": "failed", "findings": 0,
-                                  "reason": "unparseable: %s"
-                                  % (str(e).splitlines() or [""])[0]}
+                                  "reason": "unparseable: %s" % _reason_line(e)}
             continue
         finally:
             target_root_cv.reset(token)

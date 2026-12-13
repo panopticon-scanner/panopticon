@@ -361,7 +361,11 @@ def _tool_closure(review_root, finding, cell_abs, lift=None):
     grants. A name that means several files is granted as none of them and disclosed."""
     rel = [os.path.relpath(f, review_root) for f in cell_abs]
     ambiguous: list = []
-    paths = evidence_scope.closure(review_root, finding, rel, unresolved=ambiguous)
+    # #3747: first, the lock and manifests the first-party proof read for this
+    # advisory (an own-package advisory the proof did not mark is asked of an
+    # advisor, who must be able to read what the identity rests on).
+    paths = evidence_scope.identity_paths(review_root, finding)
+    paths += evidence_scope.closure(review_root, finding, rel, unresolved=ambiguous)
     if lift:
         paths += evidence_scope.resolve_names(
             review_root, _relative_names(review_root, lift), rel, ambiguous)
