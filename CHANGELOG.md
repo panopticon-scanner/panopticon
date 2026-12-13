@@ -14,6 +14,13 @@
     tags. It gets no Trivy kind, so it stays with the advisor, as before.
   - Whether a SARIF base is the scan mount is decided once per base, not once per result: a
     long base over many results no longer slows ingest quadratically.
+- **The stable file reader refuses a short read and keeps its own error (#3772, part 2).** The
+  reader behind every lock and manifest the first-party marker reads now refuses a file whose
+  size and times did not move but that was read to an end before its size: the bytes are a
+  prefix. When the reader has already found a file unstable and closing it also fails, the
+  unstable-read error is kept, so the bytes it read are still charged to the ingest's budget.
+  An unstable read that spends exactly what was left of that budget is disclosed once, as
+  unstable, and not also as a budget refusal.
 - **Scanner readers refuse what they cannot read for certain (#3772, part 1).** An advisory
   against the project's own package is confirmed with no advisor only on what the SARIF and
   advisory readers say about it. These rules now decide when they say nothing, and the finding
