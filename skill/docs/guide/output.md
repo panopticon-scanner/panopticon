@@ -459,6 +459,13 @@ it that cannot be read. The reason names the place (`brakeman: expected an objec
 and repeats nothing from the capture. The scanner's own report of a target with nothing to report
 is `empty` and certified, as before.
 
+**A SARIF location with a wrong-typed value (#3833).** A result is kept when its location is
+well-formed but holds a `uri` that is not a string or a `startLine` that is not a positive whole
+number. The finding keeps its severity and gates as any other; its `location.file` is empty or its
+`line_start` is absent in place of that value. One whose `uri` could not be used is counted in
+`meta.tools.unplaceable`, beside the SpotBugs findings no file could be found for. A location that
+is not an object at all still fails the capture (`could not read runs[0].results[3]`).
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets
