@@ -16,6 +16,9 @@ from .base import (ADVISORY_RECORD, AS_WRITTEN, COVERAGE_LOST, TARGET_MOUNT, SEV
 
 
 LEVEL_TO_SEV = {level: SEV_MAP[level] for level in ("error", "warning", "note", "none")}
+#: `tool_evidence.path_resolution` of a finding whose file the scanner named and
+#: nobody could place. `synth.report` counts these per tool.
+PATH_UNRESOLVED = "unresolved"
 SEVERITY_LABELS = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "MEDIUM",
                    "MODERATE": "MEDIUM", "LOW": "LOW"}
 SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
@@ -749,16 +752,26 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 # empty values instead: the finding stays reportable and readers
                 # (ingest prune, reconcile's location_file) all
                 # already treat "" as "no file".
-                loc = {"file": "", "line_start": None}
+                loc: dict[str, object] = {"file": "", "line_start": None}
                 outside = False
                 uri = None
+                unplaced = False
                 locs = res.get("locations") or []
                 if locs:
                     phys = locs[0].get("physicalLocation", {})
                     outside = artifact_outside_mount(phys.get("artifactLocation"), run)
                     uri = phys.get("artifactLocation", {}).get("uri")
-                    loc = {"file": _norm_uri(uri),
-                           "line_start": phys.get("region", {}).get("startLine")}
+                    start = phys.get("region", {}).get("startLine")
+                    # #3833: a wrong-typed value INSIDE a well-formed location went
+                    # into the finding as written: `location.file: 12`, `line_start:
+                    # "x"`. The report schema allows neither. The finding is the
+                    # scanner's and is kept, at its own severity, with no file or no
+                    # line in place of that value; one bad line must not lose a
+                    # capture. A location that is not an object at all is still
+                    # refused, with the capture (#3842).
+                    unplaced = uri is not None and not isinstance(uri, str)
+                    loc = {"file": _norm_uri(uri) if isinstance(uri, str) else "",
+                           "line_start": start if type(start) is int and start >= 1 else None}
                 rule_props = _properties(rule.get("properties"))
                 result_props = _properties(res.get("properties"))
                 rule_tags = rule_props.get("tags")
@@ -799,6 +812,12 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                     # location above is spelled as it always was; the marker reads
                     # this and never matches the finding against a lock.
                     tool_evidence["uri_base"] = URI_BASE_OUTSIDE
+                if unplaced:
+                    # #3833: the scanner named a file with something that is no
+                    # path. Said the way SpotBugs says it of a path it cannot place,
+                    # so the report counts it where it already counts those
+                    # (`meta.tools.unplaceable`). No new counter.
+                    tool_evidence["path_resolution"] = PATH_UNRESOLVED
                 record = _trivy_record(run, res, rule_id, rule_tags) \
                     if tool_name == "trivy" else None
                 if record is not None:

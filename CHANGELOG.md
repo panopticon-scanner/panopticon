@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **SARIF: a wrong-typed value in a location no longer reaches the report (#3833).** For the
+  scanners on the shared SARIF converter (bandit, gitleaks, gosec, semgrep, trivy), a result's
+  `uri` and `startLine` went into the finding as written. A `uri` of `12` gave
+  `location.file: 12`, and a `startLine` of `"x"` gave `line_start: "x"`. The report schema
+  allows neither.
+  - The finding is kept, at its own severity, and gates as any other. A `uri` that is not a
+    string leaves `location.file` empty. A `startLine` that is not a positive whole number
+    leaves `line_start` absent.
+  - A finding whose `uri` could not be used is counted in `meta.tools.unplaceable`, the count
+    SpotBugs already feeds. There is no new field.
+  - **What does not change:** a location that is not an object at all (`locations: [7]`, a
+    numeric `physicalLocation`) fails the capture, as it has since #3842. A result with no
+    location, or with a location that names no file, is kept with an empty `location.file` and
+    is not counted.
 - **A capture that is not a regular file fails at once and no longer stalls ingestion
   (#3854).** The ingest opened a capture before its byte cap applied, and `open()` on a FIFO
   with no writer never returns. With one such capture in the tools directory, standalone
