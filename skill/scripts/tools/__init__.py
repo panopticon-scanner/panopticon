@@ -73,6 +73,7 @@ ONLINE_ONLY = frozenset({"pip-audit", "npm-audit"})
 # fact rather than a pattern heuristic, so `synth/severity_cap` never caps an
 # unverified one; a CRITICAL advisory capped to MEDIUM because no advisor read it
 # would under-report. The mixed Trivy adapter is classed per finding instead:
-# vulnerabilities by their CVE, credentials by #3361's scanner-owned secret kind.
+# vulnerabilities by the kind ingest stamps on them (#3920; by their CVE before, so
+# a GHSA id was capped), credentials by #3361's scanner-owned secret kind.
 ADVISORY_ADAPTERS = frozenset({"pip-audit", "npm-audit", "osv-scanner", "bundler-audit",
                                "cargo-audit", "dependency-check"})

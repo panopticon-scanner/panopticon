@@ -9,6 +9,12 @@
   with a variant, HIGH and FAIL without one. Copies that differ in level, kind, properties or
   suppressions are now both kept; copies that agree are still one. One rule id with two different
   descriptors declines the merge, as two passes' run properties that disagree already did.
+- **A Trivy vulnerability with a GHSA id is not capped while it waits for its advisor (#3920).**
+  The unverified-scanner cap skips dependency advisories, and read a Trivy result as one only when
+  it cited a CVE. A Trivy vulnerability known only by its GHSA id was published at MEDIUM while its
+  CVE twin stayed HIGH. Now the class is the vulnerability kind ingest stamps on a Trivy result,
+  whatever its id. A result that gets no kind (#3772: not a Trivy run, or a rule it does not
+  certainly name) is capped as before.
 - **#3734, first part: a scanner finding that a reviewer's claim absorbs is asked about.**
   - **Its own advisor is asked about it, under its own queue id.** A claim at a scanner finding's
     line absorbs it, and the verify queue was built on the merged list, so nobody was asked.
