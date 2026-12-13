@@ -831,7 +831,13 @@ class PipAuditAdapter:
             raise ValueError("pip-audit report is not an object")
         if data.get("panopticon_unbuilt") is True:
             return [], UNBUILT_REASON
-        dependencies = data.get("dependencies", [])
+        # #3905: pip-audit's JSON always has `dependencies` (2.10.1,
+        # `pip_audit/_format/json.py`: `dependencies` and `fixes`), and so does what
+        # `invoke` writes for a tree with nothing to audit. `data.get("dependencies",
+        # [])` read every other object as a report with no dependency: a clean scan.
+        if "dependencies" not in data:
+            raise ValueError("pip-audit report has no dependencies array")
+        dependencies = data["dependencies"]
         if not isinstance(dependencies, list):
             raise ValueError("pip-audit dependencies are malformed")
         # Resolved ONCE per parse, not per finding: it stats the target root.
@@ -848,6 +854,11 @@ class PipAuditAdapter:
                 skipped += 1
             dep_name = dep.get("name") or "unknown"
             dep_version = dep.get("version") or ""
+            # A dependency pip-audit resolved has `vulns`, a list; one it skipped has
+            # `skip_reason` (`_format_dep`). With neither it was not audited and not
+            # declared skipped, and it is not read as a dependency with no advisory.
+            if "vulns" not in dep and "skip_reason" not in dep:
+                raise ValueError("pip-audit dependency is malformed")
             vulns = dep.get("vulns", [])
             if not isinstance(vulns, list):
                 raise ValueError("pip-audit vulnerabilities are malformed")

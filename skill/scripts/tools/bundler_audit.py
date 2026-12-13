@@ -41,12 +41,22 @@ TEXT_BEFORE_JSON = ("bundler-audit: lines of its text report stand before the fi
                     "leave them unread")
 
 
+#: How a line of the text report starts, other than its two last lines.
+_REPORT_LINE_STARTS = (_INSECURE_SOURCE, *(label + ":" for label, _always in _BLOCK_LINES))
+
+
 def _is_report_line(line: str) -> bool:
     """Whether `line` is one the text formatter prints: a field of an advisory, an
-    insecure-source warning, or either last line."""
+    insecure-source warning, or either last line. Leading and trailing blanks are
+    not the line's: an indented field is still a field.
+
+    A blank line is answered first and cheaply. A capture can be megabytes of
+    newlines before its first bracket, and each one used to cost ten string tests
+    (#3904 review: 53 s on 50 MB). No regular expression: one that began with
+    optional blanks would be quadratic on the same capture."""
     line = line.strip()
-    return (line in (CLEAN_TEXT, FOUND_TEXT) or line.startswith(_INSECURE_SOURCE)
-            or any(line.startswith(label + ":") for label, _always in _BLOCK_LINES))
+    return bool(line) and (line in (CLEAN_TEXT, FOUND_TEXT)
+                           or line.startswith(_REPORT_LINE_STARTS))
 
 
 def _text_problem(why: str) -> ValueError:
@@ -176,7 +186,9 @@ class BundlerAuditAdapter:
         every text report with a bracket in it (an advisory's title, say). A banner
         that holds no such line is left off as before."""
         head = left_off_before_payload(raw).decode("utf-8", errors="replace")
-        if any(_is_report_line(line) for line in head.splitlines()):
+        # `splitlines`, so a line ended by a bare CR is a line too. An empty line is
+        # passed over here, without a call.
+        if any(line and _is_report_line(line) for line in head.splitlines()):
             return TEXT_BEFORE_JSON
         return None
 
