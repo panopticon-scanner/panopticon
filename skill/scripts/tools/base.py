@@ -48,6 +48,8 @@ ingest_policy_cv: contextvars.ContextVar[dict[str, Any] | None] = (
 # the scanner wrote. Other facts name files the scanner did not read. This one says
 # output was dropped before the capture was written, so the ingest records the scanner
 # `failed` with these words as the reason, and keeps the findings the capture holds.
+# #3845: also a capture with malformed records and not one readable record
+# (`sarif_utils.CaptureCoverage`). There the scanner's output was never read at all.
 COVERAGE_LOST = "coverage_lost"
 
 
