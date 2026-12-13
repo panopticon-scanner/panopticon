@@ -392,6 +392,27 @@ class TestThePostureIsEstablishedEveryInvocation(unittest.TestCase):
             with self.subTest(probe=name):
                 self.assertEqual(1, probe.call_count)
 
+    def test_a_cli_upgraded_between_invocations_is_kept_beside_the_first(self):
+        """#3829: the record was rewritten only when a capability or a flag moved, so a
+        CLI upgraded between two invocations was not written back: the report named
+        the first version for a run whose later dispatches ran under the second."""
+        first = {"name": "claude", "path": "/operator/bin/claude",
+                 "version": "2.1.40 (Claude Code)", "sha256": "a" * 64, "size": 17}
+        second = dict(first, version="2.1.41 (Claude Code)", sha256="b" * 64)
+        registration = _own_registration(self)
+        with tempfile.TemporaryDirectory() as review_root, \
+                tempfile.TemporaryDirectory() as state, \
+                mock.patch.dict(os.environ, {"PANOPTICON_STATE_DIR": state}):
+            manifest = self._manifest(session_dir=review_root)
+            args = self._args()
+            for app in (first, second, second):
+                with mock.patch.object(host_probes.app_trace, "host_apps", return_value=[app]):
+                    self.assertIsNone(driver._establish_host_posture(
+                        review_root, manifest, args, registration_dir=registration))
+            recorded = runio._load_json(runio._pano(review_root, "host-capabilities.json"))
+        # Both, in the order they were seen, and the second once.
+        self.assertEqual([first, second], recorded["apps"])
+
     def test_a_posture_that_moved_refuses_and_names_the_capability(self):
         # The 5.2 rule, in the degrading direction: the run's earlier entries
         # were dispatched under a posture that no longer holds.

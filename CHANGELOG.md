@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A host CLI upgraded during a run is named at every version it ran at (#3829).** The record of
+  the host's apps was rewritten only when a capability or a flag moved, so a CLI upgraded between
+  two invocations of one resumed run was not written back, and the report named the first version
+  for a run whose later dispatches ran under the second. `host-capabilities.json` keeps every app
+  identity the run was probed under, in order; `meta.apps` lists each, and both views add `Host
+  app changed during the run: claude <first> -> <second>`. Not recorded: which dispatches ran under
+  which version, or a CLI that updates itself in the middle of one invocation.
 - **The terminal `complete` status names every dispatch closed for good (#3870).** A verify
   cell closed because its prompt was too large to launch (#3861) was in no status: its claims read
   as unanswered, and only the ledger said why. The status now carries `dispatch_final: <n>` with

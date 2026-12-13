@@ -1466,6 +1466,26 @@ class TestTheImageAndTheAppsAreNamed(unittest.TestCase):
         self.assertEqual([self.CLAUDE, self.DOCKER], r["meta"]["apps"])
         self.assertEqual([], validate_schema_mod.schema_errors(r))
 
+    def test_a_cli_upgraded_during_the_run_is_named_at_both_versions(self):
+        # #3829: the record kept one identity per app, so a CLI upgraded between two
+        # invocations of one run was named once, at one version.
+        import html
+        import scripts.html_report as html_report
+        upgraded = dict(self.CLAUDE, version="2.1.41 (Claude Code)", sha256="5" * 64)
+        r = self._report({"ref": "panopticon-tools", "id": self.ID, "repo_digests": [],
+                          "adapter_code": self.CODE}, host_apps=[self.CLAUDE, upgraded])
+        self.assertEqual([self.CLAUDE, upgraded], r["meta"]["apps"])
+        self.assertEqual([], validate_schema_mod.schema_errors(r))
+        changed = ("Host app changed during the run: claude 2.1.40 (Claude Code) -> "
+                   "2.1.41 (Claude Code)")
+        for view in (render_mod.render_summary(r), html.unescape(html_report.render(r))):
+            self.assertIn(changed, view)
+            self.assertIn("(sha256:%s)" % ("5" * 64), view)
+        # One identity: no such line.
+        one = self._report({"ref": "panopticon-tools", "id": self.ID, "repo_digests": [],
+                            "adapter_code": self.CODE})
+        self.assertNotIn("Host app changed", render_mod.render_summary(one))
+
     def test_both_views_name_them_in_one_line_each(self):
         import html
         import scripts.html_report as html_report

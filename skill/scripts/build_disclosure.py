@@ -75,6 +75,22 @@ def app_line(app):
     return line + ("; %s" % app["reason"] if _text(app.get("reason")) else "")
 
 
+def changed_app_lines(apps):
+    """One line for each app the run used at more than one identity (#3829): a host CLI
+    upgraded between two invocations of one run. The dispatches before and after the
+    change ran under different CLIs; which ran under which is not recorded."""
+    by_name: dict = {}
+    for app in apps:
+        if isinstance(app, dict) and _text(app.get("name")):
+            by_name.setdefault(app["name"], []).append(app)
+    lines = []
+    for name, rows in by_name.items():
+        if len(rows) > 1:
+            lines.append("Host app changed during the run: %s %s" % (name, " -> ".join(
+                _text(row.get("version")) or "(version unknown)" for row in rows)))
+    return lines
+
+
 # #3651: where the review matrix came from. One `key: value` line of fixed words and hashes,
 # nothing from the target, so it reads the same in both views and can move into a report
 # header's text section unchanged. FRESH is the case two reports cannot be compared across.
@@ -119,6 +135,7 @@ def provenance_lines(meta):
     apps = apps if isinstance(apps, list) else []
     prior = meta.get("prior_run")
     lines = [image_line(tools.get("image"))] + [app_line(app) for app in apps]
+    lines.extend(changed_app_lines(apps))
     if isinstance(prior, dict) and _text(prior.get("host")) and _text(prior.get("run_id")):
         lines.append("Prior run: " + PRIOR_RUN % (prior.get("host"), prior.get("run_id")))
     lines.append(matrix_line(meta.get("matrix")))
