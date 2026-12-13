@@ -19,6 +19,11 @@
   - **A tie between a claim and a scanner finding at one line goes to the claim, in any order.**
     It went to the one loaded first: the claim in the driver's order, the scanner finding in
     another. Ties between two claims are unchanged.
+- **#3734 B (#3742's leftover): the cell-removal property makes no exemption for a scanner
+  finding.** Now that every scanner finding is asked, the property asserts it and compares the
+  owed count, the gate, the certification, the weight and the letter with no exemption. The one
+  narrowing rule left (a scanner row's unverified cap) is counted where it decides a check, with
+  a lower and an upper bound, and a directed run builds the cases it and `ranked_below` are about.
 - **The rest of #3772 (part 3).**
   - **An advisor asked about a finding located outside the scan mount is granted no files.**
     Such a finding names no file of the review root, but its advisor was granted the root's
