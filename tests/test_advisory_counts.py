@@ -347,7 +347,7 @@ def test_severity_stats_counts_plain_findings_as_before():
 
 # ---- what else still reads rows ----
 
-def test_the_gate_health_and_evidence_counts_still_read_rows():
+def test_the_gate_and_evidence_counts_read_rows_and_health_weighs_the_advisory_once():
     rows = _three_rows()
     queue = _queue_ids(rows)
     answers = {queue[row["id"]]: {"finding_id": row["id"], "verdict": "CONFIRMED",
@@ -357,8 +357,83 @@ def test_the_gate_health_and_evidence_counts_still_read_rows():
     assert summary["gate"] == "FAIL" and _stats(report) == {"critical": 1}
     assert summary["evidence_stats"]["tool_confirmed"] == 3
     assert summary["gate_severities"]["contributing"] == ["CRITICAL"]
-    one = _report(rows[:1], {queue[rows[0]["id"]]: answers[queue[rows[0]["id"]]]})
-    assert one["summary"]["health"]["weighted_defect"] * 3 == summary["health"]["weighted_defect"]
+    # #3839: one advisory, at its heaviest row, as the count reads it: three rows of it
+    # weighed three times before. Never less than one row of it.
+    heaviest = max((_report([row], {queue[row["id"]]: answers[queue[row["id"]]]})
+                    for row in rows), key=lambda r: r["summary"]["health"]["weighted_defect"])
+    assert (heaviest["summary"]["health"]["weighted_defect"]
+            == summary["health"]["weighted_defect"])
+
+
+def _confirmed_report(rows):
+    """Every advisor slot answered CONFIRMED, echoing the finding it asks about and the
+    findings it covers: the rows of one release share one slot (#3773)."""
+    import copy
+
+    import scripts.evidence as evidence
+    import scripts.synth.corroborate as corroborate
+    prepared, _integration = corroborate.prepare_for_queue(copy.deepcopy(rows))
+    entries, _cut = evidence.build_verify_queue(prepared)
+    answers = {}
+    for entry in entries:
+        answers[entry["queue_id"]] = dict(
+            {"finding_id": entry.get("asks") or entry["finding"]["id"], "verdict": "CONFIRMED",
+             "reasoning": "reachable"},
+            **({"covers": list(entry["covers"])} if "covers" in entry else {}))
+    return _report(rows, answers)
+
+
+def _health(report):
+    return report["summary"]["health"]["weighted_defect"]
+
+
+def test_one_advisory_weighs_once_at_two_files_and_from_two_scanners():
+    """#3839: health weighed every row. One advisory at two files, or from two
+    scanners at two files, weighed twice what it does at one; the count already read
+    it once (#3748)."""
+    alone = _confirmed_report([_f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0",
+                                  "Cargo.lock", severity="HIGH")])
+    for name, rows in {
+            "one scanner, two files": [
+                _f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0", "Cargo.lock",
+                   severity="HIGH"),
+                _f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0", "sub/Cargo.lock",
+                   severity="HIGH")],
+            "two scanners, two files": [
+                _f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0", "Cargo.lock",
+                   severity="HIGH"),
+                _f("cargo-audit", ["CVE-2099-1"], "crates.io", "sub", "1.0.0", "sub/Cargo.lock",
+                   severity="HIGH")]}.items():
+        report = _confirmed_report(rows)
+        assert len(report["findings"]) == 2, name
+        assert _health(report) == _health(alone), name
+
+
+def test_two_advisories_still_weigh_twice():
+    one = _confirmed_report([_other()])
+    two = _confirmed_report([_other(), _other(ids=("GHSA-8888-8888-8888",))])
+    assert _health(two) == 2 * _health(one)
+
+
+def test_the_grade_cap_counts_an_advisory_once():
+    from scripts.synth import grading
+    rows = [dict(row, evidence={"status": "tool_confirmed"}) for row in _three_rows()]
+    import scripts.advisory_groups as advisory_groups
+    advisory_groups.assign(rows)
+    assert {advisory_groups.advisory_of(row) for row in rows} != {None}
+    assert grading.severity_cap(rows)["count"] == 1
+
+
+def test_a_merge_group_with_an_advisory_row_is_counted_with_the_advisory_only():
+    # A merge group stamp shared by a labelled row and an unlabelled one is not
+    # counted twice: once through the advisory, once as a group.
+    from scripts.synth import grading
+    import scripts.advisory_groups as advisory_groups
+    labelled = dict(_other(), **{grading.GROUP_WEIGHT: ("g1", 30)})
+    advisory_groups.assign([labelled])
+    plain = dict(_claim(), **{grading.GROUP_WEIGHT: ("g1", 30)})
+    assert advisory_groups.advisory_of(labelled) is not None
+    assert grading.weighted_defect([labelled, plain]) == 30
 
 
 # ---- the renderers and the schema ----

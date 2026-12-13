@@ -203,6 +203,11 @@ its own lines; nothing is mixed, and no row's range or severity changes. A row c
 group's other counted rows carry `weight_with`, the id of the row that does. So a one-line claim
 that wins the merge over a confirmed finding spanning 50 lines does not lighten it, and two counted
 rows that came out of one merge are not added.
+**What an advisory weighs (#3839).** An advisory reported in several rows (at two files, from two
+scanners, at two installed versions) is one advisory in `summary.stats` (#3748), and it weighs once
+too: as the heaviest of its counted rows, each weighed as it would be alone, so it never weighs less
+than one row of it. Its rows carry no `weight_with`; the advisory they share is their `advisory`.
+The cap note on the letter ("capped by N confirmed HIGH") counts advisories the same way.
 **A scanner rule's hits (#3732).** A rule that fires several times in one file is one finding. It
 is shown at its lowest line, whatever a reviewer flagged (a claim on a later hit is its own row),
 with the other hits in `additional_loci`. It carries the highest severity among its hits, and

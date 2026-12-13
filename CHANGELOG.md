@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **An advisory weighs once in the health score (#3839).** #3748 counted an advisory reported in
+  several rows once in `summary.stats`, and health still weighed every row: one advisory at two
+  files, or from two scanners at two files, weighed twice what it weighs at one, and the letter
+  could drop a band. It weighs once now, at the heaviest of its counted rows, never less than one
+  row of it. Two distinct advisories still weigh twice. The gate, risk, panel grades and stats do
+  not move. The cap note on the letter counts advisories the same way. Saved baselines re-grade.
 - **The terminal `complete` status names every dispatch closed for good (#3870).** A verify
   cell closed because its prompt was too large to launch (#3861) was in no status: its claims read
   as unanswered, and only the ledger said why. The status now carries `dispatch_final: <n>` with

@@ -561,16 +561,35 @@ def own_weight(finding, severity=None):
 def weighted_defect(findings):
     """Severity-weighted defect footprint: the sum over `findings` of each one's own
     weight (`own_weight`), with every merge group among them counted once, at its
-    stamped weight (`GROUP_WEIGHT`, #3731)."""
-    total, counted = 0, set()
+    stamped weight (`GROUP_WEIGHT`, #3731), and every advisory once (#3839).
+
+    #3839: an advisory is one defect however many rows it has: at two files, from
+    two scanners, at two installed versions (`advisory_groups.advisory_of`, the
+    count #3748 already makes). It weighs as the heaviest of its rows, each row
+    weighed as it would be alone (its merge group's stamp, if it has one), so it
+    never weighs less than one row of it. A merge group one of whose rows is an
+    advisory's is counted with that advisory, and not again."""
+    total, counted, claimed = 0, set(), set()
+    advisories: dict[str, int] = {}
     for f in findings:
+        label = advisory_groups.advisory_of(f)
+        if label is None:
+            continue
+        stamp = f.get(GROUP_WEIGHT)
+        weight = stamp[1] if isinstance(stamp, tuple) else own_weight(f)
+        advisories[label] = max(advisories.get(label, 0), weight)
+        if isinstance(stamp, tuple):
+            claimed.add(stamp[0])
+    for f in findings:
+        if advisory_groups.advisory_of(f) is not None:
+            continue
         stamp = f.get(GROUP_WEIGHT)
         if not isinstance(stamp, tuple):
             total += own_weight(f)
-        elif stamp[0] not in counted:
+        elif stamp[0] not in counted and stamp[0] not in claimed:
             counted.add(stamp[0])
             total += stamp[1]
-    return total
+    return total + sum(advisories.values())
 
 MAX_LOC_FILE_BYTES = 8 * 1024 * 1024
 MAX_LOC_TOTAL_BYTES = 64 * 1024 * 1024
@@ -818,7 +837,10 @@ def severity_cap(gate_eligible):
     confirmed = [f for f in gate_eligible
                  if (f.get("evidence") or {}).get("status") in evidence_mod.GATE_ELIGIBLE_DEFAULT]
     for severity, cap in SEVERITY_GRADE_CAPS:
-        count = sum(1 for f in confirmed if f.get("severity") == severity)
+        # #3839: an advisory once, as the count and the weight read it.
+        at = [f for f in confirmed if f.get("severity") == severity]
+        count = (len({advisory_groups.advisory_of(f) for f in at} - {None})
+                 + sum(1 for f in at if advisory_groups.advisory_of(f) is None))
         if count:
             return {"severity": severity, "count": count, "cap": cap}
     return None

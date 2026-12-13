@@ -1609,7 +1609,7 @@
         },
         "stats": {
           "type": "object",
-          "description": "Active findings by severity. #3748: an advisory reported in several rows (two scanners, a sub-package and the root) is counted once, at the highest severity among its active rows; every other finding is counted by itself. `counts.advisories` reconciles this with `counts.active`. The gate, `gate_severities`, `health` and `evidence_stats` still read rows."
+          "description": "Active findings by severity. #3748: an advisory reported in several rows (two scanners, a sub-package and the root) is counted once, at the highest severity among its active rows; every other finding is counted by itself. `counts.advisories` reconciles this with `counts.active`. The gate, `gate_severities` and `evidence_stats` still read rows; `health` weighs an advisory once, at its heaviest counted row (#3839)."
         },
         "stats_population": {
           "type": "string",
