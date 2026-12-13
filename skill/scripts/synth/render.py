@@ -1,4 +1,5 @@
 """Terminal summary rendering and report writing."""
+from typing import TypeGuard
 import json
 import os
 import sys
@@ -28,6 +29,46 @@ _CEILING_LINE = ("**Lowered to the domain's ceiling:** %d agent finding(s) rated
                  "their code's domain allows (%s)")
 _OUTSIDE_LINE = ("**Rated above the domain's range:** %d agent finding(s) with no catalog "
                  "code, rated above their reviewer's domain ceiling and left as rated (%s)")
+
+
+#: The floors `--severity` takes (`meta.coverage.severity_floor.level`).
+_FLOOR_LEVELS = ("MEDIUM", "HIGH", "CRITICAL")
+
+
+def _whole(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def severity_floor_note(report):
+    """What the `--severity` floor left out of this report, as one sentence, or None (#3885).
+
+    `meta.coverage.severity_floor` has counted it since #3882, and nothing a reader
+    sees said so: the driver does not relay synthesis's stderr line on success. So a
+    reviewer's claim filed at CRITICAL, lowered by the severity rules and left out under
+    `--severity high`, was simply not there. The terminal summary and the HTML page both
+    say this sentence.
+
+    None with no floor, and when the floor left nothing out: what it leaves out is what
+    the operator asked not to see, so there is nothing to say until it is not zero. Read
+    by type, because the HTML page renders reports it did not write: a level that is not
+    one, or a count that is not a positive whole number, says nothing. The second count
+    is said only when it is one and is no more than the first.
+    """
+    meta = report.get("meta") if isinstance(report, dict) else None
+    coverage = meta.get("coverage") if isinstance(meta, dict) else None
+    floor = coverage.get("severity_floor") if isinstance(coverage, dict) else None
+    if not isinstance(floor, dict):
+        return None
+    level, left_out, claimed = (floor.get(key) for key in
+                                ("level", "left_out", "claimed_at_or_above"))
+    if level not in _FLOOR_LEVELS or not _whole(left_out) or left_out <= 0:
+        return None
+    said = "--severity %s left out %d finding(s) published below it" % (level.lower(), left_out)
+    if not _whole(claimed) or not 0 <= claimed <= left_out:
+        return said
+    if not claimed:
+        return said + " (none filed at or above it)"
+    return said + " (%d filed at or above it, lowered by the severity rules)" % claimed
 
 
 def held_back(summary):
@@ -606,6 +647,7 @@ def render_summary(report):
     ceilinged = report["meta"].get("severity_ceiling") or {}  # #3754
     outside = report["meta"].get("severity_outside_range") or []
     fallbacks = report["meta"].get("model_substitutions") or []   # #3582
+    floor_note = severity_floor_note(report)                      # #3885
     lines = [
         # #1829 SEC-798292895: belt and braces for the two fields the
         # normalization boundary does not own -- the target path this run was
@@ -639,7 +681,8 @@ def render_summary(report):
             "%s %d" % (k, len(v)) for k, v in sorted(ceilinged.items()))), ""]
         if ceilinged else []) + ([
         _OUTSIDE_LINE % (len(outside), ", ".join(outside[:5]) + (" ..." if len(outside) > 5 else "")), ""]
-        if outside else []) + ([
+        if outside else []) + (["**Severity floor:** %s" % floor_note, ""]
+                               if floor_note else []) + ([
         "**Model fallbacks:** %d dispatch(es) ran on a fallback, not the requested model (%s)" % (
             len(fallbacks), "; ".join(sorted({tool_base.inert_text(
                 "%s -> %s (%s)" % (f.get("requested"), f.get("bound"), f.get("reason")))

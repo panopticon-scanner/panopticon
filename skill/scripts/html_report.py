@@ -1295,6 +1295,17 @@ def _render_gate_legend(roles):
             "confirmed findings and are what the gate verdict is made of.</div>")
 
 
+def _render_severity_floor(report):
+    """#3885: what `--severity` left out, under the cards beside the `--fail-on` legend,
+    which is where this page says what the run ran under. `render.severity_floor_note`
+    is the one sentence, the terminal summary's too. Nothing with no floor, or when it
+    left nothing out."""
+    note = render_mod.severity_floor_note(report)
+    if not note:
+        return ""
+    return "<div class='gate-legend'>Severity floor: %s.</div>" % _escape(note)
+
+
 def _advisory_counts(summary):
     """`summary.counts.advisories` (#3748), or None for a report written before it,
     whose `stats` counts rows."""
@@ -1440,6 +1451,7 @@ def _render_dashboard(report):
 <h2>Dashboard</h2>
 <div class="stats">{stat_cards}</div>
 {_render_gate_legend(roles)}
+{_render_severity_floor(report)}
 {_render_advisory_note(findings, summary)}
 {charts}
 {_render_heatmap(report)}

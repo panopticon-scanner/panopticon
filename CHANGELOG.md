@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **What the `--severity` floor left out is shown where a reader looks (#3885).** The report
+  has counted it since #3882, in `meta.coverage.severity_floor`, and nothing else said so: a
+  driver run does not relay the line synthesis prints on stderr. A reviewer's claim filed at
+  CRITICAL, lowered by the severity rules and left out under `--severity high`, was simply
+  not there.
+  - The terminal summary has one line when the floor left something out: `**Severity floor:**
+    --severity high left out 3 finding(s) published below it (1 filed at or above it, lowered
+    by the severity rules)`.
+  - The HTML page says the same sentence under the severity cards, beside the `--fail-on` it
+    ran under.
+  - With no floor, or when it left nothing out, neither says anything. Not a gate or coverage
+    matter: what the floor leaves out is what the operator asked not to see.
 - **Tests: four gaps in the usage accounting are pinned (#3770).** In each the code was right
   and a mutant passed every test. Tests only; no product code changed. None of the four touches
   a finding, the gate or certification: what they protect is the published `meta.cost.tokens`.

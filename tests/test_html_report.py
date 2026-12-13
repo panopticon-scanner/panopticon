@@ -106,6 +106,55 @@ def _minimal_report(findings=None):
     }
 
 
+
+class TestWhatTheSeverityFloorLeftOutIsOnThePage(unittest.TestCase):
+    """#3885: the same sentence the terminal summary says, under the cards, where the page
+    names the `--fail-on` it ran under."""
+
+    def _page(self, floor="absent", fail_on=None):
+        report = _minimal_report()
+        if floor != "absent":
+            report["meta"].setdefault("coverage", {})["severity_floor"] = floor
+        if fail_on:
+            report["summary"]["gate_severities"] = {"fail_on": fail_on, "gating": [],
+                                                   "confirmed": []}
+        return hr.render(report)
+
+    FLOOR = {"level": "HIGH", "left_out": 3, "claimed_at_or_above": 1}
+    SAID = ("<div class='gate-legend'>Severity floor: --severity high left out 3 finding(s) "
+            "published below it (1 filed at or above it, lowered by the severity rules).</div>")
+
+    def test_the_page_says_the_sentence_once_in_the_dashboard(self):
+        page = self._page(self.FLOOR)
+        self.assertEqual(1, page.count(self.SAID))
+        dashboard = page[page.index('<section class="dashboard">'):]
+        dashboard = dashboard[:dashboard.index("</section>")]
+        self.assertIn(self.SAID, dashboard)
+        self.assertLess(dashboard.index('<div class="stats">'), dashboard.index(self.SAID))
+
+    def test_it_is_the_terminal_summarys_sentence(self):
+        import scripts.synth.render as render_mod
+        report = _minimal_report()
+        report["meta"].setdefault("coverage", {})["severity_floor"] = dict(self.FLOOR)
+        note = render_mod.severity_floor_note(report)
+        self.assertIn("Severity floor: %s." % note, hr.render(report))
+
+    def test_nothing_on_the_page_with_no_floor_or_when_it_left_nothing_out(self):
+        for floor in ("absent", None, {"level": "HIGH", "left_out": 0, "claimed_at_or_above": 0}):
+            with self.subTest(floor=floor):
+                self.assertNotIn("everity floor", self._page(floor))
+
+    def test_a_floor_from_a_report_this_build_did_not_write_puts_no_markup_on_the_page(self):
+        for floor in ({"level": "<script>alert(1)</script>", "left_out": 3,
+                       "claimed_at_or_above": 1},
+                      {"level": "HIGH", "left_out": "<img src=x>", "claimed_at_or_above": 1},
+                      "<script>", ["HIGH"]):
+            with self.subTest(floor=floor):
+                page = self._page(floor)
+                self.assertNotIn("everity floor", page)
+                self.assertNotIn("<script>alert(1)</script>", page)
+                self.assertNotIn("<img src=x>", page)
+
 class TestHtmlReport(unittest.TestCase):
     def test_gate_mode_is_explicit_in_normal_and_compared_reports(self):
         report = _minimal_report()

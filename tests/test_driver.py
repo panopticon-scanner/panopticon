@@ -28,6 +28,8 @@ import scripts.ocrdb as ocrdb
 import scripts.host_disclosure as host_disclosure
 import scripts.run_manifest as run_manifest
 import scripts.safe_glob as safe_glob
+import scripts.html_report as html_report
+import scripts.synth.render as render_mod
 import scripts.synth.report as report_mod
 from scripts import hosts
 
@@ -1321,6 +1323,15 @@ class TestTheSeverityFloorReadsThePublishedSeverity(unittest.TestCase):
                                   "claimed_at_or_above": left},
                                  report["meta"]["coverage"]["severity_floor"])
                 self.assertEqual([], report_mod.validate_report(report)[0])
+                # #3885: and a reader is told, in the summary the driver relays and on
+                # the page. The claim was filed CRITICAL; without this it was just gone.
+                said = ("--severity high left out 1 finding(s) published below it (1 filed "
+                        "at or above it, lowered by the severity rules)")
+                summary, page = render_mod.render_summary(report), html_report.render(report)
+                self.assertEqual(not kept, "**Severity floor:** " + said in summary)
+                self.assertEqual(not kept, "Severity floor: %s." % said in page)
+                if kept:
+                    self.assertNotIn("everity floor", summary + page)
 
     def test_a_claim_the_floor_leaves_out_cannot_fail_a_gate_set_below_the_floor(self):
         """What follows from the last test, and the CHANGELOG says it. `COD-A1A` filed
