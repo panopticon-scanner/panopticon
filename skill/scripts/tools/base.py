@@ -192,6 +192,21 @@ _HELD_OR_CSI_RE = re.compile(rb'(?P<held>\x1b(?:\[[0-9;?]*)?(?=\x1b))|' + _CSI)
 # code's is a token of its own, so the `[` or `]` behind it is never taken for
 # the payload's start (`ESC[]` is no empty array).
 _PAYLOAD_START_RE = re.compile(_CSI + rb'|\x1b|[{\[]')
+# #3865: the C1 controls that introduce a sequence: DCS, SOS, CSI, OSC, PM, APC. A
+# terminal reads what follows one as part of it (`CSI [` is one control: `[` is a
+# final byte), so a bracket behind one is not the payload's start. Read as
+# characters: the byte 0x9B in UTF-8 is U+009B (C2 9B) or, alone, no character at
+# all (U+DC9B under surrogateescape); E2 80 9B is U+201B, a quotation mark.
+_C1_INTRODUCERS = frozenset((0x90, 0x98, 0x9B, 0x9D, 0x9E, 0x9F))
+
+
+def _c1_before(prefix: bytes) -> bool:
+    """Does `prefix`, the bytes before the payload's start, hold a C1 control that
+    introduces a sequence, as a character or as a byte that is no character?"""
+    return any(ord(ch) in _C1_INTRODUCERS or ord(ch) - 0xDC00 in _C1_INTRODUCERS
+               for ch in prefix.decode("utf-8", "surrogateescape"))
+
+
 # UTF-16 with a byte order mark. Without one, and in UTF-32, every ASCII
 # character of the JSON carries a NUL byte, which UTF-8 JSON never holds.
 _UTF16_MARKS = (b"\xff\xfe", b"\xfe\xff")
@@ -219,7 +234,10 @@ def json_payload(raw: bytes) -> bytes:
     An ESC BEFORE the payload that starts no such code fails the capture too:
     the whole capture comes back as it is, banner and all, and does not parse.
     The bracket behind that ESC is not the payload's start. `ESC[]` read as an
-    empty array, a clean run, with its ESC left off as decoration.
+    empty array, a clean run, with its ESC left off as decoration. So does a C1
+    control before the payload that introduces a sequence (#3865, `_c1_before`):
+    its 8-bit CSI, 0x9B, is `ESC[` in one byte, and `\x9b[]` read as an empty
+    array the same way. None is removed: no tool decorates its output with them.
 
     Every byte here is read as UTF-8. A capture in another encoding (a UTF-16
     byte order mark, or any NUL byte: UTF-16 and UTF-32 put one in every ASCII
@@ -244,7 +262,9 @@ def json_payload(raw: bytes) -> bytes:
         return raw
     if _ESC not in raw:
         starts = [i for i in (raw.find(b"{"), raw.find(b"[")) if i != -1]
-        return raw[min(starts):] if starts else raw
+        if not starts or _c1_before(raw[:min(starts)]):
+            return raw
+        return raw[min(starts):]
     start, stray = None, False
     for found in _PAYLOAD_START_RE.finditer(raw):
         if found.group() == _ESC:
@@ -254,7 +274,7 @@ def json_payload(raw: bytes) -> bytes:
             break
     if start is None:
         return _CSI_RE.sub(b"", raw)
-    if stray:
+    if stray or _c1_before(raw[:start]):
         return raw
     payload = raw[start:]
     shadow = payload.replace(b"\\\\", b"__").replace(b'\\"', b"__")
@@ -281,7 +301,8 @@ def left_off_before_payload(raw: bytes) -> bytes:
     banner or a progress bar; an adapter whose scanner can write a whole report
     there asks for them (bundler-audit's text form). Empty when nothing is cut: no
     bracket in the capture, or one `json_payload` hands back whole (another
-    encoding, or an ESC before the bracket that starts no code).
+    encoding, an ESC before the bracket that starts no code, or a C1 control
+    before it that introduces a sequence: #3865).
 
     The scan is `json_payload`'s own (`_PAYLOAD_START_RE`), so the two cannot
     disagree about where the payload starts: a colour code holds a `[` that is not
@@ -292,6 +313,8 @@ def left_off_before_payload(raw: bytes) -> bytes:
         if found.group() == _ESC:
             return b""
         if found.group() in (b"{", b"["):
+            if _c1_before(raw[:found.start()]):
+                return b""
             return _CSI_RE.sub(b"", raw[:found.start()])
     return b""
 

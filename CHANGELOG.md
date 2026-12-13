@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A C1 control before a capture's payload refuses the capture (#3865).** A C1 control that
+  introduces a sequence (its 8-bit CSI, 0x9B, and DCS, SOS, OSC, PM and APC), as a byte or as the
+  character, was left off before a JSON capture's payload as banner text, and the bracket after
+  it became the payload's start: `\x9b[]` read as an empty array, a certified clean scan. To a
+  terminal that bracket belongs to the control. Each now fails the capture, as an ESC that starts
+  no code already did; none is removed. A character that merely ends in such a byte (U+201B) is
+  read as before.
 - **Lock, manifest and requirements files are read from the target root with no link followed
   below it, and only if they did not change while read (#3843).** The first-party proof's reads
   (Cargo, npm and Python locks and manifests) already refused a file that changed while it was
