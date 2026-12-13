@@ -358,7 +358,11 @@ def _finals(review_root):
 
 def make_final(review_root, reasons):
     """Close each budget of `reasons` ({key: why}) for good, in one write; returns the
-    keys newly closed. One already closed keeps its first reason and is not rewritten."""
+    keys newly closed. One already closed keeps its first reason and is not rewritten.
+
+    A read, then a whole-file write, with no lock of its own: it relies on the one
+    writer there is. `persist.end_retries` is its only caller, from the loop, which
+    holds the review root (#3779); a second writer would lose the first's keys."""
     for key, why in reasons.items():
         if not (isinstance(key, str) and key and isinstance(why, str) and why):
             raise ValueError("a final budget is a name and a reason: %r" % ((key, why),))
@@ -370,6 +374,12 @@ def make_final(review_root, reasons):
     return new
 
 
-def is_final(review_root, key):
-    """Whether budget `key` was closed for good (`make_final`)."""
-    return key in _finals(review_root)
+def finals(review_root):
+    """{budget key: why} for every budget closed for good (`make_final`)."""
+    return dict(_finals(review_root))
+
+
+def is_final(review_root, key, closed=None):
+    """Whether budget `key` was closed for good (`make_final`). `closed`: the record,
+    already read (`finals`), by a caller that asks about many keys in one pass."""
+    return key in (_finals(review_root) if closed is None else closed)

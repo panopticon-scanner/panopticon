@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The terminal `complete` status names every dispatch closed for good (#3870).** A verify
+  cell closed because its prompt was too large to launch (#3861) was in no status: its claims read
+  as unanswered, and only the ledger said why. The status now carries `dispatch_final: <n>` with
+  each budget's name in the message (bounded, as `cells_exhausted` is), absent when there is none;
+  the reasons are in `.panopticon/dispatch-final.json`. Session mode's dispatch status also gives
+  such a budget nothing left.
 - **The test suite's bytecode check (#3848) closes three gaps (#3859).** It runs as late as
   pytest allows, from a config cleanup, so a `-p` plugin's own `pytest_sessionfinish` or
   `pytest_unconfigure` no longer runs after it; it counts `.pyc` files only, so a `.DS_Store` under

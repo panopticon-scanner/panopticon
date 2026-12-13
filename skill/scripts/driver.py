@@ -38,6 +38,7 @@ import scripts.plan_contract as plan_contract
 import scripts.setup_config as setup_config
 import scripts.phases.engine as engine
 import scripts.phases.runio as runio
+import scripts.phases.budget as budget
 import scripts.phases.run_artifacts as run_artifacts
 import scripts.phases.coverage as coverage
 import scripts.phases.discovery as discovery
@@ -500,6 +501,10 @@ def _complete_message(result, review_root, manifest):
         # stays byte-for-byte what every host parses today.
         exhausted = review.exhausted_cells(review_root, manifest)
         empty = len(exhausted) == review.cell_count(review_root)  # #3220: none answered
+        # #3870: every budget closed for good (`dispatch-final.json`), review and verify.
+        # A verify cell closed so was in no status: its claims read as unanswered, and
+        # only the ledger said why, if the run lived to write its row.
+        final = sorted(budget.finals(review_root))
     except (runio.DriverError, ValueError) as exc:
         return runio._error_status(str(exc))
     if exhausted:
@@ -517,6 +522,15 @@ def _complete_message(result, review_root, manifest):
         if empty:
             result = dict(result, review_axis_empty=True,
                           message=result["message"] + review.AXIS_EMPTY_CLAUSE)
+    if final:
+        # Added only when there are any, and bounded like `cells_exhausted`; the reasons
+        # are in `.panopticon/dispatch-final.json`.
+        named, more = final[:_EXHAUSTED_NAMED], len(final) - _EXHAUSTED_NAMED
+        result = dict(result, dispatch_final=len(final), message=(
+            "%s; dispatch_final: %d (%s%s) -- these dispatches were closed for good "
+            "before an answer (the reason for each is in %s)"
+            % (result.get("message"), len(final), ", ".join(named),
+               " and %d more" % more if more > 0 else "", budget.FINAL_FILE)))
     return result
 
 
