@@ -231,5 +231,94 @@ class TestALockThatMovedDuringItsRead(_Case):
         self.assertFalse(evidence.is_first_party_advisory(findings[0]))
 
 
+
+class TestAnAdvisorAskedAboutAFindingOutsideTheMount(_Case):
+    """#3772 part 3: a finding the scanner located outside the scan mount names no
+    file of the review root. Its advisor used to be granted the root's file of the
+    same name, and that file's review cell, and could confirm against them."""
+
+    def _entry(self, path, package=None):
+        import scripts.phases.runio as runio
+        import scripts.phases.verify_tools as verify_tools
+        import scripts.run_manifest as run_manifest
+        from tests.test_first_party_shared_readers import REGISTRY_COPY
+        root = _tree(self, "Cargo.lock")
+        os.makedirs(runio._pano(root), exist_ok=True)
+        runio._write_json(run_manifest.manifest_path(root), {"run_id": "R", "host": "claude"})
+        runio._write_json(runio._pano(root, "groups.json"), {"run_id": "R", "groups": [
+            {"name": "Lock", "files": ["Cargo.lock", "Cargo.toml"]}]})
+        tools = runio._pano(root, "tools")
+        os.makedirs(tools)
+        with open(os.path.join(tools, "osv-scanner.json"), "w", encoding="utf-8") as fh:
+            json.dump(_osv(package or REGISTRY_COPY, "crates.io", path, severity="HIGH"), fh)
+        runio._write_json(runio._pano(root, "tools-ran.json"), {"ran": True, "run_id": "R"})
+        runio._write_json(runio._pano(root, "tools-manifest.json"), {
+            "run_id": "R", "selected": ["osv-scanner"], "produced": ["osv-scanner"],
+            "missing": [], "outputs": ["osv-scanner.json"]})
+        with mock.patch("sys.stderr"):
+            queue = verify_tools._tool_verify_queue(root, {"run_id": "R", "security_mode": "standard",
+                                                           "flags": {}})
+        (queue_id, finding), = queue
+        entry = verify_tools._tool_verify_entry(root, {"run_id": "R"}, queue_id, finding,
+                                                "claude", None)
+        return root, finding, entry
+
+    def test_it_is_granted_nothing(self):
+        for path in ("/Cargo.lock", "file://Cargo.lock", "/elsewhere/Cargo.lock"):
+            with self.subTest(path=path):
+                _root, finding, entry = self._entry(path)
+                self.assertTrue(evidence.located_outside(finding))
+                self.assertEqual([], entry["scope"]["files"])
+
+    def test_the_control_inside_the_mount_is_granted_its_cell(self):
+        root, finding, entry = self._entry("/src/Cargo.lock")
+        self.assertFalse(evidence.located_outside(finding))
+        self.assertEqual(sorted(os.path.join(root, name) for name in ("Cargo.lock", "Cargo.toml")),
+                         sorted(entry["scope"]["files"]))
+
+
+
+class TestTheRestOfPart3(_Case):
+    def test_an_agent_finding_carries_no_controller_fact(self):
+        # B11: inert today (every reader asks for a tool finding first), and not carried.
+        import scripts.synth.findings as findings_mod
+        raw = {"id": "AG-1", "title": "t", "tool_evidence": {
+            "rule_id": "R1", "kind": "secret", "package_origin": "first_party",
+            "uri_base": "outside", "identity_files": ["Cargo.lock"],
+            "path_resolution": "unresolved", "path_context": "test",
+            "advisory_package": {}, "advisory_record": {}}}
+        with mock.patch("sys.stderr"):
+            clean = findings_mod.agent_finding(raw)
+        self.assertEqual({"rule_id": "R1"}, clean["tool_evidence"])
+        self.assertIn("kind", raw["tool_evidence"])        # the payload is not changed
+
+    def test_a_rule_named_by_its_reference_gives_severity_and_no_kind(self):
+        # C4: a result that names its rule in `rule.id` alone read no rule at all.
+        root = _tree(self, "Cargo.lock")
+        document = _trivy(CARGO, "Cargo.lock", severity="8.1")
+        run, result = _result(document)
+        rule_id = result.pop("ruleId")
+        result["rule"] = {"id": rule_id}
+        findings = _ingest(root, "trivy.sarif", document)
+        self.assert_advisor_path(findings)
+        self.assertEqual("HIGH", findings[0]["severity"])
+        self.assertNotIn("kind", findings[0]["tool_evidence"])
+
+    def test_a_base_is_checked_once_however_many_results(self):
+        # C7: the check reads the whole base, once per result; a long base over many
+        # results was quadratic.
+        import scripts.tools.sarif_utils as sarif_utils
+        root = _tree(self, "Cargo.lock")
+        document = _trivy(CARGO, "Cargo.lock", base_id="ROOTPATH",
+                          bases={"ROOTPATH": {"uri": "file:///src/" + "a/" * 5000}})
+        run, result = _result(document)
+        run["results"] = [copy.deepcopy(result) for _ in range(300)]
+        sarif_utils._is_scan_mount_text.cache_clear()
+        with mock.patch("sys.stderr"):
+            findings = _ingest(root, "trivy.sarif", document)
+        self.assertEqual(1, len({f["tool_evidence"].get("uri_base") for f in findings}))
+        self.assertEqual(1, sarif_utils._is_scan_mount_text.cache_info().misses)
+
+
 if __name__ == "__main__":
     unittest.main()

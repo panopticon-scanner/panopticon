@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The rest of #3772 (part 3).**
+  - **An advisor asked about a finding located outside the scan mount is granted no files.**
+    Such a finding names no file of the review root, but its advisor was granted the root's
+    file of the same name and that file's review cell, and could confirm against them. It now
+    answers `needs_more_info`.
+  - An agent-authored finding no longer carries the `tool_evidence` facts ingest derives for a
+    scanner's finding (its kind, the first-party marker, where it was located). Every reader of
+    them already asked for a tool finding.
+  - A SARIF result that names its rule only in `rule.id` gets that rule's severity, CWEs and
+    tags. It gets no Trivy kind, so it stays with the advisor, as before.
+  - Whether a SARIF base is the scan mount is decided once per base, not once per result: a
+    long base over many results no longer slows ingest quadratically.
 - **Scanner readers refuse what they cannot read for certain (#3772, part 1).** An advisory
   against the project's own package is confirmed with no advisor only on what the SARIF and
   advisory readers say about it. These rules now decide when they say nothing, and the finding
