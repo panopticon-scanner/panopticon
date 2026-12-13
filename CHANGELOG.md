@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The test suite's bytecode check (#3848) closes three gaps (#3859).** It runs as late as
+  pytest allows, from a config cleanup, so a `-p` plugin's own `pytest_sessionfinish` or
+  `pytest_unconfigure` no longer runs after it; it counts `.pyc` files only, so a `.DS_Store` under
+  `__pycache__` no longer fails a session; and it follows a directory that is a link, a
+  `__pycache__` or a package, so bytecode written through one is found, with a link loop walked
+  once.
 - **A C1 control before a capture's payload refuses the capture (#3865).** A C1 control that
   introduces a sequence (its 8-bit CSI, 0x9B, and DCS, SOS, OSC, PM and APC), as a byte or as the
   character, was left off before a JSON capture's payload as banner text, and the bracket after

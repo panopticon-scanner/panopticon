@@ -363,3 +363,104 @@ def test_a_session_that_already_failed_keeps_its_code_beside_an_unlisted_directo
                                 unlock=locked)
     assert result.returncode == 2, _said(result)
     assert UNLISTED in result.stdout
+
+
+# ---- #3859: a late hook, a file that is not bytecode, and a directory that is a link ----
+
+#: A plugin loaded with `-p`, registered before this suite's conftest, so its hooks run
+#: after the conftest's. `GUARD_CASE_LATE` names what it does, and when.
+LATE = '''
+import os
+import subprocess
+import sys
+
+
+def _child():
+    program = "import sys; sys.path.insert(0, sys.argv[1]); import pkg.mod"
+    subprocess.run([sys.executable, "-I", "-c", program, os.environ["GUARD_CASE_PATH"]],
+                   check=True, timeout=60)
+
+
+def pytest_sessionstart(session):
+    # Early, so a check at any point of the session sees it.
+    if os.environ.get("GUARD_CASE_LATE") == "not bytecode":
+        cache = os.path.join(os.environ["GUARD_CASE_PATH"], "pkg", "__pycache__")
+        os.makedirs(cache, exist_ok=True)
+        open(os.path.join(cache, ".DS_Store"), "w").close()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if os.environ.get("GUARD_CASE_LATE") == "sessionfinish":
+        _child()
+
+
+def pytest_unconfigure(config):
+    if os.environ.get("GUARD_CASE_LATE") == "unconfigure":
+        _child()
+'''
+
+
+def _late_session(checkout, late, monkeypatch, flags="-B"):
+    """The throwaway session with the `-p` plugin. The session's own test launches with
+    `flags` (`-B`: it writes nothing), and the plugin does `late`."""
+    (checkout / "late_plugin.py").write_text(LATE)
+    monkeypatch.setenv("GUARD_CASE_LATE", late)
+    return _session(checkout, extra=("-p", "late_plugin"), flags=flags)
+
+
+@pytest.mark.parametrize("late", ["sessionfinish", "unconfigure"])
+def test_bytecode_a_late_plugin_hook_writes_still_fails_the_session(tmp_path, monkeypatch, late):
+    """Its hooks ran after the conftest's `pytest_sessionfinish`, where the check was,
+    and the session passed. The check runs from a config cleanup now, after them."""
+    checkout = _checkout(tmp_path)
+    result, written = _late_session(checkout, late, monkeypatch)
+    assert len(written) == 2, _said(result)
+    assert result.returncode == 1, _said(result)
+    assert SECTION in result.stdout
+    for path in written:
+        assert "\n  %s\n" % path in result.stdout
+
+
+def test_a_file_that_is_not_bytecode_is_not_counted(tmp_path, monkeypatch):
+    # A `.DS_Store` under `__pycache__` failed the session, with advice about `-B`.
+    checkout = _checkout(tmp_path)
+    result, _written = _late_session(checkout, "not bytecode", monkeypatch)
+    assert (checkout / "skill" / "pkg" / "__pycache__" / ".DS_Store").exists()
+    assert result.returncode == 0, _said(result)
+    assert SECTION not in _said(result)
+
+
+def test_bytecode_written_through_a_linked_cache_directory_is_found(tmp_path):
+    # `__pycache__` is a link to a directory outside: the bytecode lands there, and a
+    # walk that did not follow links never looked.
+    checkout = _checkout(tmp_path)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    os.symlink(outside, checkout / "skill" / "pkg" / "__pycache__")
+    result, _written = _session(checkout)
+    landed = sorted(path.name for path in outside.glob("*.pyc"))
+    assert len(landed) == 2, _said(result)
+    assert result.returncode == 1, _said(result)
+    for name in landed:
+        assert "\n  skill/pkg/__pycache__/%s\n" % name in result.stdout
+
+
+def test_bytecode_written_under_a_linked_package_is_found(tmp_path):
+    checkout = _checkout(tmp_path)
+    outside = tmp_path / "outside-package"
+    shutil.move(str(checkout / "skill" / "pkg"), str(outside))
+    os.symlink(outside, checkout / "skill" / "pkg")
+    result, _written = _session(checkout)
+    assert len(list((outside / "__pycache__").glob("*.pyc"))) == 2, _said(result)
+    assert result.returncode == 1, _said(result)
+    assert SECTION in result.stdout
+
+
+def test_a_link_back_to_its_own_parent_ends_the_walk(tmp_path):
+    checkout = _checkout(tmp_path)
+    os.symlink(checkout / "skill", checkout / "skill" / "pkg" / "loop")
+    result, written = _session(checkout, flags="-B")
+    assert written == []
+    assert result.returncode == 0, _said(result)
+    assert SECTION not in _said(result)
+
