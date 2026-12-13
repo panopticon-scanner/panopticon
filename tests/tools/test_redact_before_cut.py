@@ -1674,18 +1674,19 @@ class TestWhatWasPrintedWithNoRedaction(unittest.TestCase):
 
     def test_a_capture_that_could_not_be_opened(self):
         from unittest import mock
-        import builtins
         import scripts.ingest_tools as ingest_tools
-        real_open = builtins.open
+        real_read = ingest_tools.safe_write.read_regular_bytes
 
-        def refusing(path, *args, **kwargs):
+        # #3854: the ingest reads a capture through this reader, not `open()`.
+        def refusing(path, limit):
             if str(path).endswith("brakeman.json"):
                 raise OSError("the device said " + GHP)
-            return real_open(path, *args, **kwargs)
+            return real_read(path, limit)
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as d:
             Path(d, "brakeman.json").write_text(json.dumps({"warnings": []}))
-            with contextlib.redirect_stderr(err), mock.patch.object(builtins, "open", refusing):
+            with contextlib.redirect_stderr(err), mock.patch.object(
+                    ingest_tools.safe_write, "read_regular_bytes", refusing):
                 _findings, dispositions = ingest_tools.ingest_dir_detailed(d, "g1")
         self.assertEqual("failed", dispositions["brakeman"]["status"])
         self.assertIn("ingest skip", err.getvalue())

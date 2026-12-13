@@ -428,6 +428,11 @@ an ESC before the JSON that starts no such code (`ESC[]` is not an empty array).
 UTF-16 byte order mark or a NUL byte is not UTF-8 and is handed on untouched: it parses as it
 stands or it fails. A correctly escaped `\u001b` in a string is read as written.
 
+A capture is read only when it is a regular file (#3854). One that is a FIFO, a directory, a
+device, a socket or a symbolic link fails that scanner with the reason `not a regular file`, at
+once: it is opened without blocking and through no link, so a FIFO with no writer cannot stall
+ingestion. The other captures in the directory are read as usual.
+
 A failed capture loses that scanner's coverage, and the run's coverage is not certified. A gate
 that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the threshold)
 and OFF still take precedence, with coverage uncertified in each case.

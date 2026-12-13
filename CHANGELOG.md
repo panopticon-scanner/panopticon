@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A capture that is not a regular file fails at once and no longer stalls ingestion
+  (#3854).** The ingest opened a capture before its byte cap applied, and `open()` on a FIFO
+  with no writer never returns. With one such capture in the tools directory, standalone
+  synthesis and `security_gate` waited for ever and produced no outcome. The driver's own
+  600-second limit on synthesis was the only bound.
+  - A capture is now opened without blocking and through no link, and the open file is
+    checked before a byte is read. A FIFO, a directory, a device, a socket or a symbolic
+    link fails that scanner with the reason `not a regular file`: the run is INCONCLUSIVE,
+    coverage is not certified and `security_gate` exits 2.
+  - **If a capture in your tools directory is a symbolic link:** it is no longer read, even
+    when it points at a regular file. Copy the file there instead. The runner writes captures
+    as files, so a run's own captures are not affected.
+  - A directory in a capture's place used to fail with the operating system's message, which
+    held the capture's full path. It now has the same fixed reason.
 - **Five adapters no longer read a document that is not their scanner's report as a clean
   scan (#3905).** Brakeman, cargo-audit, dependency-check, pip-audit and SpotBugs asked a
   capture for its records with a default, so any other document that parsed was a report with

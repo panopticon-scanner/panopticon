@@ -6,6 +6,7 @@ registered adapters in ``scripts.tools.ADAPTERS`` and routed to the matching
 adapter for parsing. SARIF or JSON files whose basename has no registered
 adapter are skipped with a diagnostic. Adapters own their third-party imports.
 """
+import errno
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from typing import Any, NamedTuple
 from scripts import evidence as evidence_mod
 from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
-from scripts import redact
+from scripts import redact, safe_write
 from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, json_payload,
                                 target_root_cv)
 from scripts.tools.sarif_utils import (
@@ -115,6 +116,11 @@ def list_tools_dir(tools_dir):
     except OSError as exc:
         return ToolsListing((), exc)
     return ToolsListing(tuple(sorted(names)))
+
+
+#: #3854: the reason for a capture that is a FIFO, a directory, a device, a socket
+#: or a symbolic link. Fixed words: the capture's path is not in them.
+NOT_A_REGULAR_FILE = "not a regular file"
 
 
 _MORE_THAN_ONE_CAPTURE = "more than one capture for one adapter: %s"
@@ -1080,21 +1086,34 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             # normally, but an oversized (or maliciously large) *.sarif/*.json
             # would otherwise be slurped whole into memory. Read one byte past the
             # cap to detect the overflow, then fail-closed on that file.
-            with open(path, "rb") as fh:
-                raw = fh.read(MAX_TOOL_OUTPUT_BYTES + 1)
-        except OSError as e:
-            print("ingest skip %s: %s" % (path, redact.redact_before_cut(str(e))),
-                  file=sys.stderr)
-            dispositions[tool] = {"status": "failed", "findings": 0,
-                                  "reason": "unparseable: %s"
-                                  % (str(e).splitlines() or [""])[0]}
-            continue
-        if len(raw) > MAX_TOOL_OUTPUT_BYTES:
+            #
+            # #3854: and only a regular file is read. `open()` came before the cap,
+            # and on a FIFO with no writer it never returns: one planted capture
+            # stalled standalone synthesis with no outcome at all. The capture is
+            # opened without blocking and through no link, and the open descriptor
+            # is checked before a byte is read (`safe_write.read_regular_bytes`,
+            # which also reads one byte past the cap and refuses what has it).
+            raw = safe_write.read_regular_bytes(path, MAX_TOOL_OUTPUT_BYTES)
+        except safe_write.ReadLimitExceeded:
             print("ingest skip %s: output exceeds the %d-byte cap"
                   % (path, MAX_TOOL_OUTPUT_BYTES), file=sys.stderr)
             dispositions[tool] = {"status": "failed", "findings": 0,
                                   "reason": "oversize: exceeds %d-byte cap"
                                   % MAX_TOOL_OUTPUT_BYTES}
+            continue
+        except OSError as e:
+            if isinstance(e, safe_write.NonRegularFileError) or e.errno == errno.ELOOP:
+                # A FIFO, a directory, a device or a socket by its descriptor; a
+                # symbolic link by the open itself (ELOOP under O_NOFOLLOW).
+                print("ingest skip %s: %s" % (path, NOT_A_REGULAR_FILE), file=sys.stderr)
+                dispositions[tool] = {"status": "failed", "findings": 0,
+                                      "reason": NOT_A_REGULAR_FILE}
+                continue
+            print("ingest skip %s: %s" % (path, redact.redact_before_cut(str(e))),
+                  file=sys.stderr)
+            dispositions[tool] = {"status": "failed", "findings": 0,
+                                  "reason": "unparseable: %s"
+                                  % (str(e).splitlines() or [""])[0]}
             continue
         if not raw.strip():
             print("ingest skip %s: empty output file" % path, file=sys.stderr)
