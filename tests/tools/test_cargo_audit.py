@@ -111,10 +111,14 @@ class TestCargoAuditAdapter(unittest.TestCase):
         self.assertEqual(first(findings)["provenance"]["confirmation_status"], "TOOL")
 
     def test_parse_empty_findings(self):
-        findings = ca.CargoAuditAdapter().parse(b"{}", "g1")
-        self.assertEqual(findings, [])
         findings = ca.CargoAuditAdapter().parse(b'{"vulnerabilities": {"list": []}}', "g1")
         self.assertEqual(findings, [])
+
+    def test_an_object_that_is_not_the_report_is_refused(self):
+        # #3905: `{}` read as a report with no advisory, a clean scan.
+        with self.assertRaisesRegex(ValueError, "^cargo-audit: expected an object with a "
+                                                "vulnerabilities.list array$"):
+            ca.CargoAuditAdapter().parse(b"{}", "g1")
 
     def test_invoke_runs_cargo_audit_binary_directly(self):
         # #1742 (SEC-E3A): `cargo audit` goes through cargo's DISPATCHER,

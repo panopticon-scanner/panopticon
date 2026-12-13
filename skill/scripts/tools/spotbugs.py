@@ -5,7 +5,7 @@ import sys
 
 from scripts.claim_scope import confined_to_root
 
-from .base import (as_list, make_finding, omit_none, scratch_cwd,
+from .base import (as_list, make_finding, not_the_report, omit_none, scratch_cwd,
                    target_root_cv)
 from .exec import run_tool
 
@@ -480,9 +480,18 @@ class SpotBugsAdapter:
         # that names its `pip install`.
         import defusedxml.ElementTree as ET
         text = self._trim_to_xml(raw.decode("utf-8", errors="replace").strip())
+        # #3905: a capture with nothing in it is no report. The ingest refuses an
+        # empty file before it asks, but one that held only colour codes is empty
+        # only here, after the ingest took them out, and it read as no bug at all.
         if not text:
-            return []
+            raise not_the_report(self.name, "the capture holds no XML")
         root = ET.fromstring(text)
+        # SpotBugs' XML report is one `BugCollection` element (4.8.6,
+        # `BugCollection.ROOT_ELEMENT_NAME`, opened by `SortedBugCollection
+        # .writePrologue`). Any other well-formed document (an error page, another
+        # tool's XML) has no `BugInstance` under its root and read as a clean scan.
+        if root.tag != "BugCollection":
+            raise not_the_report(self.name, "expected a BugCollection document")
         out = []
         n = 1
         for bug in root.findall("BugInstance"):

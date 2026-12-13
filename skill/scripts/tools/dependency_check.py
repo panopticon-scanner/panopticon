@@ -7,7 +7,7 @@ import sys
 import tempfile
 from scripts import plan_contract
 from .base import (ADVISORY_RECORD, INERT_CUT, _kept_whole, advisory_record, OutputCapExceeded, has_any_file, inert_text,
-                   make_finding, normalize_severity, omit_none,
+                   make_finding, normalize_severity, not_the_report, omit_none,
                    parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import read_capped_report, run_tool
 
@@ -364,45 +364,69 @@ class DependencyCheckAdapter:
         # `synth/findings.aggregate_tool_findings` first, then
         # `synth/corroborate.dedupe`.
         manifest = self._located_at()
+        # #3905: the JSON report always has `dependencies`, a list (10.0.3,
+        # `core/src/main/resources/templates/jsonReport.vsl`). A dependency has
+        # `vulnerabilities` only when it has one, so that key may be absent; when it
+        # is there it is a list. `data.get("dependencies", [])` read every other
+        # object as a report with no dependency: a clean scan.
+        if not isinstance(data, dict) or not isinstance(data.get("dependencies"), list):
+            raise not_the_report(self.name, "expected an object with a dependencies array")
         out = []
         n = 1
-        for dep in data.get("dependencies", []):
-            included_by = _included_by(dep)
-            released = _release_of(dep)
-            for vuln in dep.get("vulnerabilities", []):
-                cwe_list = [
-                    normalized
-                    for c in vuln.get("cwes", [])
-                    if (normalized := self._normalize_cwe(c)) is not None
-                ]
-                cve = vuln.get("name", "")
-                file_name = dep.get("fileName", "jar")
-                impact_file = dep.get("fileName")
-                impact = (
-                    f"Vulnerable Java dependency {impact_file} is used."
-                    if impact_file
-                    else "A vulnerable Java dependency is used."
-                )
-                out.append(make_finding(
-                    self, n, group,
-                    title=f"{file_name}: {cve}",
-                    severity=normalize_severity(vuln.get("severity")),
-                    category="dependency_vulnerability",
-                    location={"file": manifest, "line_start": 1},
-                    description=vuln.get("description", "No description provided."),
-                    impact=impact,
-                    remediation="Upgrade to a fixed version per the advisory.",
-                    citations={
-                        "cve": [cve] if cve.startswith("CVE-") else [],
-                        "cwe": cwe_list,
-                    },
-                    tool_evidence=omit_none({
-                        "rule_id": cve,
-                        "package_name": dep.get("fileName"),
-                        "included_by": included_by,
-                        # #3773: no location -- the manifest above is ours.
-                        ADVISORY_RECORD: advisory_record(ids=[cve], **released),
-                    }),
-                ))
+        for di, dep in enumerate(data["dependencies"]):
+            at = "dependencies[%d]" % di
+            if not isinstance(dep, dict):
+                raise not_the_report(self.name, "expected an object at %s" % at)
+            vulnerabilities = dep.get("vulnerabilities", [])
+            if not isinstance(vulnerabilities, list):
+                raise not_the_report(self.name, "expected an array at %s.vulnerabilities" % at)
+            for vi, vuln in enumerate(vulnerabilities):
+                here = "%s.vulnerabilities[%d]" % (at, vi)
+                if not isinstance(vuln, dict):
+                    raise not_the_report(self.name, "expected an object at %s" % here)
+                try:
+                    finding = self._finding(dep, vuln, n, group, manifest)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # Not the exception's own text: it can quote the capture.
+                    raise not_the_report(self.name, "could not read %s" % here) from None
+                out.append(finding)
                 n += 1
         return out
+
+    def _finding(self, dep: dict, vuln: dict, n: int, group: str, manifest: str) -> dict:
+        included_by = _included_by(dep)
+        released = _release_of(dep)
+        cwe_list = [
+            normalized
+            for c in vuln.get("cwes", [])
+            if (normalized := self._normalize_cwe(c)) is not None
+        ]
+        cve = vuln.get("name", "")
+        file_name = dep.get("fileName", "jar")
+        impact_file = dep.get("fileName")
+        impact = (
+            f"Vulnerable Java dependency {impact_file} is used."
+            if impact_file
+            else "A vulnerable Java dependency is used."
+        )
+        return make_finding(
+            self, n, group,
+            title=f"{file_name}: {cve}",
+            severity=normalize_severity(vuln.get("severity")),
+            category="dependency_vulnerability",
+            location={"file": manifest, "line_start": 1},
+            description=vuln.get("description", "No description provided."),
+            impact=impact,
+            remediation="Upgrade to a fixed version per the advisory.",
+            citations={
+                "cve": [cve] if cve.startswith("CVE-") else [],
+                "cwe": cwe_list,
+            },
+            tool_evidence=omit_none({
+                "rule_id": cve,
+                "package_name": dep.get("fileName"),
+                "included_by": included_by,
+                # #3773: no location -- the manifest above is ours.
+                ADVISORY_RECORD: advisory_record(ids=[cve], **released),
+            }),
+        )

@@ -100,10 +100,14 @@ class TestDependencyCheckAdapter(unittest.TestCase):
         self.assertIsNone(adapter._normalize_cwe("invalid"))
 
     def test_parse_empty_findings(self):
-        findings = dc.DependencyCheckAdapter().parse(b"{}", "g1")
-        self.assertEqual(findings, [])
         findings = dc.DependencyCheckAdapter().parse(b'{"dependencies": []}', "g1")
         self.assertEqual(findings, [])
+
+    def test_an_object_that_is_not_the_report_is_refused(self):
+        # #3905: `{}` read as a report with no dependency, a clean scan.
+        with self.assertRaisesRegex(ValueError, "^dependency-check: expected an object with a "
+                                                "dependencies array$"):
+            dc.DependencyCheckAdapter().parse(b"{}", "g1")
 
     def test_invoke_uses_noupdate_and_odc_data(self):
         adapter = dc.DependencyCheckAdapter()

@@ -445,6 +445,15 @@ that is not an object with a `results` array. So does a capture with a line of t
 before its first `{` or `[`: a text report with a bracket anywhere in it, and a text report
 followed by a JSON report. A banner before the JSON that holds no such line is left off as before.
 
+**A document that is not the scanner's report (#3905).** A capture that parses is still checked for
+the container its scanner always writes, before any record is read: `warnings` (Brakeman),
+`vulnerabilities.list` (cargo-audit), `dependencies` (dependency-check, pip-audit), and the
+`BugCollection` root element (SpotBugs). A document without it, or with one of the wrong type, fails
+that scanner: `{}`, an error object, another tool's output, an HTML error page. So does a record in
+it that cannot be read. The reason names the place (`brakeman: expected an object at warnings[3]`)
+and repeats nothing from the capture. The scanner's own report of a target with nothing to report
+is `empty` and certified, as before.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets

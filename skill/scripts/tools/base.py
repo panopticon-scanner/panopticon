@@ -281,6 +281,21 @@ def parse_json_bytes(raw: bytes) -> Any:
     return surrogate_free(json.loads(depth_checked(cleaned.decode("utf-8", errors="replace"))))
 
 
+def not_the_report(tool: str, what: str) -> ValueError:
+    """The refusal for a capture that parses and is not its scanner's report (#3905).
+
+    An adapter that asked a document for its records with a default
+    (`data.get("warnings", [])`) read any other document as a report with none: an
+    error object, `{}`, a report of some other tool. The capture was `empty`, the
+    gate PASS and coverage certified. Each adapter now checks the container its
+    scanner always writes before it reads a record, and raises this.
+
+    `what` is the adapter's own fixed words and a structural path
+    (`expected an object at warnings[3]`). Never a value, a key or an exception's
+    text from the capture: the ingest stores the first line of this in the report."""
+    return ValueError("%s: %s" % (tool, what))
+
+
 def cvss_bucket(score: float) -> str:
     """Map a numeric CVSS score to the pipeline's severity scale."""
     if score >= 9.0:

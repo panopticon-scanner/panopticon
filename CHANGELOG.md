@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Five adapters no longer read a document that is not their scanner's report as a clean
+  scan (#3905).** Brakeman, cargo-audit, dependency-check, pip-audit and SpotBugs asked a
+  capture for its records with a default, so any other document that parsed was a report with
+  none: `{}`, an error object, another tool's output, an HTML error page. The capture was
+  `empty`, the gate PASS and coverage certified.
+  - **Each adapter checks the container its scanner always writes before it reads a record:**
+    `warnings` (Brakeman 8.0.6), `vulnerabilities.list` (cargo-audit 0.22.2), `dependencies`
+    (dependency-check 10.0.3, pip-audit 2.10.1) and the `BugCollection` root element
+    (SpotBugs 4.8.6). Without it, or with one of the wrong type, the scanner is `failed`: the
+    run is INCONCLUSIVE, coverage is not certified and `security_gate` exits 2.
+  - **The reason is ours and names the place:** `brakeman: expected an object with a warnings
+    array`, `dependency-check: expected an object at dependencies[3]`. A record that cannot be
+    read used to fail with Python's own error text, which can quote the capture and was stored
+    in the report. It now says `could not read warnings[3]`.
+  - **pip-audit:** a dependency with neither a `vulns` list nor a `skip_reason` is malformed.
+    It was read as a dependency with no advisory.
+  - **SpotBugs:** a capture that holds only colour codes fails. It read as a report with no
+    bug.
+  - **What does not change:** the scanner's own report of a target with nothing to report is
+    `empty` and certified, and a report with findings keeps them. A dependency-check
+    dependency with no `vulnerabilities` key is one with none.
 - **bundler-audit: output nobody could read no longer counts as a clean scan (#3862).** The
   adapter's text reader searched a capture for advisory blocks and took everything else for
   nothing. A torn block, an error message, or colour codes and nothing else held no advisory,
