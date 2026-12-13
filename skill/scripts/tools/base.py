@@ -247,6 +247,29 @@ def json_payload(raw: bytes) -> bytes:
     return b"".join(kept)
 
 
+def left_off_before_payload(raw: bytes) -> bytes:
+    """What `json_payload` leaves off BEFORE a capture's payload: the bytes ahead of
+    the `{` or `[` it starts the payload at, with their colour codes removed (#3862).
+
+    No reader of the payload ever sees these bytes. For most scanners they are a
+    banner or a progress bar; an adapter whose scanner can write a whole report
+    there asks for them (bundler-audit's text form). Empty when nothing is cut: no
+    bracket in the capture, or one `json_payload` hands back whole (another
+    encoding, or an ESC before the bracket that starts no code).
+
+    The scan is `json_payload`'s own (`_PAYLOAD_START_RE`), so the two cannot
+    disagree about where the payload starts: a colour code holds a `[` that is not
+    it. One pass, linear in the capture."""
+    if b"\x00" in raw or raw[:2] in _UTF16_MARKS:
+        return b""
+    for found in _PAYLOAD_START_RE.finditer(raw):
+        if found.group() == _ESC:
+            return b""
+        if found.group() in (b"{", b"["):
+            return _CSI_RE.sub(b"", raw[:found.start()])
+    return b""
+
+
 def parse_json_bytes(raw: bytes) -> Any:
     """Decode scanner output bytes tolerantly and parse as JSON — the shared
     adapter idiom (one home for the decoding policy). Reads the payload

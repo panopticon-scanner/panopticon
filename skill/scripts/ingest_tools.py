@@ -982,6 +982,9 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
     whole-tool failure; parse_with_file_coverage returns (findings, facts).
     Facts that carry `COVERAGE_LOST` (#3842) make the same failure of their
     reason: the scanner is `failed` and the findings the capture holds are kept.
+    An adapter with a `capture_problem(raw)` (#3862) is asked about the capture
+    AS WRITTEN, before any prefix is left off it; a reason it returns fails the
+    capture, which is then not parsed.
     This is the single
     authoritative walk — a file's disposition reflects exactly what parsing
     saw, so nothing downstream can classify it differently. `findings` is the
@@ -1107,6 +1110,18 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
         # stripped everywhere, here and again in `parse_json_bytes`, and a
         # string that held ESC before a redaction mask read as no mask at all.
         # A capture with a code inside a string now fails in its adapter.
+        # #3862: before anything is left off, the adapter is asked about the capture
+        # AS WRITTEN. What stands before the first bracket never reaches its parser,
+        # and for one scanner that prefix can be a whole report of its own
+        # (bundler-audit's text form, then `{"results": []}`: a clean scan). The reason
+        # is the adapter's own fixed text; it repeats nothing from the capture.
+        as_written = getattr(adapter, "capture_problem", None)
+        problem = as_written(raw) if as_written is not None else None
+        if problem:
+            print("ingest error %s: %s" % (path, problem), file=sys.stderr)
+            dispositions[tool] = {"status": "failed", "findings": 0,
+                                  "reason": "unparseable: %s" % problem}
+            continue
         payload = json_payload(raw)
         if len(payload) != len(raw):
             print("ingest note %s: left off %d bytes of non-JSON prefix or escape codes"

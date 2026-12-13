@@ -273,7 +273,8 @@ class TestBundlerAuditsTextReadingIsForTextOnly(_Capture):
     def test_a_text_report_with_a_bracket_in_it_fails(self):
         """The ingest starts a capture at its first `{` or `[`, so this one always
         reached the adapter cut: read as text from the bracket on, the advisory
-        before it was lost with no word. It is now JSON that does not parse."""
+        before it was lost with no word. The adapter now refuses a capture with
+        report text before its first bracket, whatever follows it (#3862)."""
         tool = "bundler-audit"
         raw = BUNDLER_TEXT.replace(b"Title: affected", b"Title: affected [upstream]")
         self.assertNotEqual(BUNDLER_TEXT, raw)

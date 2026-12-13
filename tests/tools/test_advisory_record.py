@@ -159,7 +159,8 @@ def test_bundler_audit_insecure_source_and_the_text_fallback_carry_none():
         {"type": "insecure_source", "source": "http://rubygems.org/"}]})
     assert _record(only(insecure)) is None
     text = ("Name: rack\nVersion: 2.0.0\nCVE: CVE-2099-2\nCriticality: High\n"
-            "URL: https://example.invalid/a\nTitle: t\nSolution: upgrade\n")
+            "URL: https://example.invalid/a\nTitle: t\nSolution: upgrade\n"
+            "\nVulnerabilities found!\n")   # #3862: a whole report, with its last line
     fallback = _parse("bundler-audit", text.encode())
     assert _record(only(fallback)) is None
 

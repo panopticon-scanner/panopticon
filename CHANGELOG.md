@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **bundler-audit: output nobody could read no longer counts as a clean scan (#3862).** The
+  adapter's text reader searched a capture for advisory blocks and took everything else for
+  nothing. A torn block, an error message, or colour codes and nothing else held no advisory,
+  so the capture was `empty`, the gate PASS and coverage certified, with exit 0. Panopticon
+  asks bundler-audit for JSON; this is the reading of a capture that is text instead.
+  - **What is a reading now.** The line `No vulnerabilities found` alone, which is `empty` as
+    before. Or complete advisory blocks closed by `Vulnerabilities found!`, each read in
+    full. The format is the one bundler-audit 0.9.3 prints, the release the tools image pins.
+  - **Everything else fails that scanner, with the reason in the report.** A block with a line
+    missing or out of order, a line that is no line of a report, a report with no last line
+    (cut short between two advisories), a last line that does not agree with the blocks
+    before it, and blank or colour-only output. The run is INCONCLUSIVE where it would have
+    been PASS, and its coverage is not certified. The reason names line numbers and fields;
+    it repeats nothing the scanner wrote.
+  - **Text before the JSON fails too.** The ingest reads a capture from its first `{` or `[`,
+    so a text report with advisories followed by `{"results": []}` was read as that empty
+    JSON report. A capture with any line of the text report before its first bracket now
+    fails. A banner that holds no such line is still left off.
+  - **If you relied on the text reading:** two things it accepted now fail. Advisory blocks
+    with no `Vulnerabilities found!` after them, and a report with an `Insecure Source URI
+    found:` line, which the text reader makes no finding of (the JSON report carries it).
+    `--verbose` output and bundler-audit 0.7's block (an `Advisory:` line) were never read:
+    they counted as a clean scan, and now fail.
+  - A zero-byte or blank capture was already refused by the ingest (`empty output file`). The
+    adapter now refuses one too.
 - **What the `--severity` floor left out is shown where a reader looks (#3885).** The report
   has counted it since #3882, in `meta.coverage.severity_floor`, and nothing else said so: a
   driver run does not relay the line synthesis prints on stderr. A reviewer's claim filed at
@@ -611,11 +636,12 @@
     JSON at all. These fail, and used to read as empty: JSON that does not parse; an object
     with no `results` array; an array; `null`, `true`, a number or a JSON string. No other
     adapter falls back to a second reading.
-  - **If you run an old bundler-audit that only writes the text report:** a text report with
-    a `{` or `[` anywhere in it (an advisory title, say) now fails that scanner, and the gate
-    is not PASS. Panopticon asks for JSON, and the ingest has always cut a capture at its
-    first bracket, so such a report used to be read from that byte on, silently without the
-    advisories before it. Upgrade bundler-audit to a version with `--format json`.
+  - **If a capture holds bundler-audit's text report:** one with a `{` or `[` in an advisory
+    (its title, say) now fails that scanner, and the gate is not PASS. Panopticon asks for
+    JSON, and the ingest has always cut a capture at its first bracket, so such a report used
+    to be read from that byte on, silently without the advisories before it. This left one
+    case: a text report followed by a whole JSON report was still read as that JSON report.
+    #3862 (above) fails it. bundler-audit writes JSON from 0.8 on (`--format json`).
   - **What does not change:** a UTF-8 capture with no ESC byte and no NUL byte is read exactly
     as before, but for the bundler-audit cases above. So is one decorated with the codes
     above before the JSON, between tokens or after it, and a string that holds a correctly
