@@ -4,7 +4,12 @@ import contextlib
 import io
 import itertools
 import json
+import os
+import tempfile
 import unittest
+
+import jsonschema
+
 import scripts.synth.corroborate as corroborate_mod
 import scripts.synth.findings as findings_mod
 import scripts.synth.grading as grading_mod
@@ -13,6 +18,12 @@ import scripts.evidence as evidence_mod
 from scripts._version import __version__
 from tests._test_helpers import only
 from tests.synth.helpers import _agentic, _VERDICT_STATUS
+from tests.synth.test_verdict_scope import SCHEMA_PATH
+
+
+def _report_schema():
+    with open(SCHEMA_PATH, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 #: `summary.counts.advisories` (#3748) of a run in which no scanner advisory was joined.
@@ -1502,6 +1513,73 @@ class TestAClaimGivesBackTheScannerLinesItCarried(unittest.TestCase):
                         self.assertEqual([10], self._lines(row), title)
                         self.assertNotIn("occurrences", row)
 
+    def test_a_claim_of_another_category_names_the_hits_apart_from_its_own_lines(self):
+        """#3734 item 3. A claim of another category is another issue, so the scanner
+        finding's other lines are not carried as the claim's own. Merged under it, they
+        were on no row. They are named on the row apart, as the scanner rule's hits."""
+        hits = self._hits()
+        hits[0] = (hits[0][0], "CONFIRMED")
+        report = self._report([(self._claim(category="authz"), "CONFIRMED")] + hits, by_id=False)
+        self.assertEqual([], self._rows(report, "tool"))
+        ((where, claim),) = self._rows(report, "claim")
+        self.assertEqual(("findings", [10]), (where, self._lines(claim)))
+        self.assertNotIn("occurrences", claim)
+        (disclosed,) = claim[corroborate_mod.MERGED_HITS]
+        self.assertEqual(("semgrep", "r.tool", "other", 3, list(self.LINES)), (
+            disclosed["tool"], disclosed["rule_id"], disclosed["category"],
+            disclosed["occurrences"], [locus["line_start"] for locus in disclosed["loci"]]))
+        # (The fixtures' ids are not report ids: the field is checked against its own entry.)
+        entry = _report_schema()["properties"]["findings"]["items"]["properties"]
+        jsonschema.validate(claim[corroborate_mod.MERGED_HITS], entry[corroborate_mod.MERGED_HITS])
+
+    def test_a_scanner_finding_that_comes_back_takes_its_hits_with_it(self):
+        # Its own advisor rejects it: it is its own row, with its own lines, and the
+        # claim's row names none of them.
+        hits = self._hits()
+        hits[0] = (hits[0][0], "REJECTED")
+        report = self._report([(self._claim(category="authz"), "CONFIRMED")] + hits, by_id=False)
+        ((_where, scanner),) = self._rows(report, "tool")
+        self.assertEqual(list(self.LINES), self._lines(scanner))
+        ((_where, claim),) = self._rows(report, "claim")
+        self.assertNotIn(corroborate_mod.MERGED_HITS, claim)
+        self.assertNotIn("_merged_hits_from", json.dumps(report, default=str))
+
+    def test_of_the_same_category_they_are_its_own_lines_as_before(self):
+        hits = self._hits()
+        hits[0] = (hits[0][0], "CONFIRMED")
+        report = self._report([(self._claim(), "CONFIRMED")] + hits, by_id=False)
+        ((_where, claim),) = self._rows(report, "claim")
+        self.assertEqual(list(self.LINES), self._lines(claim))
+        self.assertNotIn(corroborate_mod.MERGED_HITS, claim)
+
+    def test_a_survivor_that_is_absorbed_in_turn_hands_its_disclosure_on(self):
+        # `_absorb` is transitive: a row that named a member's hits and is then absorbed
+        # itself gives the names, and the record of whose they are, to its new survivor,
+        # so the member coming back still takes them away.
+        member, entry = {"id": "TL-0"}, {"tool": "semgrep", "occurrences": 3}
+        middle = {"id": "AG-2", corroborate_mod.MERGED_HITS: [entry],
+                  corroborate_mod._MERGED_HITS_FROM: [(member, entry)]}
+        top = {"id": "AG-1"}
+        corroborate_mod._absorb(top, middle)
+        self.assertEqual([entry], top[corroborate_mod.MERGED_HITS])
+        self.assertNotIn(corroborate_mod.MERGED_HITS, middle)
+        self.assertNotIn(corroborate_mod._MERGED_HITS_FROM, middle)
+        corroborate_mod.return_aggregation(top, [member])
+        self.assertNotIn(corroborate_mod.MERGED_HITS, top)
+        self.assertNotIn(corroborate_mod._MERGED_HITS_FROM, top)
+
+    def test_a_reviewer_cannot_write_them(self):
+        forged = dict(self._claim(category="authz"), merged_scanner_hits=[{"tool": "x"}])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "findings-g1-SEC.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"findings": [forged]}, fh)
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                loaded, = findings_mod.load_findings([path])
+        self.assertNotIn(corroborate_mod.MERGED_HITS, loaded)
+        self.assertIn("stripped self-asserted %r" % corroborate_mod.MERGED_HITS, said.getvalue())
+
     def test_the_carrier_never_reaches_the_report(self):
         for word in self.WORDS:
             for claim_sev in ("CRITICAL", "MEDIUM"):
@@ -1510,6 +1588,7 @@ class TestAClaimGivesBackTheScannerLinesItCarried(unittest.TestCase):
                     text = json.dumps(report)         # ...and the whole report still serialises
                     self.assertNotIn(corroborate_mod.CARRIED_FIELD, text)
                     self.assertNotIn(corroborate_mod.ABSORBED_FIELD, text)
+                    self.assertNotIn(corroborate_mod._MERGED_HITS_FROM, text)     # #3734
 
     def test_a_carry_is_undone_only_when_its_own_member_returns(self):
         member = {"id": "T", "source": "tool:semgrep", "occurrences": 3,

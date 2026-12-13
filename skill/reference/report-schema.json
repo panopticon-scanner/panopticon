@@ -2154,6 +2154,52 @@
             ],
             "description": "#3731: on a row of a merge group whose own weight is not added to `summary.health.weighted_defect`, because the group is counted once: the `id` of the row that carries the group's weight (see `weight_from`)."
           },
+          "merged_scanner_hits": {
+            "type": "array",
+            "description": "#3734: the hits of each scanner finding merged under this row whose lines the row does not show as its own (`additional_loci` holds only lines of THIS finding's issue). A scanner finding of another category is another issue; a row with an aggregation of its own keeps it. These hits are not lines of this finding: they are where the merged scanner rule fired. Absent when no such finding is merged under the row; an entry goes with its scanner finding when that comes back as its own row.",
+            "items": {
+              "type": "object",
+              "required": [
+                "tool",
+                "rule_id",
+                "category",
+                "occurrences",
+                "loci"
+              ],
+              "properties": {
+                "tool": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "rule_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "category": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "occurrences": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "description": "How many hits the scanner finding aggregated."
+                },
+                "loci": {
+                  "type": "array",
+                  "description": "Every hit, the one at this row's line first.",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
           "corroborated": {
             "type": "boolean"
           },
