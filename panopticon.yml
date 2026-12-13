@@ -271,6 +271,7 @@ groups:
       - tests/tools/git_repo.py
       - tests/tools/test_base.py
       - tests/tools/test_redact_before_cut.py
+      - tests/test_gate_reason_redacted.py
       - tests/tools/test_sarif_utils.py
       - tests/tools/test_legacy_sarif.py
       - tests/tools/test_legacy_sarif_integration.py

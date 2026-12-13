@@ -12,7 +12,7 @@ if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
     runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "_bootstrap.py"))
 import scripts.ingest_tools as ingest_tools
 from scripts import evidence
-from scripts import tools_manifest
+from scripts import redact, tools_manifest
 from scripts.tools.base import scanner_errors_said
 
 
@@ -345,7 +345,7 @@ def load_baseline(baseline_dir, manifest_path, exclude_globs=None,
             suppressed_out=suppressed, security_mode=security_mode,
             allowed_outputs=manifest["outputs"], unbound_out=unbound)
     except Exception as exc:  # noqa: BLE001 - a broken baseline is not a verdict
-        return [], "cannot ingest %s: %r" % (baseline_dir, exc)
+        return [], "cannot ingest %s: %s" % (baseline_dir, redact.redact_before_cut(repr(exc)))
     if unbound:
         return [], "%s has unbound scanner output: %s" % (
             baseline_dir, ", ".join(unbound))
@@ -465,7 +465,7 @@ def main(argv=None):
         manifest = load_manifest(args.manifest)
         scan_skipped = ingest_tools.scan_skipped_venvs(manifest)
     except ValueError as exc:
-        print("security-gate: %s" % exc, file=sys.stderr)
+        print("security-gate: %s" % redact.redact_before_cut(str(exc)), file=sys.stderr)
         return 2
     disclose_file_coverage(dispositions, "current")
     # No baseline named, or one that could not be read: `new` IS `high` and
@@ -477,7 +477,7 @@ def main(argv=None):
             args.security_mode)
         if why_not:
             print("security-gate: baseline unusable, gating strictly on the "
-                  "whole tree -- %s" % why_not, file=sys.stderr)
+                  "whole tree -- %s" % redact.redact_before_cut(why_not), file=sys.stderr)
         else:
             new, pre_existing = split_pre_existing(high, baseline)
             delta = True
@@ -581,7 +581,9 @@ def main(argv=None):
     if failures:
         print("security-gate: scanner coverage incomplete:", file=sys.stderr)
         for failure in failures:
-            print("  - %s" % failure, file=sys.stderr)
+            # Each reason is redacted where it is made; this is the last place
+            # it is printed, and names from the tools directory are in it too.
+            print("  - %s" % redact.redact_before_cut(failure), file=sys.stderr)
         return 2
     # The gating rows first and the excused ones last, under their heading:
     # the heading has to sit immediately above the list it speaks for, or a

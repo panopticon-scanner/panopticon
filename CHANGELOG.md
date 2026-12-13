@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A scanner's failure reason is redacted where it is made.** When a capture cannot be read or
+  parsed, the first line of the error becomes that scanner's reason in the report and in the
+  CI gate's output. It is now redacted before it is stored, so every reader gets the same safe
+  text. The CI gate also redacts its other lines that can repeat text from a capture or a
+  directory: an unreadable manifest, an unusable baseline, and its list of lost coverage.
 - **The advisor asked about an own-crate advisory can read the manifest (#3747).** A Cargo
   advisory against the project's own package that the first-party proof refuses goes to an
   advisor. The advisor was granted the lock's review cell, so the `Cargo.toml` that declares
