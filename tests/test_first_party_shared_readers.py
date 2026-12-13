@@ -1093,10 +1093,19 @@ class TestAFileThatChangesWhileItIsRead(_Case):
                 def read(path, limit):
                     seen.append(os.path.relpath(path, root))
                     return real(path, limit)
+                real_plain = safe_write.read_regular_bytes
+
+                def plain(path, limit):
+                    # #3854: the ingest reads the CAPTURE through the plain reader,
+                    # so that a FIFO in its place cannot stall it. No lock and no
+                    # manifest may come this way.
+                    if os.path.basename(path) != "osv-scanner.json":
+                        raise AssertionError("the plain reader: %s" % os.path.basename(path))
+                    return real_plain(path, limit)
                 with mock.patch.object(safe_write, "read_stable_regular_bytes",
                                        side_effect=read), \
                         mock.patch.object(safe_write, "read_regular_bytes",
-                                          side_effect=AssertionError("the plain reader")):
+                                          side_effect=plain):
                     self.assert_first_party(_ingest(root, "osv-scanner.json", document))
                 self.assertIn(lock_name, seen)
                 self.assertGreaterEqual(len(seen), 2)             # the lock and a manifest

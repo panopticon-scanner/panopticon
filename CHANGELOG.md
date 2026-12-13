@@ -16,6 +16,20 @@
     numeric `physicalLocation`) fails the capture, as it has since #3842. A result with no
     location, or with a location that names no file, is kept with an empty `location.file` and
     is not counted.
+- **A capture that is not a regular file fails at once and no longer stalls ingestion
+  (#3854).** The ingest opened a capture before its byte cap applied, and `open()` on a FIFO
+  with no writer never returns. With one such capture in the tools directory, standalone
+  synthesis and `security_gate` waited for ever and produced no outcome. The driver's own
+  600-second limit on synthesis was the only bound.
+  - A capture is now opened without blocking and through no link, and the open file is
+    checked before a byte is read. A FIFO, a directory, a device, a socket or a symbolic
+    link fails that scanner with the reason `not a regular file`: the run is INCONCLUSIVE,
+    coverage is not certified and `security_gate` exits 2.
+  - **If a capture in your tools directory is a symbolic link:** it is no longer read, even
+    when it points at a regular file. Copy the file there instead. The runner writes captures
+    as files, so a run's own captures are not affected.
+  - A directory in a capture's place used to fail with the operating system's message, which
+    held the capture's full path. It now has the same fixed reason.
 - **SpotBugs: a finding in a method with an array parameter no longer loses the whole scan
   (#3908).** The ingest read every capture as JSON and left off what stood before its first
   `{` or `[`. A SpotBugs report is XML, and it holds each method's JVM signature, where an

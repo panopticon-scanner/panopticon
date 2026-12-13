@@ -347,15 +347,17 @@ class TestIngest(unittest.TestCase):
                 json.dump(SARIF, fh)
             with open(valid, "w", encoding="utf-8") as fh:
                 json.dump(SARIF, fh)
-            real_open = open
+            real_read = it.safe_write.read_regular_bytes
 
-            def selective_open(path, mode="r", *args, **kwargs):
-                if os.fspath(path) == unreadable and mode == "rb":
+            # #3854: a capture is read through `safe_write.read_regular_bytes`,
+            # no longer through `open()`.
+            def selective_read(path, limit):
+                if os.fspath(path) == unreadable:
                     raise OSError("capture read failed\nprivate detail")
-                return real_open(path, mode, *args, **kwargs)
+                return real_read(path, limit)
 
             stderr = io.StringIO()
-            with patch("builtins.open", side_effect=selective_open), \
+            with patch.object(it.safe_write, "read_regular_bytes", side_effect=selective_read), \
                     contextlib.redirect_stderr(stderr):
                 findings, dispositions = it.ingest_dir_detailed(d, "g1")
             self.assertEqual(dispositions["semgrep"], {
@@ -1581,6 +1583,134 @@ class TestRedactedCaptureStillIngests(unittest.TestCase):
             self.assertEqual(plain[key], masked[key], key)
         self.assertIn(self.MARKER, plain["title"])       # the hole this closes
         self.assertNotIn(self.MARKER, masked["title"])
+
+
+
+class TestACaptureThatIsNotARegularFile(unittest.TestCase):
+    """#3854: the ingest opened a capture before its byte cap applied, and `open()`
+    on a FIFO with no writer never returns. One planted capture stalled standalone
+    synthesis with no outcome. A capture is now opened without blocking and through
+    no link, and anything but a regular file fails with a named reason."""
+
+    SECONDS = 20
+    OSV_EMPTY = b'{"results": []}'
+
+    def _within_the_time(self, call, fifo=None):
+        """`call()`'s result. Fails when it has not returned in `SECONDS`, and then
+        lets a reader that waits on `fifo` go, so no thread outlives the test."""
+        import threading
+        box = {}
+
+        def run():
+            try:
+                box["result"] = call()
+            except BaseException as raised:      # noqa: BLE001 - handed to the test
+                box["raised"] = raised
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(self.SECONDS)
+        waiting = thread.is_alive()
+        if waiting and fifo is not None:
+            # A writer lets the blocked `open()` return; closing it is end of file.
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            thread.join(self.SECONDS)
+        self.assertFalse(waiting, "still waiting on the capture after %d s" % self.SECONDS)
+        if "raised" in box:
+            raise box["raised"]
+        return box["result"]
+
+    def _make(self, directory, kind, name="osv-scanner.json"):
+        """A capture of `kind` in `directory`. Returns (its path, the FIFO to release)."""
+        path = os.path.join(directory, name)
+        other = os.path.join(directory, "elsewhere")
+        if kind == "a FIFO":
+            os.mkfifo(path)
+            return path, path
+        if kind == "a directory":
+            os.mkdir(path)
+        elif kind == "a link to a regular capture":
+            with open(other, "wb") as fh:
+                fh.write(self.OSV_EMPTY)
+            os.symlink(other, path)
+        elif kind == "a link to a FIFO":
+            os.mkfifo(other)
+            os.symlink(other, path)
+            return path, other
+        elif kind == "a link to nothing":
+            os.symlink(os.path.join(directory, "absent"), path)
+        elif kind == "a link to a device":
+            os.symlink("/dev/zero", path)
+        else:
+            raise AssertionError(kind)
+        return path, None
+
+    KINDS = ("a FIFO", "a directory", "a link to a regular capture", "a link to a FIFO",
+             "a link to nothing", "a link to a device")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_each_fails_at_once_with_the_reason_and_the_other_captures_are_read(self):
+        for kind in self.KINDS:
+            with self.subTest(capture=kind), tempfile.TemporaryDirectory() as d:
+                path, fifo = self._make(d, kind)
+                with open(os.path.join(d, "trivy.sarif"), "w", encoding="utf-8") as fh:
+                    json.dump(SARIF, fh)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    findings, dispositions = self._within_the_time(
+                        lambda d=d: it.ingest_dir_detailed(d, "g1"), fifo)
+                self.assertEqual(dispositions["osv-scanner"], {
+                    "status": "failed", "findings": 0, "reason": "not a regular file"})
+                self.assertEqual(it.NOT_A_REGULAR_FILE, "not a regular file")
+                self.assertIn("ingest skip %s: not a regular file" % path, stderr.getvalue())
+                self.assertEqual(dispositions["trivy"]["status"], "ok")
+                self.assertTrue(findings)
+                self.assertEqual(
+                    it.lost_required_coverage({"selected": ["osv-scanner"]}, dispositions),
+                    {"osv-scanner": {"kind": "unusable", "reason": "not a regular file"}})
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_the_ci_gate_exits_2_in_bounded_time_on_a_fifo(self):
+        import scripts.security_gate as gate
+        with tempfile.TemporaryDirectory() as d:
+            captures = os.path.join(d, "captures")
+            os.mkdir(captures)
+            _path, fifo = self._make(captures, "a FIFO")
+            manifest = os.path.join(d, "manifest.json")
+            with open(manifest, "w", encoding="utf-8") as fh:
+                json.dump({"selected": ["osv-scanner"], "produced": ["osv-scanner"],
+                           "missing": []}, fh)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = self._within_the_time(
+                    lambda: gate.main(["--tools-dir", captures, "--manifest", manifest]), fifo)
+            self.assertEqual(code, 2, out.getvalue() + err.getvalue())
+            self.assertIn("  - osv-scanner: not a regular file", out.getvalue() + err.getvalue())
+
+    def test_a_regular_capture_is_read_as_it_was(self):
+        """The control, and a second name for the same file is still that file."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "elsewhere"), "wb") as fh:
+                fh.write(self.OSV_EMPTY)
+            os.link(os.path.join(d, "elsewhere"), os.path.join(d, "osv-scanner.json"))
+            with contextlib.redirect_stderr(io.StringIO()):
+                findings, dispositions = self._within_the_time(
+                    lambda: it.ingest_dir_detailed(d, "g1"))
+            self.assertEqual((findings, dispositions["osv-scanner"]["status"]), ([], "empty"))
+
+    def test_a_capture_one_byte_over_the_cap_is_still_oversize_and_one_at_it_is_read(self):
+        from unittest import mock
+        for size, status in ((len(self.OSV_EMPTY), "empty"), (len(self.OSV_EMPTY) + 1, "failed")):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "osv-scanner.json"), "wb") as fh:
+                    fh.write(self.OSV_EMPTY + b" " * (size - len(self.OSV_EMPTY)))
+                with mock.patch.object(it, "MAX_TOOL_OUTPUT_BYTES", len(self.OSV_EMPTY)), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    _findings, dispositions = it.ingest_dir_detailed(d, "g1")
+                self.assertEqual(dispositions["osv-scanner"]["status"], status)
+                if status == "failed":
+                    self.assertEqual(dispositions["osv-scanner"]["reason"],
+                                     "oversize: exceeds %d-byte cap" % len(self.OSV_EMPTY))
 
 
 class TestEveryNameBasedDropIsDisclosed(unittest.TestCase):

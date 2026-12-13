@@ -433,6 +433,11 @@ before a bracket, and no colour code is removed. Read as JSON, the report was cu
 in a method's JVM signature (`([Ljava/lang/String;)V` is every `main`), and the scan was lost. Log
 lines before the XML document are still left off, by the adapter.
 
+A capture is read only when it is a regular file (#3854). One that is a FIFO, a directory, a
+device, a socket or a symbolic link fails that scanner with the reason `not a regular file`, at
+once: it is opened without blocking and through no link, so a FIFO with no writer cannot stall
+ingestion. The other captures in the directory are read as usual.
+
 A failed capture loses that scanner's coverage, and the run's coverage is not certified. A gate
 that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the threshold)
 and OFF still take precedence, with coverage uncertified in each case.
