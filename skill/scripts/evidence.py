@@ -851,13 +851,14 @@ def verify_queue_and_cut(findings, max_verify=None, bundle=None):
     from scripts import advisory_groups
     from scripts.synth import codes
     candidates = [f for f in findings if not is_first_party_advisory(f)]
-    published = {id(f): codes.severity_after_discipline(f, bundle) for f in candidates}
-    ordered = sorted(candidates,
-                     key=lambda f: (sev_rank({"severity": published[id(f)]}),
-                                    triage_priority(f, published[id(f)]),
-                                    finding_fingerprint(f),
-                                    str(f.get("id") or ""),
-                                    _queue_tiebreak(f)))
+    absorbed = absorbed_scanner_findings(candidates)
+    published = {id(f): codes.severity_after_discipline(f, bundle)
+                 for f in candidates + absorbed}
+
+    def order_key(f):
+        return (sev_rank({"severity": published[id(f)]}), triage_priority(f, published[id(f)]),
+                finding_fingerprint(f), str(f.get("id") or ""), _queue_tiebreak(f))
+    ordered = sorted(candidates, key=order_key)
     # #3773: one SLOT per advisory group, whatever the number of findings (rows) the
     # group has: the same release under one common id, at two files or from two
     # scanners, is asked about once. The slot stands where its first finding sorts.
@@ -867,7 +868,10 @@ def verify_queue_and_cut(findings, max_verify=None, bundle=None):
     slots: list[dict] = []
     grouped: dict[str, dict] = {}
     seen: dict[str, int] = {}
-    for f in ordered:
+    # #3734: the absorbed scanner findings take their ids after every other finding has
+    # its own, so a finding keeps the id it had before they were asked about: an answer
+    # already on disk is still found under it, and is not asked for again.
+    for f in ordered + sorted(absorbed, key=order_key):
         group = advisory_groups.group_of(f)
         if group is not None:
             slot = grouped.get(group)
@@ -904,6 +908,10 @@ def verify_queue_and_cut(findings, max_verify=None, bundle=None):
             print("evidence: fingerprint collision %s (finding %r) -> %s"
                   % (fp, f.get("id"), qid), file=sys.stderr)
         slots.append({"queue_id": qid, "members": [f], "covers": None})
+    if absorbed:
+        # ...and stand in the queue where their own severity puts them: one cut is
+        # unanswered, and fails closed. (A stable sort: the others keep their order.)
+        slots.sort(key=lambda slot: order_key(slot["members"][0]))
     cut: list = []
     if max_verify is not None and max_verify >= 0 and len(slots) > max_verify:
         # A cut slot is cut whole: every finding it covers is one no advisor is asked
@@ -926,6 +934,26 @@ def verify_queue_and_cut(findings, max_verify=None, bundle=None):
                 entry["covers"] = slot["covers"]
             entries.append(entry)
     return entries, cut
+
+
+#: Where `synth.corroborate.dedupe` keeps what a survivor absorbed (its
+#: `ABSORBED_FIELD`; that module is built on this one).
+ABSORBED_FIELD = "_absorbed"
+
+
+def absorbed_scanner_findings(findings):
+    """The scanner findings a reviewer's claim among `findings` absorbed, each asked
+    about under its own id (#3734).
+
+    The queue is built on the merged list, and a claim at a scanner finding's line
+    absorbs it. Its advisor was never asked, so a claim that said nothing over it
+    owed an answer no one could give, and one that was CONFIRMED confirmed the
+    scanner finding with it. Absorbed under a scanner finding it is not asked again:
+    the two are one scanner issue, and its survivor is asked. Nor is an ingest-proved
+    first-party advisory, which no advisor is asked about (`build_verify_queue`)."""
+    return [member for survivor in findings if not is_tool_sourced(survivor)
+            for member in survivor.get(ABSORBED_FIELD) or ()
+            if is_tool_sourced(member) and not is_first_party_advisory(member)]
 
 
 def queue_key(finding):

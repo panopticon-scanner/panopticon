@@ -110,9 +110,10 @@ def _tool_verify_queue(review_root, manifest):
     Runs synthesize's OWN combined pipeline (agent findings from the cell files
     PLUS the ingested tool findings) -> prepare_for_queue -> build_verify_queue,
     then filters to is_tool_sourced entries. The full combined pipeline (not a
-    tool-only slice) is what guarantees FINDING-ID parity: which tool findings are
-    queue entries at all depends on the AGENT findings, since a claim that absorbs a
-    scanner finding at its line takes its place in the queue. (Until #3731
+    tool-only slice) is what guarantees FINDING-ID parity: how tool findings are
+    queued depends on the AGENT findings, since a claim that absorbs a scanner finding
+    at its line takes its place, and the scanner finding is then asked about under its
+    own id after every other finding has one (#3734). (Until #3731
     aggregate_tool_findings also chose its survivor for a repeated rule by the agent
     findings' loci; the survivor is the lowest line now.) synthesize's match_verdict
     enforces the finding_id echo, so a mismatched id would drop the driver's verdict

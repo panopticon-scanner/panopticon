@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **#3734, first part: a scanner finding that a reviewer's claim absorbs is asked about.**
+  - **Its own advisor is asked about it, under its own queue id.** A claim at a scanner finding's
+    line absorbs it, and the verify queue was built on the merged list, so nobody was asked.
+    - A claim answered `needs_more_info` over a scanner finding made a certified FAIL
+      INCONCLUSIVE.
+    - Under a CONFIRMED claim, the scanner finding was weighed as confirmed with no answer.
+    - It now stands where its own severity puts it, inside `--max-verify`; one that is cut is
+      unanswered.
+    - Every other finding keeps its queue id, so a run resumed across this change asks only for
+      the answers it does not have. This costs one more advisor call per absorbed scanner
+      finding: 34 in 22,083 queued findings over 203 finished reports.
+  - **It is published on its own answer.** Under a CONFIRMED claim, a scanner finding that its own
+    advisor rejected, or did not answer, comes back as its own row. Neither row reads as
+    `reinforced`: the two are one issue only when both are confirmed.
+  - **A tie between a claim and a scanner finding at one line goes to the claim, in any order.**
+    It went to the one loaded first: the claim in the driver's order, the scanner finding in
+    another. Ties between two claims are unchanged.
 - **The rest of #3772 (part 3).**
   - **An advisor asked about a finding located outside the scan mount is granted no files.**
     Such a finding names no file of the review root, but its advisor was granted the root's

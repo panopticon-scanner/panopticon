@@ -306,11 +306,12 @@ class Owed:
                 and self.scope.asked(cell, finding["id"]) is True)
 
 
-def _comes_back(theirs, waiting, own, owed):
+def _comes_back(theirs, waiting, own, owed, asked_alone=False):
     """Does a member dedupe dropped come back into the report as its own finding?
     `theirs` is the survivor's own verdict and `waiting` says the survivor is itself
     owed an answer and has none; `own` is the member's verdict and `owed` says an
-    answer was owed for it.
+    answer was owed for it. `asked_alone` says it is a scanner finding a claim
+    absorbed, asked about under its own id (`evidence.absorbed_scanner_findings`).
 
     Dedupe is presentation (#3711 review round 2, P2). It runs before any verdict is
     read and keeps the most severe finding at a line, so what a member is merged
@@ -321,9 +322,13 @@ def _comes_back(theirs, waiting, own, owed):
     - a member that is owed an answer and has none, unless the survivor is CONFIRMED
       or is itself owed and unanswered. Under a NEEDS_MORE_INFO survivor it read
       "unsure" and its shortfall was gone: INCONCLUSIVE became PASS, certified.
+    - #3734: under a CONFIRMED claim, a scanner finding asked about alone that is not
+      CONFIRMED itself: the merged row read `reinforced`, the scanner's advisor
+      agreeing with the claim, when it had REJECTED the scanner finding or not
+      answered. Apart, each is published on its own answer.
     Anything else stays merged, under a survivor that is in the report."""
     if _confirmed(theirs):
-        return False
+        return asked_alone and not _confirmed(own)
     if _confirmed(own):
         return True
     if _dismissed(theirs):
@@ -410,6 +415,9 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
     bundle = published.bundle if published is not None else corroborate_mod.LOAD
     if owed is None:
         owed = Owed(loaded_findings(findings), fs.scope, bundle)
+    # #3734: each is asked about alone, and its own answer is read under the id the
+    # queue gave it (a cut one has none, and is unanswered).
+    alone = {id(member) for member in evidence_mod.absorbed_scanner_findings(findings)}
     queue_ids = {id(e["finding"]): e["queue_id"] for e in queue}
     taken = {e["queue_id"] for e in queue}
     slots = _group_slots(queue)
@@ -423,30 +431,23 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
         levels: dict[int, int] = {}     # id(member) -> the rank it is published at
         weights: dict[int, int] = {}    # id(finding) -> what it weighs as its own row
         # (#3773: an advisory's queue id is its group's, never its fingerprint.)
-        prints = [(member, evidence_mod.queue_key(member)) for member in absorbed]
+        prints = [(member, queue_ids.get(id(member)) or evidence_mod.queue_key(member))
+                  for member in absorbed]
         owns = [(member, fp, _own_verdict(fs, member, fp, holders, slots))
                 for member, fp in prints]
-        # The CONFIRMED verdict of a finding in this group, if one has one.
-        confirmed = next((verdict for verdict in [theirs] + [own for _m, _fp, own in owns]
-                          if _confirmed(verdict)), None)
         if published is not None:
             weights[id(survivor)] = published.weight(survivor, theirs)
         for member, fp, own in owns:
             if published is not None:
                 levels[id(member)] = published(member, own)
-                # A scanner finding a claim absorbed was never asked about: the verify
-                # queue is built on the merged list. Beside a CONFIRMED claim the pair
-                # was confirmed as one (the row is `tool_confirmed`), so it weighs as
-                # confirmed too. Weighed on its own missing verdict it weighed nothing,
-                # and a one-line claim hid a scanner finding's 40-line hit. Any
-                # CONFIRMED finding of the group covers it: a third claim that wins the
-                # merge and says nothing must not uncover it.
-                covered = (own is None and evidence_mod.is_tool_sourced(member)
-                           and confirmed is not None)
-                weights[id(member)] = published.weight(member, confirmed if covered else own)
+                # #3734: on its own answer, a scanner finding a claim absorbed as well:
+                # it is asked about alone now. (It was weighed as confirmed when any
+                # finding of its group was, though no one had been asked about it.)
+                weights[id(member)] = published.weight(member, own)
             under = (published is not None and not _dismissed(own)
                      and published.under(member, own, survivor, theirs))
-            if under or _comes_back(theirs, waiting, own, owed(member)):
+            if under or _comes_back(theirs, waiting, own, owed(member),
+                                    id(member) in alone):
                 returning.append((member, fp, _claim_key(member, own), under))
         shown = _claim_key(survivor, theirs)
         kept: dict[tuple, dict[str, Any]] = {}
@@ -466,6 +467,8 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
                 continue        # this claim is in the report on this verdict already
             findings.append(member)
             back.append(member)
+            if id(member) in queue_ids:
+                continue        # queued already, under its own id (#3734)
             # (The catalog the run handed in; with none handed, as claimed.)
             queue.append(_returning_entry(
                 member, fp, queue, taken, None if bundle is corroborate_mod.LOAD else bundle))
@@ -581,9 +584,9 @@ def _owed_unanswered(fs, queue, matched, merged, holders, owed):
       cell gave none. Another cell's CONFIRMED reports the claim as confirmed, and
       the advisor that was asked and said nothing is still a shortfall.
     - A merged AGENT claim counts: its cell's advisors are handed every claim of
-      the cell. A merged TOOL finding does not: the queue is built on the merged
-      list, so no advisor was ever asked about it, and its survivor speaks for the
-      one issue. It is owed again when it comes back (`_comes_back`).
+      the cell. A merged TOOL finding counts when a claim absorbed it: it is in the
+      queue under its own id (#3734), and counted there. Merged under another
+      scanner finding it does not: that survivor speaks for the one scanner issue.
     - One claim is counted once, however many cells hold its id."""
     queued = {id(e["finding"]) for e in queue}
     slots = _group_slots(queue)

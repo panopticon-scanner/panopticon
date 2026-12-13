@@ -266,16 +266,46 @@ class TestOneListForTheQueueAndTheReport(_ToolVerifyBase):
         self.assertEqual(0, report["meta"]["coverage"]["verdicts"]["unanswered"])
 
     def test_under_redteam_the_docs_policy_is_off_on_both_sides(self):
-        # The mode is the run's: under redteam nothing is lowered, the claim outranks
-        # the scanner finding and takes its place, and the driver asks about no tool
-        # finding, as the report carries none of its own.
+        # The mode is the run's: under redteam nothing is lowered, and the claim
+        # outranks the scanner finding and absorbs it. #3734: the driver asks about the
+        # scanner finding all the same, at its own severity. Its advisor CONFIRMS it and
+        # the claim has no answer, so it is in the report as its own row, answered.
         d = self._tree([_hit("r1", "docs/example.py", 10, "HIGH")], agent_findings=[self.CLAIM],
                        files=("src/app.py", "docs/example.py"))
         manifest = dict(self._manifest(), security_mode="redteam")
         asked, report = self._confirmed_report(d, manifest)
-        self.assertEqual([], asked)
-        self.assertEqual([], self._tools(report))
+        self.assertEqual([("SG-001", "HIGH")], [(f["id"], f["severity"]) for _qid, f in asked])
+        self.assertNotIn("doc_policy", asked[0][1])
+        self._same_and_answered(asked, report)      # (the claim itself is left unanswered)
         self.assertIsNone(report["meta"]["coverage"].get("doc_policy"))
+
+    def test_a_run_resumed_across_3734_asks_only_what_it_has_no_answer_for(self):
+        # A run started before #3734 asked about the scanner finding that was not
+        # absorbed, and its answer is on disk. Resumed after it, the queue also holds
+        # the one the claim absorbed: that one is asked, and the other is not asked
+        # again, because it keeps its queue id.
+        d = self._tree([_hit("r1", "src/app.py", 10, "HIGH"), _hit("r2", "src/app.py", 50, "HIGH")],
+                       agent_findings=[dict(self.CLAIM, location={"file": "src/app.py",
+                                                                    "line_start": 10})])
+        manifest = self._manifest()
+        with mock.patch.object(evidence, "absorbed_scanner_findings", return_value=[]):
+            before = self._asked(d, manifest)
+        after = self._asked(d, manifest)
+        self.assertEqual(["SG-002"], [f["id"] for _qid, f in before])
+        self.assertEqual(["SG-001", "SG-002"], sorted(f["id"] for _qid, f in after))
+        self.assertIn(before[0][0], [qid for qid, _f in after])
+        os.makedirs(runio._pano(d, "verdicts"), exist_ok=True)
+        with open(verify_tools._tool_verdict_out_file(d, before[0][0]), "w") as fh:
+            json.dump({"finding_id": "SG-002", "verdict": "CONFIRMED", "reasoning": "real"}, fh)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(verify_tools._verify_tools_done(d, manifest))
+        captured = []
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(verify_tools.requests, "write_dispatch_request_bound",
+                                  side_effect=lambda *a: captured.append(a[4]) or ("req", "sha")):
+            verify_tools._verify_tools_execute(d, manifest, "claude")
+        (entries,) = captured
+        self.assertEqual(["SG-001"], [entry["finding_id"] for entry in entries])
 
     def test_a_docs_path_that_names_no_file_keeps_its_severity_on_both_sides(self):
         # #3207: the policy lowers only a finding whose path is a real file under the

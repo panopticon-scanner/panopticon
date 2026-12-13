@@ -49,7 +49,8 @@ def _is_tool_sourced(finding):
 # (`verdicts.restore_confirmed`). Underscore-prefixed like `_merged_ids`: never
 # serialized (pass 1 drops `_` keys) and stripped before the report. The ONLY
 # record of a dropped member since #3202 withdrew #1476's id aliases.
-ABSORBED_FIELD = "_absorbed"
+# (Defined in `evidence`, whose verify queue reads it: #3734.)
+ABSORBED_FIELD = evidence_mod.ABSORBED_FIELD
 
 # #3786: which dropped member a survivor's aggregation was carried from
 # (`_carry_aggregation`), and what the survivor's own `occurrences` was before. The
