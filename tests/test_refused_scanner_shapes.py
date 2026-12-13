@@ -21,6 +21,8 @@ import scripts.safe_write as safe_write
 import scripts.tools.base as base
 from tests.test_first_party_shared_readers import (CARGO, _Case, _ingest, _osv, _tools_with,
                                                    _tree, _trivy)
+import scripts.synth.findings as findings_mod
+import scripts.synth.report as report_mod
 
 
 def _result(document):
@@ -322,3 +324,51 @@ class TestTheRestOfPart3(_Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GHSA, CVE_ID = "GHSA-2c3q-4wqm-9vjw", "CVE-2026-31337"
+
+
+def _trivy_advisory(rule_id, *, driver="Trivy", listed=True):
+    """A HIGH Trivy vulnerability on a registry package: not the project's own."""
+    text = "Package: leftpad\nInstalled Version: 1.0.0\nVulnerability %s\nSeverity: HIGH" % rule_id
+    rules = [{"id": rule_id if listed else "AVD-DS-0001", "properties": {
+        "tags": ["vulnerability", "security", "HIGH"], "security-severity": "8.1"}}]
+    return {"version": "2.1.0", "runs": [{
+        "tool": {"driver": {"name": driver, "rules": rules}},
+        "results": [{"ruleId": rule_id, "ruleIndex": 0, "level": "error", "message": {"text": text},
+                     "locations": [{"physicalLocation": {"artifactLocation": {
+                         "uri": "package-lock.json"}, "region": {"startLine": 1}}}]}]}]}
+
+
+class TestATrivyVulnerabilityWithAGhsaId(unittest.TestCase):
+    """#3920: a Trivy vulnerability waiting for its advisor was published at MEDIUM
+    when its id was a GHSA id: the cap's advisory class read only a CVE. Its CVE twin,
+    and an osv-scanner GHSA advisory, stayed HIGH."""
+
+    def _published(self, document):
+        root = _tree(self, "package-lock.json")
+        (finding,) = _ingest(root, "trivy.sarif", document)
+        report = report_mod.build_report(report_mod.ReportInputs(
+            run=report_mod.RunConfig(target="project", fail_on="high",
+                                     timestamp="2026-12-13T00:00:00Z"),
+            findings=findings_mod.FindingSet(findings=[finding], verdicts={},
+                                             verdicts_supplied=True)))
+        (row,) = report["findings"]
+        return (row["severity"], row["evidence"]["status"], (row.get("severity_cap") or {}).get("reason"),
+                report["summary"]["gate"])
+
+    def test_it_is_not_capped_like_its_cve_twin(self):
+        for rule_id in (GHSA, CVE_ID):
+            with self.subTest(rule_id=rule_id):
+                self.assertEqual(("HIGH", "tool_reported", None, "INCONCLUSIVE"),
+                                 self._published(_trivy_advisory(rule_id)))
+
+    def test_a_shape_that_gets_no_kind_is_still_capped(self):
+        # #3772: the kind is stamped only on a Trivy run's result that names its own
+        # listed rule. Anything else is a pattern match like any scanner's, and capped.
+        for name, document in (("a driver that is not Trivy", _trivy_advisory(GHSA, driver="Semgrep OSS")),
+                               ("a rule the driver does not list", _trivy_advisory(GHSA, listed=False))):
+            with self.subTest(name):
+                self.assertEqual(("MEDIUM", "tool_reported", "unverified_tool", "INCONCLUSIVE"),
+                                 self._published(document))
