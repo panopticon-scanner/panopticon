@@ -1680,3 +1680,78 @@ class TestASkippedFileReachesTheReport(unittest.TestCase):
         _, disposition, _ = self._ingest(json.dumps(doc).encode())
         facts = disposition["file_coverage"]
         self.assertEqual((facts["unparsed_files"], len(facts["files"]), facts["files_omitted"]), (150, 100, 50))
+
+
+class TestTwinsThatGradeDifferentlyAreBothKept(unittest.TestCase):
+    """#3851: of two results that are one finding by rule, path, region and message, the
+    merge kept the first. A later twin that was more severe, or not suppressed, was
+    dropped, so one capture graded lower in a tree with a Dockerfile variant (where the
+    merge runs) than in one without. Twins that grade differently are both kept now, as
+    the tree with no variant keeps them; twins that agree are still one."""
+
+    FIXTURE = TestAMalformedResultNeverLeavesTheCapture.FIXTURE
+    _run = TestAMalformedResultNeverLeavesTheCapture._run
+    _said = staticmethod(TestAMalformedResultNeverLeavesTheCapture._said)
+    _pass = staticmethod(TestAMalformedResultNeverLeavesTheCapture._pass)
+
+    WARNING, ERROR = _located(level="warning"), _located(level="error")
+    SUPPRESSED, UNSUPPRESSED = _located(suppressions=[{"kind": "inSource"}]), _located()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.plain = directory.name                 # a tree with no Dockerfile variant
+        with open(os.path.join(self.plain, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+
+    def outcome(self, tree, **docs):
+        run = self._run(tree=tree, **json.loads(json.dumps(docs)))
+        return (sorted(finding["severity"] for finding in run["findings"]),
+                run["said"][0], run["said"][3])
+
+    def shapes(self, first, second):
+        """The two twins in the first pass's two runs, and one in each pass."""
+        empty = self._pass([])
+        return {"two runs of the first pass": dict(primary_doc=self._pass([first], [second]),
+                                                   docker_doc=empty),
+                "one in each pass": dict(primary_doc=self._pass([first]),
+                                         docker_doc=self._pass([second]))}
+
+    def test_a_more_severe_twin_is_kept_whatever_its_place(self):
+        for first, second in ((self.WARNING, self.ERROR), (self.ERROR, self.WARNING)):
+            for shape, docs in self.shapes(first, second).items():
+                with self.subTest(first=first["level"], shape=shape):
+                    self.assertEqual((["HIGH", "MEDIUM"], "FAIL", 1), self.outcome(None, **docs))
+        plain = self._pass([self.WARNING], [self.ERROR])
+        self.assertEqual((["HIGH", "MEDIUM"], "FAIL", 1),
+                         self.outcome(self.plain, primary_doc=plain, docker_doc=self._pass([])))
+
+    def test_an_unsuppressed_twin_is_kept_whatever_its_place(self):
+        for first, second in ((self.SUPPRESSED, self.UNSUPPRESSED),
+                              (self.UNSUPPRESSED, self.SUPPRESSED)):
+            for shape, docs in self.shapes(first, second).items():
+                with self.subTest(suppressed_first=first is self.SUPPRESSED, shape=shape):
+                    severities, gate, exit_code = self.outcome(None, **docs)
+                    self.assertEqual(("FAIL", 1), (gate, exit_code))
+                    self.assertIn("HIGH", severities)
+
+    def test_twins_that_agree_are_still_one(self):
+        for shape, docs in self.shapes(self.ERROR, self.ERROR).items():
+            with self.subTest(shape=shape):
+                self.assertEqual((["HIGH"], "FAIL", 1), self.outcome(None, **docs))
+
+    def test_one_rule_with_two_descriptors_is_declined(self):
+        # A result is graded by its rule's descriptor. Two that differ cannot be one.
+        first = self._pass([self.ERROR])
+        second = self._pass([self.ERROR])
+        for doc, level in ((first, "error"), (second, "note")):
+            doc["runs"][0]["tool"]["driver"]["rules"] = [
+                {"id": "python.rule", "defaultConfiguration": {"level": level}}]
+        self.assertEqual((None, st.DECLINED_NOT_MERGEABLE), st.merge_sarif_detailed(
+            json.dumps(first).encode(), json.dumps(second).encode()))
+        second["runs"][0]["tool"]["driver"]["rules"] = first["runs"][0]["tool"]["driver"]["rules"]
+        merged, declined = st.merge_sarif_detailed(json.dumps(first).encode(),
+                                                   json.dumps(second).encode())
+        self.assertIsNone(declined)
+        self.assertEqual(1, len(json.loads(merged)["runs"][0]["results"]))
+
