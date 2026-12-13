@@ -8,6 +8,12 @@
   `__pycache__` no longer fails a session; and it follows a directory that is a link, a
   `__pycache__` or a package, so bytecode written through one is found, with a link loop walked
   once.
+- **`meta.coverage.ocrdb.overrides` counts the direction the reviewer moved a severity (#3867).**
+  A reasoned override under a docs tree was tallied after the doc-tree policy had written INFO,
+  so it counted as the reviewer's lowering (`down`), a raise included. Its direction is now read
+  from the severity the reviewer wrote (`doc_policy.downgraded_from`). The policy's own lowering
+  is still counted at `meta.coverage.doc_policy.downgraded`. A count only: nothing that gates,
+  grades or certifies reads it.
 - **A C1 control before a capture's payload refuses the capture (#3865).** A C1 control that
   introduces a sequence (its 8-bit CSI, 0x9B, and DCS, SOS, OSC, PM and APC), as a byte or as the
   character, was left off before a JSON capture's payload as banner text, and the bracket after
