@@ -688,15 +688,24 @@ class TestPyprojectReadBoundary(unittest.TestCase):
         os.mkfifo(path)
         # A child and a hard deadline keep the RED run safe: the old open()
         # blocks forever on this path without a writer.
-        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
+        #
+        # #3858: only the read is timed. The child imports first, then arms a 5 s
+        # alarm (SIGALRM ends it, so a reader that blocks fails the run at once) and
+        # measures the read itself. The outer deadline is room for a cold start on a
+        # loaded host: with it at 2 s, the import alone went past it, 1 run in 9.
+        code = ("import json, signal, sys, time; sys.path.insert(0, sys.argv[1]); "
                 "import scripts.tools.pip_audit as pa; "
+                "signal.alarm(5); started = time.monotonic(); "
                 "a = pa.PipAuditAdapter(); raw, rc = a.invoke(sys.argv[2]); "
+                "report = a.sanitization_report(sys.argv[2]); "
+                "took = time.monotonic() - started; signal.alarm(0); "
                 "print(json.dumps({'rc': rc, 'raw': raw.decode(), "
-                "'report': a.sanitization_report(sys.argv[2])}))")
+                "'report': report, 'took': took}))")
         skill_root = os.path.dirname(os.path.dirname(os.path.dirname(pa.__file__)))
         result = subprocess.run([sys.executable, "-c", code, skill_root, target],
-                                capture_output=True, text=True, timeout=2, check=True)
+                                capture_output=True, text=True, timeout=60, check=True)
         observed = json.loads(result.stdout)
+        self.assertLess(observed["took"], 2, "the FIFO refusal is not prompt")
         self.assertNotEqual(observed["rc"], 0)
         self.assertEqual(observed["report"]["dropped"],
                          [{"line": "pyproject.toml",
