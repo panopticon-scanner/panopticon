@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **SpotBugs: a finding in a method with an array parameter no longer loses the whole scan
+  (#3908).** The ingest read every capture as JSON and left off what stood before its first
+  `{` or `[`. A SpotBugs report is XML, and it holds each method's JVM signature, where an
+  array type starts with `[`: `([Ljava/lang/String;)V` is every `main(String[])`. The
+  document was cut at that bracket, SpotBugs failed as `unparseable: syntax error: line 1,
+  column 0`, and a run that would have been PASS was INCONCLUSIVE. Never a false PASS.
+  - An adapter now says what its capture is (`capture_format`), and one that reads XML gets
+    its capture as written. SpotBugs is the one such adapter. Every other adapter reads JSON,
+    as before.
+  - **If your SpotBugs capture carries colour codes inside the XML:** it now fails. They used
+    to be removed from a capture with no bracket in it. Log lines before the document are
+    still left off.
 - **osv-scanner and roslyn-secguard: a capture in which nothing can be read fails the scanner
   (#3845).** Since #2105 a malformed record in one of these captures is counted, the readable
   records beside it are kept, and the report does not certify. When nothing beside it was

@@ -5,7 +5,7 @@ import sys
 
 from scripts.claim_scope import confined_to_root
 
-from .base import (as_list, make_finding, omit_none, scratch_cwd,
+from .base import (CAPTURE_XML, as_list, make_finding, omit_none, scratch_cwd,
                    target_root_cv)
 from .exec import run_tool
 
@@ -385,6 +385,11 @@ class SpotBugsAdapter:
     name = "spotbugs"
     prefix = "SB"
     DROP_IF_NO_LOCATION = False
+    # #3908: the report is XML, so the ingest hands it over as written. Read as
+    # JSON it was cut at its first `{` or `[`, and a JVM signature of an array
+    # type has one. Log lines before the document are this adapter's to leave off
+    # (`_trim_to_xml`), and it leaves off nothing else.
+    capture_format = CAPTURE_XML
 
     @staticmethod
     def _classes_dirs(target: str) -> list[str]:
