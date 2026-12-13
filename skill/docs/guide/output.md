@@ -464,6 +464,13 @@ it that cannot be read. The reason names the place (`brakeman: expected an objec
 and repeats nothing from the capture. The scanner's own report of a target with nothing to report
 is `empty` and certified, as before.
 
+**A SARIF location with a wrong-typed value (#3833).** A result is kept when its location is
+well-formed but holds a `uri` that is not a string or a `startLine` that is not a positive whole
+number. The finding keeps its severity and gates as any other; its `location.file` is empty or its
+`line_start` is absent in place of that value. One whose `uri` could not be used is counted in
+`meta.tools.unplaceable`, beside the SpotBugs findings no file could be found for. A location that
+is not an object at all still fails the capture (`could not read runs[0].results[3]`).
+
 **A SARIF log with no run, or a run with no results (#3906).** For bandit, gitleaks, gosec, semgrep
 and trivy, a clean scan is one run with an empty `results` list. That is what each writes for a
 clean target at the pinned version. A log whose `runs` is an empty list, and a run that leaves

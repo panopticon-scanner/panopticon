@@ -620,6 +620,13 @@ NESTED = (
     ("a result whose physical location is a string",
      _one_run(_READABLE, dict(_READABLE, locations=[{"physicalLocation": "private capture"}])),
      "could not read " + _result_at(0, 1)),
+    # #3833 names these two. They were dropped with a stderr line; since #3842 they
+    # fail the capture, which that issue allows, and here they are pinned.
+    ("a result whose location is a number", _one_run(dict(_READABLE, locations=[7])),
+     "could not read " + _result_at(0, 0)),
+    ("a result whose physical location is a number",
+     _one_run(_READABLE, dict(_READABLE, locations=[{"physicalLocation": 5}])),
+     "could not read " + _result_at(0, 1)),
     ("a result whose message is a string",
      _one_run({"ruleId": "R1", "message": "private capture"}),
      "could not read " + _result_at(0, 0)),
@@ -735,7 +742,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                           {"runs": "private capture"}])
         labels = [label for label, _document, _message in REFUSED]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 29, 5))
+        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 31, 5))
 
     def test_the_converter_refuses_the_capture_and_names_the_place(self):
         for tool in SARIF_TOOLS:
@@ -868,6 +875,136 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
         self.assertEqual(published["meta"]["coverage"]["divergence"]["tools"], {})
         self.assertEqual(only(published["findings"])["severity"], "CRITICAL")
 
+
+
+# ---- #3833: a wrong-typed value inside a well-formed location --------------------------------
+
+_LEFT_OUT = object()
+
+
+def _located(uri="app.py", start=3):
+    """A HIGH result (`level: error`) located by `uri` and `start`; `_LEFT_OUT` for
+    either leaves its key out of the capture."""
+    artifact = {} if uri is _LEFT_OUT else {"uri": uri}
+    region = {} if start is _LEFT_OUT else {"startLine": start}
+    return {"ruleId": "R1", "level": "error", "message": {"text": "a finding"},
+            "locations": [{"physicalLocation": {"artifactLocation": artifact, "region": region}}]}
+
+
+#: A `uri` that is there and is no string.
+NOT_A_PATH = (12, 1.5, True, False, ["app.py"], {"path": "private capture"})
+#: A `startLine` that is no positive whole number.
+NOT_A_LINE = ("3", "private capture", 0, -4, 2.5, True, [3], {"line": 3})
+
+
+class TestAWrongTypedValueInALocation(unittest.TestCase):
+    """#3833: `sarif_to_findings` put a location's `uri` and `startLine` into the
+    finding as written, so `location.file` could be 12 and `line_start` a string. The
+    report schema allows neither. The finding is the scanner's: it is kept at its
+    own severity, with no file or no line in place of that value, and the capture is
+    not failed for it. A location that is not an object at all still fails the
+    capture (#3842; the two rows in `NESTED`)."""
+
+    _ingest = TestSarifCaptureThatCannotBeRead._ingest
+    _report = TestSarifCaptureThatCannotBeRead._report
+    _ci_gate = TestSarifCaptureThatCannotBeRead._ci_gate
+
+    def _one(self, tool, result):
+        """The one finding of a capture that holds `result`, and its disposition."""
+        findings, dispositions, _said = self._ingest(tool, json.dumps(_one_run(result)).encode())
+        self.assertEqual((dispositions[tool]["status"], dispositions[tool]["findings"]), ("ok", 1))
+        self.assertNotIn("reason", dispositions[tool])
+        return only(findings), dispositions
+
+    def test_a_uri_that_is_no_string_keeps_the_finding_with_no_file(self):
+        for tool in SARIF_TOOLS:
+            for uri in NOT_A_PATH:
+                with self.subTest(tool=tool, uri=uri):
+                    finding, _dispositions = self._one(tool, _located(uri=uri))
+                    self.assertEqual(finding["location"], {"file": "", "line_start": 3})
+                    self.assertEqual(finding["severity"], "HIGH")
+                    self.assertEqual(finding["tool_evidence"]["rule_id"], "R1")
+                    # Said as SpotBugs says it of a path it cannot place.
+                    self.assertEqual(finding["tool_evidence"]["path_resolution"], "unresolved")
+                    self.assertNotIn("private capture", json.dumps(finding))
+
+    def test_a_start_line_that_is_no_positive_whole_number_keeps_the_file(self):
+        for tool in SARIF_TOOLS:
+            for start in NOT_A_LINE:
+                with self.subTest(tool=tool, start=start):
+                    finding, _dispositions = self._one(tool, _located(start=start))
+                    self.assertEqual(finding["location"], {"file": "app.py", "line_start": None})
+                    self.assertEqual(finding["severity"], "HIGH")
+                    self.assertNotIn("path_resolution", finding["tool_evidence"])
+                    self.assertNotIn("private capture", json.dumps(finding))
+
+    def test_both_wrong_in_one_location(self):
+        finding, _dispositions = self._one("trivy", _located(uri=12, start="x"))
+        self.assertEqual(finding["location"], {"file": "", "line_start": None})
+        self.assertEqual(finding["tool_evidence"]["path_resolution"], "unresolved")
+
+    def test_a_location_that_names_no_file_is_not_called_unplaceable(self):
+        """Nothing was written that could not be used: `uri` left out or null, as a
+        result with no location at all has always been."""
+        for label, result in (("uri left out", _located(uri=_LEFT_OUT)),
+                              ("uri null", _located(uri=None)),
+                              ("no location", {"ruleId": "R1", "level": "error",
+                                               "message": {"text": "a finding"}})):
+            with self.subTest(result=label):
+                finding, _dispositions = self._one("trivy", result)
+                self.assertEqual(finding["location"]["file"], "")
+                self.assertNotIn("path_resolution", finding["tool_evidence"])
+
+    def test_a_well_formed_location_reads_as_it_did(self):
+        for start, expected in ((3, 3), (1, 1), (10 ** 6, 10 ** 6), (_LEFT_OUT, None), (None, None)):
+            with self.subTest(start=start):
+                finding, _dispositions = self._one("trivy", _located(start=start))
+                self.assertEqual(finding["location"], {"file": "app.py", "line_start": expected})
+                self.assertNotIn("path_resolution", finding["tool_evidence"])
+
+    def test_the_finding_still_gates_at_its_own_severity(self):
+        """The ruling's first condition, with a HIGH that lost its file."""
+        raw = json.dumps(_one_run(_located(uri=12))).encode()
+        findings, dispositions, _said = self._ingest("trivy", raw)
+        self.assertEqual(only(findings)["severity"], "HIGH")
+        # The CI gate fails on the finding, and not on lost coverage.
+        code, said = self._ci_gate("trivy", raw)
+        self.assertEqual(code, 1, said)
+        self.assertNotIn("scanner coverage incomplete", said)
+        # The report gate, once the advisor has confirmed it.
+        asked = [dict(finding) for finding in findings]
+        advisory_groups.assign(asked)
+        entries, cut = evidence.verify_queue_and_cut(asked)
+        self.assertEqual(cut, [])
+        slot = only(entries)
+        self.assertEqual(slot["finding"]["location"], {"file": "", "line_start": 3})
+        answer = {"finding_id": slot["finding"]["id"], "verdict": "CONFIRMED",
+                  "reasoning": "the rule fires on this tree"}
+        published = self._report("trivy", findings, dispositions, {slot["queue_id"]: answer})
+        self.assertEqual(published["summary"]["gate"], "FAIL")
+        self.assertEqual(only(published["findings"])["severity"], "HIGH")
+        self.assertEqual(only(published["findings"])["location"]["file"], "")
+
+    def test_the_report_counts_it_where_it_counts_unplaceable_findings(self):
+        """The ruling's second condition: the existing count, and no new one."""
+        # Two rules: results of one rule in one file are one finding in the report,
+        # and so are two of them with no file.
+        counted = _one_run(_located(uri=12), dict(_located(uri=["a"]), ruleId="R2"), _located(),
+                           _located(start="x"), _located(uri=_LEFT_OUT))
+        for tool in SARIF_TOOLS:
+            with self.subTest(tool=tool):
+                findings, dispositions, _said = self._ingest(tool, json.dumps(counted).encode())
+                self.assertEqual(len(findings), 5)
+                published = self._report(tool, findings, dispositions)
+                self.assertEqual(published["meta"]["tools"]["unplaceable"], {tool: 2})
+                for finding in published["findings"]:
+                    location = finding["location"]
+                    self.assertIsInstance(location["file"], str)
+                    self.assertIn(type(location.get("line_start")), (int, type(None)))
+        clean = _one_run(_located(), _located(start="x"))
+        findings, dispositions, _said = self._ingest("trivy", json.dumps(clean).encode())
+        self.assertEqual(self._report("trivy", findings, dispositions)["meta"]["tools"]["unplaceable"],
+                         {})
 
 
 class TestEachScannersOwnCleanReport(unittest.TestCase):
