@@ -16,6 +16,18 @@
     as files, so a run's own captures are not affected.
   - A directory in a capture's place used to fail with the operating system's message, which
     held the capture's full path. It now has the same fixed reason.
+- **SpotBugs: a finding in a method with an array parameter no longer loses the whole scan
+  (#3908).** The ingest read every capture as JSON and left off what stood before its first
+  `{` or `[`. A SpotBugs report is XML, and it holds each method's JVM signature, where an
+  array type starts with `[`: `([Ljava/lang/String;)V` is every `main(String[])`. The
+  document was cut at that bracket, SpotBugs failed as `unparseable: syntax error: line 1,
+  column 0`, and a run that would have been PASS was INCONCLUSIVE. Never a false PASS.
+  - An adapter now says what its capture is (`capture_format`), and one that reads XML gets
+    its capture as written. SpotBugs is the one such adapter. Every other adapter reads JSON,
+    as before.
+  - **If your SpotBugs capture carries colour codes inside the XML:** it now fails. They used
+    to be removed from a capture with no bracket in it. Log lines before the document are
+    still left off.
 - **Five adapters no longer read a document that is not their scanner's report as a clean
   scan (#3905).** Brakeman, cargo-audit, dependency-check, pip-audit and SpotBugs asked a
   capture for its records with a default, so any other document that parsed was a report with

@@ -18,7 +18,7 @@ from scripts import first_party_advisory, groups_schema, plan_contract
 from scripts.tools import ADAPTERS, ADVISORY_ADAPTERS, pip_audit
 from scripts import redact, safe_write
 from scripts.tools.base import (COVERAGE_LOST, inert_text, ingest_policy_cv, json_payload,
-                                target_root_cv)
+                                reads_json, target_root_cv)
 from scripts.tools.sarif_utils import (
     CWE_TAG,
     CVE_TAG,
@@ -1141,11 +1141,15 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
             dispositions[tool] = {"status": "failed", "findings": 0,
                                   "reason": "unparseable: %s" % problem}
             continue
-        payload = json_payload(raw)
-        if len(payload) != len(raw):
-            print("ingest note %s: left off %d bytes of non-JSON prefix or escape codes"
-                  % (path, len(raw) - len(payload)), file=sys.stderr)
-        raw = payload
+        # #3908: all of the above is the reading of a JSON capture. An adapter that
+        # says its capture is something else (`capture_format`; SpotBugs' XML) gets
+        # it as written: a `[` in an XML attribute is no payload's start.
+        if reads_json(adapter):
+            payload = json_payload(raw)
+            if len(payload) != len(raw):
+                print("ingest note %s: left off %d bytes of non-JSON prefix or escape codes"
+                      % (path, len(raw) - len(payload)), file=sys.stderr)
+            raw = payload
         # #1649: name the tree this parse is about. `invoke` ran in another
         # process (the tools container), so an adapter whose finding location
         # depends on WHICH manifest it audited resolves that here instead --
