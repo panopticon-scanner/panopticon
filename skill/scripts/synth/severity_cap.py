@@ -12,7 +12,9 @@ the 5.2 reports at HIGH with nothing behind that HIGH:
   Three classes are never capped, because their severity is not a pattern
   heuristic: a secret (`ingest_tools.secret_class`: a secret adapter, a mixed
   adapter's per-finding secret kind, or a credential CWE), and a dependency
-  advisory (`tools.ADVISORY_ADAPTERS`, or any finding that cites a CVE). Not
+  advisory (`tools.ADVISORY_ADAPTERS`, any finding that cites a CVE, or a Trivy
+  result Trivy itself classed a vulnerability, whatever form its advisory id takes:
+  #3920). Not
   under `--gate-unverified`, either. That flag is
   the operator asking for the stricter policy, and a cap there would lower what
   gates, so under it the active severity simply stays the scanner's.
@@ -39,6 +41,7 @@ import scripts.evidence as evidence_mod
 import scripts.ingest_tools as ingest_tools
 import scripts.py_imports as py_imports
 import scripts.tools as tools
+from scripts.tools.sarif_utils import VULNERABILITY_KIND
 from . import codes as codes_mod
 from . import findings as findings_mod
 
@@ -72,8 +75,16 @@ def exempt_class(finding):
     if ingest_tools.secret_class(finding):
         return "secret"
     cites = finding.get("citations")
-    if (evidence_mod.tool_name(finding) in tools.ADVISORY_ADAPTERS
-            or (isinstance(cites, dict) and cites.get("cve"))):
+    tool = evidence_mod.tool_name(finding)
+    if tool in tools.ADVISORY_ADAPTERS or (isinstance(cites, dict) and cites.get("cve")):
+        return "advisory"
+    # #3920: a Trivy vulnerability is a database match whatever its id: a GHSA id cites
+    # no CVE. The kind is ingest's own (`sarif_utils`, #3772): stamped only on a result
+    # of a Trivy run that names its own rule and is a `fail`, and stripped from any
+    # finding a reviewer wrote. A shape it refuses has no kind, and is capped.
+    evidence = finding.get("tool_evidence")
+    if (tool == "trivy" and evidence_mod.is_tool_sourced(finding) and isinstance(evidence, dict)
+            and evidence.get("kind") == VULNERABILITY_KIND):
         return "advisory"
     return None
 

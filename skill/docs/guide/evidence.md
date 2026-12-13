@@ -316,7 +316,8 @@ prints a `**Capped at MEDIUM:**` line.
   semgrep audit HIGHs per run). An advisor `CONFIRMED` (`tool_confirmed`) keeps the scanner's
   severity. Never capped: a secret (a secret adapter, or a credential CWE — 798, 259, 321, 522), a
   dependency advisory (pip-audit, npm-audit, osv-scanner, bundler-audit, cargo-audit,
-  dependency-check, or any finding citing a CVE). **Not under `--gate-unverified`:** that flag asks
+  dependency-check, any finding citing a CVE, or a Trivy result Trivy itself classed a
+  vulnerability, whatever form its advisory id takes, #3920). **Not under `--gate-unverified`:** that flag asks
   for the stricter policy, so there the active severity stays the scanner's and gates as such.
 - `unconfirmed_coverage_absence` — an OCRDb TST-A1* ("untested-units") claim that a module has no
   test, made from a cell that cannot see the rest of the repository. It keeps HIGH only when the
