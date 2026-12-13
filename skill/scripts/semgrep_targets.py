@@ -304,6 +304,25 @@ DECLINED_LOST = "Dockerfile-only pass not merged: %s"
 # well-formed result with no location and is kept without deduplication.
 UNMERGEABLE = object()
 _REGION_FIELDS = ("startLine", "startColumn", "endLine", "endColumn")
+#: #3851: what a result's own grade is read from, beside its rule's descriptor.
+_GRADING_FIELDS = ("level", "kind", "properties", "suppressions")
+
+
+def _twin_key(result):
+    """`_result_identity` and how the result grades: None and `UNMERGEABLE` as that
+    gives them. Two results are one only if both agree (#3851).
+
+    The identity says the same finding; it holds no `level`, `kind`, `properties`
+    or `suppressions`, which decide its severity and whether it was suppressed in
+    source. Of two twins the merge kept the first, so a later twin that was more
+    severe, or not suppressed, was dropped: one capture graded lower in a tree with a
+    Dockerfile variant than in one without. Twins that grade differently are both
+    kept, as a tree with no variant keeps them; twins that agree are one."""
+    identity = _result_identity(result)
+    if identity is None or identity is UNMERGEABLE:
+        return identity
+    return identity + tuple(json.dumps(result.get(field), sort_keys=True)
+                            for field in _GRADING_FIELDS)
 
 
 def _result_identity(result):
@@ -431,6 +450,13 @@ def _merge_run(target, source, seen):
             mapped = len(target_rules)
             target_rules.append(rule)
             by_id[rule_id] = mapped
+        elif target_rules[mapped] != rule:
+            # #3851: one rule id, two descriptors. A result that names the rule is
+            # graded by its descriptor (`defaultConfiguration.level`, its metadata),
+            # and the merge would keep one of the two: the other pass's results would
+            # be graded by a descriptor that is not theirs. Declined, as two passes'
+            # run `properties` that disagree are below.
+            return DECLINED_NOT_MERGEABLE
         source_indexes[index] = mapped
 
     for result in source_results:
@@ -441,7 +467,7 @@ def _merge_run(target, source, seen):
             if type(rule_index) is not int or rule_index not in source_indexes:
                 return DECLINED_NOT_MERGEABLE
             result["ruleIndex"] = source_indexes[rule_index]
-        identity = _result_identity(result)
+        identity = _twin_key(result)
         if identity is UNMERGEABLE:
             return DECLINED_RESULT_MALFORMED
         if identity is not None and identity in seen:
@@ -484,8 +510,11 @@ def merge_sarif_detailed(primary, dockerfile):
     GitHub code scanning rejects multiple runs with the same category in one
     uploaded SARIF file. Rule descriptors are therefore combined (with numeric
     result indexes remapped), invocations and their notifications are appended,
-    and results are deduplicated by rule, normalized path, region and message.
-    A genuinely different finding is never folded away. The per-pass scanned-
+    and results are deduplicated by rule, normalized path, region and message, and
+    (#3851) only where they also grade alike: level, kind, properties and
+    suppressions. A genuinely different finding is never folded away, and two twins
+    that grade differently are both kept; a rule id with two different descriptors
+    declines. The per-pass scanned-
     file witness is summed when every source run carries one, otherwise removed
     rather than publishing a lower bound as an exact count.
 
@@ -525,7 +554,7 @@ def merge_sarif_detailed(primary, dockerfile):
     if target_results is None or not all(isinstance(result, dict)
                                          for result in target_results):
         return None, DECLINED_NOT_MERGEABLE
-    identities = [_result_identity(result) for result in target_results]
+    identities = [_twin_key(result) for result in target_results]
     if any(identity is UNMERGEABLE for identity in identities):
         return None, DECLINED_RESULT_MALFORMED
     seen = set(identities)

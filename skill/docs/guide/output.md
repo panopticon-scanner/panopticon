@@ -414,8 +414,11 @@ health do not read it. The block is absent on a `--no-tools` run and when the ma
 
 **A Semgrep Dockerfile-only pass that is not merged is lost coverage (#3842).** In a tree with a
 Dockerfile-like file under another name (`Dockerfile.prod`), Semgrep runs a second, Dockerfile-only
-pass, and its results are folded into the one capture. When they cannot be (the pass failed, its
-output could not be read or folded, or the merged capture is too large), the capture keeps the
+pass, and its results are folded into the one capture. A result both passes report is kept once,
+and only if the two copies grade alike (#3851): copies with a different level, kind, properties or
+suppression are both kept, as a tree with no such file would keep them. When they cannot be folded
+(the pass failed, its output could not be read or folded, one rule id carries two different rule
+descriptors, or the merged capture is too large), the capture keeps the
 first pass alone and says so in one fixed word at
 `runs[0].properties.panopticon_dockerfile_merge_declined`. What the second pass found is not in
 the capture, so Semgrep's record in `meta.coverage.adapters` is `failed` with the reason
