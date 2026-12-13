@@ -482,6 +482,14 @@ class RoslynSecGuardAdapter:
         data = parse_json_bytes(raw)
         if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
             raise ValueError("roslyn-secguard: expected an object with a runs array")
+        # #3910: the pinned scanner (DotnetariumSCS 1.1.0, `SarifV2ErrorLogger`)
+        # opens one run and its `results` array when it starts and closes them when
+        # it finishes, so every log it writes has both. A log with no run, or a run
+        # with no `results`, did not come from a scan that finished. It used to be a
+        # valid empty capture (#2105) and is refused now, as for the shared SARIF
+        # converter (#3906).
+        if not data["runs"]:
+            raise ValueError("roslyn-secguard: expected at least one run")
         coverage = CaptureCoverage()
         out = []
         n = 1
@@ -490,9 +498,10 @@ class RoslynSecGuardAdapter:
             run = coverage.object(run, record)
             if run is None:
                 continue
-            # SARIF may omit results for a run without findings; a present
-            # non-array value is malformed, not the same as an omitted key.
-            results = coverage.array(run.get("results", []), record + ".results")
+            # #3910: a run with no `results` is malformed, as one whose `results`
+            # is not a list. In a capture with nothing else readable that fails the
+            # scanner (#3845).
+            results = coverage.array(run.get("results"), record + ".results")
             for fi, result in coverage.each(results):
                 result_record = record + ".results[%d]" % fi
                 result = coverage.object(result, result_record)
