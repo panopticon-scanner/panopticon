@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Lock, manifest and requirements files are read from the target root with no link followed
+  below it, and only if they did not change while read (#3843).** The first-party proof's reads
+  (Cargo, npm and Python locks and manifests) already refused a file that changed while it was
+  read; they now also start at the target root and open each directory from the one above it, so
+  a path checked to be inside the tree is read inside the tree. The requirements reader behind
+  `path_context` and the unpinned-requirements check now does both too. A refused read proves
+  nothing: no first-party mark, no development-only mark, no pins.
 - **A Trivy vulnerability with a GHSA id is not capped while it waits for its advisor (#3920).**
   The unverified-scanner cap skips dependency advisories, and read a Trivy result as one only when
   it cited a CVE. A Trivy vulnerability known only by its GHSA id was published at MEDIUM while its

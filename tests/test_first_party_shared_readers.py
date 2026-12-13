@@ -18,6 +18,7 @@ import copy
 import io
 import json
 import os
+import shutil
 import tempfile
 import types
 import unittest
@@ -665,9 +666,9 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         # Gate item 7: the bytes were read, whatever became of them.
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        paths = []
+        paths, root = [], os.path.realpath(d.name)
         for index in range(3):
-            paths.append(os.path.join(os.path.realpath(d.name), "lock%d" % index))
+            paths.append(os.path.join(root, "lock%d" % index))
             with open(paths[-1], "wb") as fh:
                 fh.write(b"x" * 60)
         real = safe_write._drain
@@ -679,23 +680,23 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         cache = first_party_advisory.IngestCache()
         cache.manifest_bytes_remaining = 100
         with mock.patch.object(safe_write, "_drain", side_effect=drain):
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[0], 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[0], 1000, cache, root))
             self.assertEqual(40, cache.manifest_bytes_remaining)
             self.assertFalse(cache.manifest_budget_exhausted)
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[1], 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[1], 1000, cache, root))
             self.assertEqual(0, cache.manifest_bytes_remaining)
             self.assertTrue(cache.manifest_budget_exhausted)
             # #3772: that read was refused as unstable, and is disclosed so, once. The
             # next read is the first refused for the budget.
             self.assertEqual(0, cache.budget_exhaustion_count)
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[2], 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[2], 1000, cache, root))
             self.assertEqual(1, cache.budget_exhaustion_count)
         self.assertEqual(paths[:2], cache.unstable_reads)
         # A read that lands exactly on the budget exhausts it without a refusal.
         cache = first_party_advisory.IngestCache()
         cache.manifest_bytes_remaining = 60
         with mock.patch.object(safe_write, "_drain", side_effect=drain):
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[0], 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[0], 1000, cache, root))
         self.assertEqual(0, cache.manifest_bytes_remaining)
         self.assertTrue(cache.manifest_budget_exhausted)
         # The error says how much was read.
@@ -711,7 +712,7 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         root = os.path.realpath(d.name)
         cache = first_party_advisory.IngestCache()
         for path in (os.path.join(root, "absent.lock"), root):
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache, os.path.dirname(path)))
         self.assertEqual([], cache.unstable_reads)
         self.assertEqual(0, cache.unstable_touches)
         _write_manifest(root)                           # a manifest, and no lock at all
@@ -923,11 +924,11 @@ class TestAFileThatChangesWhileItIsRead(_Case):
             raise OSError(5, "i/o")
         with mock.patch.object(safe_write.os, "fstat", side_effect=failing):
             for _ in range(5):
-                self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
+                self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache, os.path.dirname(path)))
             self.assertEqual(0, cache.manifest_bytes_remaining)
             self.assertTrue(cache.manifest_budget_exhausted)
             self.assertEqual(0, cache.budget_exhaustion_count)          # #3772: once, as unstable
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache, os.path.dirname(path)))
             self.assertEqual(1, cache.budget_exhaustion_count)
 
     def test_an_error_closing_the_stream_keeps_the_unstable_read(self):
@@ -972,7 +973,7 @@ class TestAFileThatChangesWhileItIsRead(_Case):
         cache.manifest_bytes_remaining = 100
         with mock.patch.object(safe_write.os, "fstat", side_effect=fstat), \
                 mock.patch.object(safe_write.os, "fdopen", side_effect=fdopen):
-            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache, os.path.dirname(path)))
         self.assertEqual((60, [path]), (cache.manifest_bytes_remaining, cache.unstable_reads))
 
     def test_a_read_that_ends_before_the_files_size_is_unstable(self):
@@ -1157,11 +1158,13 @@ class TestAFileThatChangesWhileItIsRead(_Case):
                 root = _tree(self, lock_name)
                 document = _osv(package, ecosystem, "/src/" + lock_name)
                 seen = []
-                real = safe_write.read_stable_regular_bytes
+                real = safe_write.read_stable_regular_bytes_under
 
-                def read(path, limit):
-                    seen.append(os.path.relpath(path, root))
-                    return real(path, limit)
+                def read(anchor, rel, limit):
+                    # #3843: from the target root, with no link followed below it.
+                    self.assertEqual(os.path.realpath(root), anchor)
+                    seen.append(rel)
+                    return real(anchor, rel, limit)
                 real_plain = safe_write.read_regular_bytes
 
                 def plain(path, limit):
@@ -1171,7 +1174,7 @@ class TestAFileThatChangesWhileItIsRead(_Case):
                     if os.path.basename(path) != "osv-scanner.json":
                         raise AssertionError("the plain reader: %s" % os.path.basename(path))
                     return real_plain(path, limit)
-                with mock.patch.object(safe_write, "read_stable_regular_bytes",
+                with mock.patch.object(safe_write, "read_stable_regular_bytes_under",
                                        side_effect=read), \
                         mock.patch.object(safe_write, "read_regular_bytes",
                                           side_effect=plain):
@@ -2359,3 +2362,63 @@ class TestATrivyRecordThatIsNotAVulnerability(_Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheReadStartsAtTheRoot(unittest.TestCase):
+    """#3843: `read_stable_regular_bytes_under` opens each directory from the one
+    above it, with no link followed, and the file from the last."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, "a", "b"))
+        with open(os.path.join(self.root, "a", "b", "f"), "wb") as fh:
+            fh.write(b"inside\n")
+
+    def test_it_reads_a_file_below_the_root(self):
+        self.assertEqual(b"inside\n", safe_write.read_stable_regular_bytes_under(self.root, "a/b/f", 64))
+
+    def test_a_directory_that_is_a_link_is_refused_wherever_it_points(self):
+        os.symlink(os.path.join(self.root, "a", "b"), os.path.join(self.root, "a", "c"))
+        os.symlink(os.path.join(self.root, "a"), os.path.join(self.root, "link"))
+        for rel in ("a/c/f", "link/b/f"):
+            with self.subTest(rel=rel), self.assertRaises(OSError):
+                safe_write.read_stable_regular_bytes_under(self.root, rel, 64)
+
+    def test_the_leaf_is_not_followed_either(self):
+        os.symlink(os.path.join(self.root, "a", "b", "f"), os.path.join(self.root, "a", "g"))
+        with self.assertRaises(OSError):
+            safe_write.read_stable_regular_bytes_under(self.root, "a/g", 64)
+
+    def test_only_plain_names(self):
+        for rel in ("", "/a/b/f", "a/../a/b/f", "a/./b/f", "a//b/f", "a/b/f/"):
+            with self.subTest(rel=rel), self.assertRaises(ValueError):
+                safe_write.read_stable_regular_bytes_under(self.root, rel, 64)
+
+    def test_a_change_during_the_read_is_still_refused(self):
+        real = safe_write._drain
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            with open(path, "ab") as fh:
+                fh.write(b"more\n")
+            return raw
+        with mock.patch.object(safe_write, "_drain", side_effect=drain), \
+                self.assertRaises(safe_write.UnstableFileError):
+            safe_write.read_stable_regular_bytes_under(self.root, "a/b/f", 64)
+
+    def test_the_name_is_stated_again_through_the_anchored_directory(self):
+        # Replaced after the read by another file of the same size: the name no longer
+        # holds the file that was read.
+        real = safe_write._drain
+
+        def drain(path, stream, limit):
+            raw = real(path, stream, limit)
+            os.rename(path, path + ".old")
+            with open(path, "wb") as fh:
+                fh.write(b"OUTSIDE")
+            return raw
+        with mock.patch.object(safe_write, "_drain", side_effect=drain), \
+                self.assertRaises(safe_write.UnstableFileError):
+            safe_write.read_stable_regular_bytes_under(self.root, "a/b/f", 64)
+

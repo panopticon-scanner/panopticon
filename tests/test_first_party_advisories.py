@@ -584,14 +584,14 @@ class TestCargoFirstPartyAdvisoryIngest(unittest.TestCase):
                 json.dump(document, fh)
 
         reads = []
-        read_stable = first_party_advisory.safe_write.read_stable_regular_bytes
+        read_stable = first_party_advisory.safe_write.read_stable_regular_bytes_under
 
-        def counted_read(path, limit):
-            reads.append(os.path.realpath(path))
-            return read_stable(path, limit)
+        def counted_read(anchor, rel, limit):
+            reads.append(os.path.realpath(os.path.join(anchor, rel)))
+            return read_stable(anchor, rel, limit)
 
         with mock.patch.object(
-                first_party_advisory.safe_write, "read_stable_regular_bytes",
+                first_party_advisory.safe_write, "read_stable_regular_bytes_under",
                 side_effect=counted_read):
             findings = ingest_tools.ingest_dir(
                 tools, "g1", target_root=root.name)
