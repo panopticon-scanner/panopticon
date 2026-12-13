@@ -287,6 +287,23 @@ def _tool_evidence(finding):
     return te if isinstance(te, dict) else {}
 
 
+#: #3747: `tool_evidence` key naming the lock and manifests the first-party proof
+#: read for an advisory it did not mark (`first_party_advisory`). The advisor asked
+#: about that advisory is granted them (`phases.verify_tools`).
+IDENTITY_FILES = "identity_files"
+
+
+def identity_files(finding):
+    """The repository-relative paths in `tool_evidence.identity_files`, on a tool
+    finding only; [] otherwise. An agent finding cannot claim files this way."""
+    if not is_tool_sourced(finding):
+        return []
+    paths = _tool_evidence(finding).get(IDENTITY_FILES)
+    if not isinstance(paths, list):
+        return []
+    return [path for path in paths if isinstance(path, str) and path]
+
+
 def is_first_party_advisory(finding):
     """Whether ingest proved this tool advisory names the project's own package.
 

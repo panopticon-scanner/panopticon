@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The advisor asked about an own-crate advisory can read the manifest (#3747).** A Cargo
+  advisory against the project's own package that the first-party proof refuses goes to an
+  advisor. The advisor was granted the lock's review cell, so the `Cargo.toml` that declares
+  the package was readable only when discovery put it beside the lock. Its reads were denied,
+  and 4 of 7 such advisories changed verdict between runs in one sweep.
+  - The proof now names, on the advisory, the lock and the manifests it read that declare the
+    advisory's package (`tool_evidence.identity_files`). The advisor's read scope is widened by
+    those files only, through the existing confinement.
+  - The advisor is told that being the project's own package is never grounds for rejection,
+    and that a crate the manifest does not publish (`publish = false`, set or inherited) with
+    nothing else showing its released version is `needs_more_info`.
+  - The proof itself does not change. A crate with an inherited `publish = false` is still
+    refused, on purpose: its declared version may be a placeholder.
 - **What four scanners say about their own run is read (#3910).**
   - **Brakeman: a Rails app with a file Brakeman cannot parse is no longer certified.**
     Brakeman lists in `errors` each Ruby file or template it could not parse, and each
