@@ -1713,6 +1713,22 @@ class TestACaptureThatIsNotARegularFile(unittest.TestCase):
                                      "oversize: exceeds %d-byte cap" % len(self.OSV_EMPTY))
 
 
+
+class TestTheReceiptSelectsTheInputs(unittest.TestCase):
+    """#3742 (#3535): the run's receipt, not a file cap, says which captures are read.
+    A cap re-added on receipt-named files passed every test."""
+
+    def test_every_name_the_receipt_binds_is_read_however_many(self):
+        with tempfile.TemporaryDirectory() as d:
+            names = ["scanner-%03d.json" % i for i in range(300)]
+            for name in names + ["unbound-%d.json" % i for i in range(5)]:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write("{}")
+            unbound = []
+            kept = it._output_files(d, allowed_outputs=names, unbound_out=unbound)
+        self.assertEqual(sorted(os.path.join(d, n) for n in names), sorted(kept))
+        self.assertEqual(["unbound-%d.json" % i for i in range(5)], sorted(unbound))
+
 class TestEveryNameBasedDropIsDisclosed(unittest.TestCase):
     """#1740 (ARC-F2A): #1578 gave ONE name-based drop class a disclosed
     channel; the rest stayed silent.

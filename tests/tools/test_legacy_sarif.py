@@ -863,6 +863,27 @@ class TestSemgrepTimeoutsAreDisclosed(unittest.TestCase):
         self.assertEqual((row["reason"], row["size_skipped"], facts["unparsed_files"]),
                          ("multiple_gaps", True, 1))
 
+    def test_a_notification_beside_a_timeout_on_one_file_is_multiple_gaps(self):
+        # #3742: the notification is named, and so is the other gap on the same row.
+        payload = _semgrep_capture([
+            _timeout_note("Timeout when running r on /src/a.py:\n "),
+            _notification_note("Stack overflow", "Stack overflow at line /src/a.py:1:\n ")],
+            paths=("a.py",))
+        _, disposition, _ = self._ingest(payload)
+        row = only(disposition["file_coverage"]["files"])
+        self.assertEqual((row["reason"], row["rule_timeouts"], row["scanner_notifications"]),
+                         ("multiple_gaps", 1, 1))
+
+    def test_one_file_with_timeout_and_dockerfile_gaps_is_multiple_gaps(self):
+        payload = _semgrep_capture([
+            _timeout_note("Timeout when running r on /src/a.py:\n ")], paths=("a.py",))
+        first(payload["runs"])["properties"]["panopticon_dockerfile_coverage"] = {
+            "count": 1, "analyzed": 0, "unanalyzed": 1, "files": ["a.py"], "complete": True}
+        _, disposition, _ = self._ingest(payload)
+        row = only(disposition["file_coverage"]["files"])
+        self.assertEqual((row["reason"], row["dockerfile_rules_skipped"]),
+                         ("multiple_gaps", True))
+
     def test_missing_plugin_notes_alone_stay_complete(self):
         findings, disposition, diagnostic = self._ingest(_semgrep_capture([_MISSING_PLUGIN]))
         self.assertNotIn("file_coverage", disposition)

@@ -109,7 +109,11 @@ class TestTheDriverRefusesEveryDeltaFlag(unittest.TestCase):
     def test_files_with_a_base_is_refused_and_files_alone_is_not(self):
         """`--files` with `--base` wrote a hunk map and scoped the gate to it. `--files`
         alone is a scope, not a delta, and is unchanged."""
-        code, err = refused(driver.main, ["run", "x", "--files", "a.py", "--base", "main"])
+        # #3742: the target is a temporary review root, so a regression writes its
+        # `.panopticon/` there and not into the checkout the suite runs from.
+        with tempfile.TemporaryDirectory() as d:
+            code, err = refused(driver.main, ["run", d, "--files", "a.py", "--base", "main"])
+            self.assertEqual([], os.listdir(d))
         self.assertEqual(2, code)
         self.assertIn(WITHDRAWN + "--base is refused. ", err)
         for scope in (["--files", "a.py", "b.py"], ["-f", "a.py"], ["-d", "src"], ["-g", "Core"], []):
@@ -346,7 +350,10 @@ class TestTheChildScriptsRefuseThemToo(unittest.TestCase):
         code, err = refused(synthesize.main, ["--gate-sc", "all", "--out", "/nowhere/report.json"])
         self.assertEqual(2, code)
         self.assertIn(WITHDRAWN + "--gate-scope is refused. ", err)
-        code, err = refused(driver.main, ["loop", "x", "--gate-sc", "all"])
+        # #3742: a temporary review root, not the checkout (see above).
+        with tempfile.TemporaryDirectory() as d:
+            code, err = refused(driver.main, ["loop", d, "--gate-sc", "all"])
+            self.assertEqual([], os.listdir(d))
         self.assertEqual(2, code)
         self.assertIn(WITHDRAWN + "--gate-scope is refused. ", err)
 

@@ -138,6 +138,7 @@ class TestAgyModelCatalogue(unittest.TestCase):
         current = {
             "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash",
             "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview",
+            "gemini-3.8-flash-lite",
             "claude-sonnet-5-5", "claude-opus-5-5",
             *("claude-sonnet-5-5-%s" % level for level in ("low", "medium", "high", "max")),
             *("claude-opus-5-5-%s" % level for level in ("low", "medium", "high", "max")),
@@ -519,6 +520,19 @@ class TestThePreflightFailsClosed(unittest.TestCase):
                           "-p", agy_runner.PREFLIGHT_PROMPT], cmd)
         self.assertIs(agy_runner.INTERACTIVE_AUTH, kw["stop_on"])
         self.assertEqual("/usr/bin/false", kw["env"]["BROWSER"])
+
+    def test_agents_is_stopped_at_the_interactive_auth_line(self):
+        # #3742: `agy agents` is launched with the same stop line as the turn; a child
+        # that reaches it is cut there and the run is refused as unreachable.
+        wrapped = _answers_preflight()
+
+        def runner(cmd, **kw):
+            if _args(cmd) == ["agents"] and kw.get("stop_on") is agy_runner.INTERACTIVE_AUTH:
+                raise children.HostStopped(cmd, output="", stderr=self.LOG)
+            return wrapped(cmd, **kw)
+        caught = self._assert_refused(runner, agy_home.AgyAuthUnreachable, "")
+        self.assertTrue(str(caught).endswith("[preflight step: agents: interactive auth]"),
+                        str(caught))
 
     def test_agents_that_are_not_exactly_ours_refuse(self):
         for kwargs, text in (({"agents_extra": ("panopticon-scout-shadow",)}, "expected exactly"),

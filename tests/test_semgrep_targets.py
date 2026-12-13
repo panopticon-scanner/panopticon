@@ -579,6 +579,50 @@ class TestDockerfileVariantCoverage(unittest.TestCase):
             "count": 3, "analyzed": 1, "unanalyzed": 2,
             "files": ["Dockerfile.1", "Dockerfile.2"], "complete": True})
 
+    def _variants(self, root, sizes):
+        for name, size in sizes.items():
+            with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                fh.write("FROM busybox\n" + "#" * max(0, size - 13))
+
+    def test_a_variant_over_the_size_limit_is_uncovered_and_disclosed(self):
+        # #3742 (#3579): the size check, at both places it is made. An oversized
+        # variant is never forced through the pass, and never stamped analyzed.
+        with tempfile.TemporaryDirectory() as root:
+            self._variants(root, {"Dockerfile.small": 13, "Dockerfile.big": 400})
+            cmd = [("--max-target-bytes=100" if arg.startswith("--max-target-bytes=") else arg)
+                   for arg in TOOL_CMD["semgrep"]]
+            self.assertEqual(100, st.argv_limit(cmd))
+            launched = st.with_dockerfile_targets("semgrep", cmd, root)
+            listing = st.dockerfile_coverage(root, launched)
+            forced = st.dockerfile_coverage(root, launched + ["/src/Dockerfile.big"])
+        self.assertIn("/src/Dockerfile.small", launched)
+        self.assertNotIn("/src/Dockerfile.big", launched)
+        self.assertEqual(listing, {"count": 2, "analyzed": 1, "unanalyzed": 1,
+                                   "files": ["Dockerfile.big"], "complete": True})
+        # Named on the argv or not, a file over the limit is one Semgrep skips.
+        self.assertEqual(forced, listing)
+
+    def test_a_variant_past_the_argument_byte_bound_is_uncovered_and_disclosed(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._variants(root, {"Dockerfile.a": 13, "Dockerfile.b": 13, "Dockerfile.c": 13})
+            one = len(os.fsencode("/src/Dockerfile.a")) + 1
+            with unittest.mock.patch.object(st, "MAX_DOCKERFILE_ARG_BYTES", 2 * one):
+                launched = st.with_dockerfile_targets("semgrep", list(TOOL_CMD["semgrep"]), root)
+                listing = st.dockerfile_coverage(root, launched)
+        self.assertEqual(sum(arg.startswith("/src/Dockerfile.") for arg in launched), 2)
+        self.assertEqual((listing["analyzed"], listing["unanalyzed"]), (2, 1))
+        self.assertEqual(len(listing["files"]), 1)
+
+    def test_more_unanalyzed_variants_than_the_listing_holds_are_counted(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._variants(root, {"Dockerfile.%d" % i: 13 for i in range(5)})
+            with unittest.mock.patch.object(st, "MAX_DOCKERFILE_TARGETS", 0), \
+                    unittest.mock.patch.object(st, "MAX_LISTED", 2):
+                launched = st.with_dockerfile_targets("semgrep", list(TOOL_CMD["semgrep"]), root)
+                listing = st.dockerfile_coverage(root, launched)
+        self.assertEqual((listing["count"], listing["analyzed"], listing["unanalyzed"]), (5, 0, 5))
+        self.assertEqual(len(listing["files"]), 2)
+
     def test_missing_malformed_and_incomplete_disclosure_stamps_fail_closed(self):
         good = {"count": 0, "analyzed": 0, "unanalyzed": 0,
                 "files": [], "complete": True}
@@ -811,6 +855,23 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
                             ("second pass", (docker, json.dumps(absent).encode()))):
             with self.subTest("results left out", where=where):
                 self.assertEqual(declined, st.merge_sarif_detailed(*pair))
+
+    def test_a_result_that_is_not_an_object_declines_the_merge_in_either_pass(self):
+        """#3742: a result that is not an object is not mergeable, in the primary's
+        first run as in the second pass; it is never carried into a merged capture."""
+        good = self._doc(_located())
+        docker = json.dumps(_dockerfile_capture(True)).encode()
+        declined = (None, st.DECLINED_NOT_MERGEABLE)
+        for label, stray in (("a number", 7), ("a string", "r"), ("a list", []), ("null", None)):
+            with self.subTest(label, where="primary"):
+                primary = json.loads(good)
+                (run,) = primary["runs"]
+                run["results"].append(stray)
+                self.assertEqual(declined, st.merge_sarif_detailed(
+                    json.dumps(primary).encode(), docker))
+            with self.subTest(label, where="second pass"):
+                self.assertEqual(declined, st.merge_sarif_detailed(
+                    good, json.dumps(_with_results(True, [stray])).encode()))
 
 
 class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):

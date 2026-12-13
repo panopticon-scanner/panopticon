@@ -1,9 +1,12 @@
 import glob
 import os
+import re
 import unittest
 
 import scripts.dispatch as dispatch
+import scripts.groups_schema as groups_schema
 import scripts.phases.inventory as inventory
+import scripts.setup_proposal as sp
 
 
 ROLES = ["scout.md", "advisor.md", "setup-scan.md",
@@ -163,6 +166,22 @@ class TestSetupScanTemplate(unittest.TestCase):
                          ["budget", "capability_catalog", "layer_catalog",
                           "repo_spine", "surfaces"])
 
+    def test_the_bracket_escape_example_is_a_glob_setup_accepts(self):
+        # #3644 / #3742: the instruction's own example is accepted by the proposal
+        # check and claims exactly the bracketed directory, nothing beside it.
+        _, body = dispatch.load_template("setup-scan.md")
+        flat = " ".join(body.split())
+        self.assertIn("write each `[` as `[[]` and each `]` as `[]]` or a bare `]`", flat)
+        found = re.search(r"`([^`]*route\.ts)` matches exactly `users/\[id\]/route\.ts`", flat)
+        self.assertIsNotNone(found)
+        example = found.group(1)
+        self.assertEqual([], sp.validate_proposal(
+            {"groups": [{"capability": "custom:Users", "match": [example]}]}))
+        compiled = groups_schema.glob_to_re(example, "t")
+        self.assertEqual(["users/[id]/route.ts"],
+                         [p for p in ("users/[id]/route.ts", "users/i/route.ts",
+                                      "users/d/route.ts") if compiled.match(p)])
+
     def test_is_read_only(self):
         meta, _ = dispatch.load_template("setup-scan.md")
         self.assertEqual(meta["tool_policy"]["allowed"], ["Read", "Grep", "Glob"])
@@ -297,6 +316,19 @@ class TestSeverityBar(unittest.TestCase):
         self.assertIn("not security-exploitable", low)
         # an in-app admin is a logged-in user: no "administrator" escape hatch
         self.assertNotIn("operator or administrator", low)
+
+    def test_the_bar_bullets_say_what_the_changelog_cites(self):
+        """#3742: the bodies of the bullets, not only their headlines."""
+        _, body = dispatch.load_template("domain-panel.md")
+        bar = body.split("## Severity bar", 1)[1].split("When genuinely torn", 1)[0]
+        flat = " ".join(bar.split())
+        self.assertIn("**Authentication alone does not lower severity.** Any logged-in user "
+                      "reaching code or template execution is still CRITICAL", flat)
+        self.assertIn("**A defect that is not security-exploitable at all** (a logic or "
+                      "reliability bug) is rated on its actual impact: down to the code's "
+                      "permitted floor, or below it with a controlled `severity_modifier`.", flat)
+        self.assertIn("**Rate the defect, not the target's intent.** A demo, sample or "
+                      "deliberately vulnerable app gets no severity discount.", flat)
 
 
 class TestTestInventoryFraming(unittest.TestCase):

@@ -685,6 +685,20 @@ class TestContainerHardeningComesFromItsOwners(unittest.TestCase):
             with self.subTest(container=container):
                 self.assertEqual(self._scan_user_posture_defects(argv), [])
 
+    def test_a_wrong_uid_stops_the_container_script_before_its_command(self):
+        # #3742: the uid proof is not only printed: a mismatch exits 1 before the
+        # pytest command or the probe's loop runs. The fixed script runs under the
+        # local /bin/sh with an expected uid that is not ours.
+        env = {"PATH": os.environ.get("PATH", ""), "EXPECTED_UID": str(os.getuid() + 1)}
+        for container, argv in self._both():
+            scripts = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-c"]
+            with self.subTest(container=container):
+                done = subprocess.run(["/bin/sh", "-c", scripts[-1], "sh", "/bin/echo", "RAN"],
+                                      env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(1, done.returncode, done.stdout)
+                self.assertEqual("", done.stdout)
+                self.assertIn("not scanner uid %s" % env["EXPECTED_UID"], done.stderr)
+
     def test_dropping_the_explicit_user_flag_is_caught(self):
         for container, argv in self._both():
             with self.subTest(container=container):

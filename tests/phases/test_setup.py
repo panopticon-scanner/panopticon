@@ -2508,6 +2508,9 @@ class TestSetupResetRotatesTheSpendRecord(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.run_dir, "usage.json")))
         self.assertIn("not rotating the setup ledger", err.getvalue())
         self.assertIn(repr(os.getpid()), err.getvalue())
+        # #3742: and why -- the running loop's budget reads them.
+        self.assertIn("(pid %r) and its --max-budget-usd reads them" % os.getpid(),
+                      err.getvalue())
 
     def test_a_dead_setup_loop_does_not_hold_the_rotation_back(self):
         self._cycle(10)
