@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The host guard probes hold a hook's registration to the exact command its builder writes
+  (#3857).** Kimi's probes searched the registered command for the guard script, its mode and its
+  data file, and Agy's searched `agy -p /hooks` for the script's path, so a command without `-I` or
+  `-B`, under another interpreter, or with another flag passed; Gemini's held the flags but not the
+  interpreter, and then launched whatever the home named. Each now requires the guard's own
+  interpreter, `-I -B`, the script and its operands, exactly. For Agy that is read off the home's
+  `hooks.json`; `agy -p /hooks` is still the evidence that agy loaded it.
 - **The terminal `complete` status names every dispatch closed for good (#3870).** A verify
   cell closed because its prompt was too large to launch (#3861) was in no status: its claims read
   as unanswered, and only the ledger said why. The status now carries `dispatch_final: <n>` with
