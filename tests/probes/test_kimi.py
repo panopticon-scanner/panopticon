@@ -710,12 +710,38 @@ class TestKimiGuardArmingIsMeasured(unittest.TestCase):
         self.assertIn("Write", detail)
         self.assertIn("write guard probe", detail)
 
+    def test_a_hook_command_that_is_not_the_builders_exactly_is_refuted(self):
+        # #3857: the command was searched for the script, the mode and the data file, so
+        # one without `-I` or `-B`, under another program, or with another flag, passed.
+        import scripts.runners.kimi_home as kimi_home
+        real = kimi_home.guard_rules.hook_command
+        variants = {
+            "without -I": lambda argv: [argv[0], *argv[2:]],
+            "without -B": lambda argv: [argv[0], argv[1], *argv[3:]],
+            "another interpreter": lambda argv: ["/bin/sh", *argv[1:]],
+            "another flag": lambda argv: [*argv[:3], "-S", *argv[3:]],
+        }
+        for name, change in variants.items():
+            for mode in ("read", "write"):
+                with self.subTest(variant=name, mode=mode), \
+                        tempfile.TemporaryDirectory() as box, \
+                        mock.patch.object(kimi_home.guard_rules, "hook_command",
+                                          side_effect=lambda *argv, change=change:
+                                          real(*change(list(argv)))):
+                    ok, detail = kimi_probes._kimi_hooks_are_armed(box, mode)
+                    self.assertFalse(ok, detail)
+                    self.assertIn("is not exactly", detail)
+        with tempfile.TemporaryDirectory() as box:
+            self.assertTrue(kimi_probes._kimi_hooks_are_armed(box, "write")[0])
+
     def test_a_hook_pointing_at_a_nonexistent_script_is_refuted(self):
         import scripts.runners.kimi_home as kimi_home
         with mock.patch.object(kimi_home, "_GUARD", "/nonexistent/kimi_guard_hook.py"):
             state, _by, detail = kimi_probes.probe_kimi_write_guard("kimi")
         self.assertEqual(hosts.REFUTED, state)
-        self.assertIn("guard script", detail)
+        # #3857: the command is held to the exact argv, and the detail names both.
+        self.assertIn("is not exactly", detail)
+        self.assertIn("/nonexistent/kimi_guard_hook.py", detail)
 
     def test_an_interpreter_the_home_refuses_is_reported_not_raised(self):
         # ARC-1774133676: `kimi_home._interpreter` REFUSES an interpreter the

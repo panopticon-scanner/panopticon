@@ -213,7 +213,10 @@ def _check_hook_armed_in_settings(home, scope_path, allowlist_path, probe_id):
     # probe, so a command an earlier install armed never reaches this check.
     expected_argv = [os.path.realpath(sys.executable), "-I", "-B", expected_script,
                      os.path.abspath(scope_path), os.path.abspath(allowlist_path)]
-    if (len(armed_argv) < 6 or os.path.realpath(armed_argv[3]) != expected_script
+    # #3857: and the interpreter, exactly: `_invoke_armed_hook` launches `armed_argv[0]`,
+    # so a registration naming another program was both accepted and run.
+    if (len(armed_argv) != 6 or armed_argv[0] != expected_argv[0]
+            or os.path.realpath(armed_argv[3]) != expected_script
             or armed_argv[1:3] != ["-I", "-B"] or armed_argv[4:] != expected_argv[4:]):
         return None, (hosts.REFUTED, probe_id, "BeforeTool hook command argv %r does not match expected %r" % (armed_argv, expected_argv))
     return armed_argv, None
