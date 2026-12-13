@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **An advisory on a dev-only package in the root npm lock is marked dev-only (#3788).** #3755
+  marked an advisory dev-only by its manifest's path, so one on a `"dev": true` package in a
+  shared `package-lock.json` was not marked, and its advisor's verdict decided the gate. The root
+  npm lock (lockfileVersion 2 or 3) now marks it `dev_manifest` when the lock's own graph proves it:
+  every entry of that release says `dev: true`, and none is reachable from the root through a prod
+  edge. The flag alone, which a one-line edit sets, proves nothing; a lock that cannot be read whole
+  as npm wrote it marks nothing. Only osv-scanner and Trivy findings, whose version is the installed
+  one. Yarn, pnpm, poetry, Pipfile, uv, pdm and Cargo locks are not read for this.
 - **A host CLI upgraded during a run is named at every version it ran at (#3829).** The record of
   the host's apps was rewritten only when a capability or a flag moved, so a CLI upgraded between
   two invocations of one resumed run was not written back, and the report named the first version

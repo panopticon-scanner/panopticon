@@ -443,10 +443,11 @@ def _dev_only(rel):
             or (base in _DEV_REQUIREMENTS_IN_DIR and dirs[-1:] == ["requirements"]))
 
 
-def _path_context(finding, roots, target_root=None, closures=None):
+def _path_context(finding, roots, target_root=None, closures=None, cache=None):
     """`evidence.PATH_CONTEXT_*` for one scanner finding, or None (#3755): decided from
     the path inside the review root. Nothing of the target is read but a requirements
-    file's own include lines (below)."""
+    file's own include lines (below), and (#3788) the root npm lock, whose graph must
+    prove the advisory's package is installed for development only."""
     fpath = str((finding.get("location") or {}).get("file") or "").replace(os.sep, "/")
     if not fpath or not _plain_path(fpath):
         return None                       # #3771: not a file in the tree, whatever it spells
@@ -460,6 +461,11 @@ def _path_context(finding, roots, target_root=None, closures=None):
     if not _is_advisory(finding):
         return evidence_mod.PATH_CONTEXT_TEST if in_tests else None
     if not _dev_only(norm):
+        # #3788: a shared lock, read for a dev-only package. Proved or not marked.
+        if target_root and first_party_advisory.npm_dev_only(
+                finding, target_root,
+                cache if cache is not None else first_party_advisory.IngestCache()):
+            return evidence_mod.PATH_CONTEXT_DEV_MANIFEST
         return None
     if base.endswith(".txt"):
         # A requirements file includes others (`-r`, `-c`), and the scanner labels every
@@ -474,7 +480,7 @@ def _path_context(finding, roots, target_root=None, closures=None):
     return evidence_mod.PATH_CONTEXT_DEV_MANIFEST
 
 
-def mark_path_context(findings, target_root=None):
+def mark_path_context(findings, target_root=None, cache=None):
     """State, on each scanner finding, whether it sits in a test path or a dev-only
     manifest (#3755): `tool_evidence.path_context`.
 
@@ -499,7 +505,7 @@ def mark_path_context(findings, target_root=None):
     closures: dict = {}                    # one walk per manifest, however many findings
     for finding in findings:
         try:
-            context = _path_context(finding, roots, target_root, closures)
+            context = _path_context(finding, roots, target_root, closures, cache)
         except Exception:  # noqa: BLE001 - classification fails closed: no mark
             continue
         if context is not None:
@@ -1225,7 +1231,7 @@ def ingest_dir_detailed(tools_dir, group, exclude_globs=None, include_fixtures=F
         prior_unstable_denials = cargo_advisory_cache.unstable_denials
         first_party_advisory.mark(parsed, root, cargo_advisory_cache)
         unstable_denials = cargo_advisory_cache.unstable_denials - prior_unstable_denials
-        mark_path_context(parsed, root)                              # #3755
+        mark_path_context(parsed, root, cargo_advisory_cache)        # #3755, #3788
         budget_exhaustions = (
             cargo_advisory_cache.budget_exhaustion_count
             - prior_budget_exhaustions

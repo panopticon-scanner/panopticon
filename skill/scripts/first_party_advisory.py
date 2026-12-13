@@ -134,6 +134,8 @@ class IngestCache:
         # by the package name each declares. An advisory left with the advisor is
         # granted the lock and the ones that declare its package, and no others.
         self.declared_by: dict[str, dict[str, set[str]]] = {}
+        # #3788: for each root npm lock, the identities it proves dev-only.
+        self.npm_dev_only: dict[str, set[tuple[str, str]]] = {}
 
 
 def _cargo_lock_path(target_root, finding):
@@ -211,7 +213,11 @@ def _read_budgeted_bytes(path, file_limit, cache: IngestCache, root):
     (``cache.unstable_reads``), and its bytes are never parsed; and the read starts
     at ``root`` (the resolved target root ``path`` was confined to) and follows no
     link below it, so a directory replaced after the check is not read through. Every
-    lock and manifest reader comes through here."""
+    lock and manifest reader comes through here.
+
+    `root` must be the resolved target root: an unresolved one refuses every read
+    (`_inside`). That is safe because `mark` resolves `target_root` at entry and every
+    caller is under it (#3930 review)."""
     if not _inside(root, path) or path == root:
         return None
     if cache.manifest_budget_exhausted or cache.manifest_bytes_remaining <= 0:
@@ -594,6 +600,112 @@ def _npm_node_modules_name(key):
     if len(rest) == 2 and rest[0].startswith("@") and len(rest[0]) > 1 and rest[1]:
         return "/".join(rest)
     return None
+
+
+# #3788: the prod edges of an npm v2/v3 lock entry. `devDependencies` is the root's
+# alone, and never followed: what it reaches is what `dev: true` means.
+_NPM_PROD_EDGES = ("dependencies", "optionalDependencies", "peerDependencies")
+
+
+def _npm_resolve(packages, location, name):
+    """The lock key npm resolves `name` to from the entry at `location`: its own
+    `node_modules`, then each ancestor's, up to the root's. None when none holds it."""
+    parts = location.split("/") if location else []
+    while True:
+        key = "/".join(parts + ["node_modules", name]) if parts else "node_modules/" + name
+        if key in packages:
+            return key
+        if not parts:
+            return None
+        # Up one package: drop `node_modules/<name>` (two parts for a scope).
+        index = len(parts) - 1 - parts[::-1].index("node_modules")
+        parts = parts[:index]
+
+
+def _npm_dev_only_identities(lock_path, target_root, cache: IngestCache):
+    """{(name, version)} the root npm lock at `lock_path` proves installed for
+    development only (#3788), else the empty set.
+
+    `dev: true` is a flag the lock writes, and a one-line edit sets it on a package
+    production needs. So it is corroborated by the lock's own graph: an identity is
+    dev-only when every entry of it says `dev: true` (not `devOptional`, which is dev
+    OR optional) and none of them is reachable from the root through a prod edge
+    (`_NPM_PROD_EDGES`), resolved as npm resolves it. Nothing is proved, for any
+    identity, from a lock this cannot read whole as npm wrote it: not lockfileVersion
+    2 or 3, an entry that is a link or outside `node_modules` (a workspace), an entry
+    whose name or version cannot be read, or a prod edge that resolves to no entry."""
+    key = "npm-dev:" + lock_path
+    if key in cache.npm_dev_only:
+        return cache.npm_dev_only[key]
+    proved: set[tuple[str, str]] = set()
+    cache.npm_dev_only[key] = proved
+    document = _read_json(lock_path, MAX_NPM_LOCK_BYTES, target_root, cache)
+    if document is None or document.get("lockfileVersion") not in (2, 3):
+        return proved
+    packages = document.get("packages")
+    if (not isinstance(packages, dict) or len(packages) > 64 * MAX_CARGO_MANIFESTS
+            or not isinstance(packages.get(""), dict)):
+        return proved
+    identities: dict[tuple[str, str], list[str]] = {}
+    for location, entry in packages.items():
+        if location == "":
+            continue
+        installed = _npm_node_modules_name(location)
+        if (installed is None or not isinstance(entry, dict) or entry.get("link") is not None
+                or not location.startswith("node_modules/")):
+            return proved
+        name, version = entry.get("name", installed), entry.get("version")
+        if not (isinstance(name, str) and name and isinstance(version, str) and version):
+            return proved
+        identities.setdefault((name, version), []).append(location)
+    reached, queue = {""}, [""]
+    while queue:
+        location = queue.pop()
+        entry = packages[location]
+        for edge in _NPM_PROD_EDGES:
+            wanted = entry.get(edge) or {}
+            if not isinstance(wanted, dict):
+                return proved
+            for name in wanted:
+                found = _npm_resolve(packages, location, name)
+                if found is None:
+                    if edge == "dependencies":
+                        return proved                 # a prod edge to nothing: no proof
+                    continue                          # an optional or peer not installed
+                if found not in reached:
+                    reached.add(found)
+                    queue.append(found)
+    for identity, locations in identities.items():
+        if all(packages[location].get("dev") is True
+               and packages[location].get("devOptional") is not True
+               and location not in reached for location in locations):
+            proved.add(identity)
+    return proved
+
+
+def npm_dev_only(finding, target_root, cache: IngestCache):
+    """Whether the root npm lock proves this advisory's package is installed for
+    development only (#3788): `_npm_dev_only_identities`, for an osv-scanner or
+    Trivy finding at the root `package-lock.json` (or shrinkwrap) whose ecosystem is
+    npm and whose package and version its record holds whole. npm-audit names a range,
+    not the installed version, and proves nothing. Anything else is False, and the
+    finding stays as it is."""
+    tool = evidence.tool_name(finding)
+    if tool not in NPM_INSTALLED_VERSION_TOOLS or not evidence.is_tool_sourced(finding):
+        return False
+    root = os.path.realpath(target_root)
+    lock_path = _lock_path(root, finding, NPM_LOCKS)
+    if lock_path is None or os.path.dirname(lock_path) != root:
+        return False
+    tool_evidence = finding.get("tool_evidence")
+    tool_evidence = tool_evidence if isinstance(tool_evidence, dict) else {}
+    if not _ecosystem_agrees(tool, tool_evidence, os.path.basename(lock_path)):
+        return False
+    package = _advisory_package(finding)
+    if (package is None or not evidence.advisory_names_whole(finding, package)
+            or _masked(finding)):
+        return False
+    return package in _npm_dev_only_identities(lock_path, root, cache)
 
 
 def _npm_manifest_fact(package_dir, target_root, cache: IngestCache):

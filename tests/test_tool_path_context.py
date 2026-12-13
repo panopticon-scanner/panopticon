@@ -870,3 +870,83 @@ def test_an_include_whose_directory_is_replaced_by_a_link_is_not_followed(tmp_pa
         told = pip_audit.requirement_files(str(root / "requirements-dev.txt"), str(root))
     assert swapped
     assert told is None
+
+# ---- #3788: a dev-only package in the root npm lock, proved by the lock's graph ----
+
+def _npm_lock(packages, version=3):
+    """A root package-lock.json: `packages` is {lock key: entry}, the root's added."""
+    root = {"name": "app", "version": "1.0.0", "dependencies": {"express": "^4"},
+            "devDependencies": {"left-pad": "^1"}}
+    return json.dumps({"name": "app", "version": "1.0.0", "lockfileVersion": version,
+                       "requires": True, "packages": dict({"": root}, **packages)})
+
+
+HONEST = {"node_modules/express": {"version": "4.0.0"},
+          "node_modules/left-pad": {"version": "1.0.0", "dev": True}}
+
+
+def _lock_context(tmp_path, lock, name="package-lock.json", ecosystem="npm"):
+    """The path context of an osv-scanner CRITICAL on left-pad 1.0.0 at `name`."""
+    root = _tree(tmp_path, {name: lock})
+    capture = _osv(name)
+    capture["results"][0]["packages"][0]["package"]["ecosystem"] = ecosystem
+    found = _ingest_in(root, {"osv-scanner.json": capture})
+    return [evidence.path_context(finding) for finding in found]
+
+
+def test_the_lock_proves_it_by_its_graph_not_by_the_flag(tmp_path):
+    marked = _lock_context(tmp_path / "honest", _npm_lock(HONEST))
+    assert marked == [evidence.PATH_CONTEXT_DEV_MANIFEST]
+    # The same flag on a package production reaches: express depends on left-pad.
+    flipped = dict(HONEST, **{"node_modules/express": {
+        "version": "4.0.0", "dependencies": {"left-pad": "^1"}}})
+    assert _lock_context(tmp_path / "flipped", _npm_lock(flipped)) == [None]
+
+
+@pytest.mark.parametrize("change", [
+    "a prod copy of the same release", "devOptional", "lockfileVersion 1", "a link",
+    "a workspace", "a dangling prod edge", "a duplicate key", "another ecosystem",
+    "a nested lock"])
+def test_whatever_the_lock_cannot_prove_is_not_marked(tmp_path, change):
+    packages, version, name, extra = dict(HONEST), 3, "package-lock.json", {}
+    if change == "a prod copy of the same release":
+        packages["node_modules/express/node_modules/left-pad"] = {"version": "1.0.0"}
+        packages["node_modules/express"] = {"version": "4.0.0",
+                                            "dependencies": {"left-pad": "^1"}}
+    elif change == "devOptional":
+        # npm writes it for dev OR optional; beside `dev`, it is still not dev-only.
+        packages["node_modules/left-pad"] = {"version": "1.0.0", "dev": True,
+                                             "devOptional": True}
+    elif change == "lockfileVersion 1":
+        version = 1
+    elif change == "a link":
+        packages["node_modules/local"] = {"resolved": "packages/local", "link": True}
+    elif change == "a workspace":
+        packages["packages/local"] = {"name": "local", "version": "0.1.0"}
+    elif change == "a dangling prod edge":
+        packages["node_modules/express"] = {"version": "4.0.0",
+                                            "dependencies": {"missing": "^1"}}
+    elif change == "another ecosystem":
+        extra = {"ecosystem": "PyPI"}
+    elif change == "a nested lock":
+        name = "sub/package-lock.json"
+    lock = _npm_lock(packages, version)
+    if change == "a duplicate key":
+        lock = lock.replace('"version": "1.0.0", "dev": true',
+                            '"version": "1.0.0", "dev": true, "dev": true')
+    assert _lock_context(tmp_path, lock, name=name, **extra) == [None]
+
+
+def test_npm_audit_names_a_range_and_proves_nothing(tmp_path):
+    # The same finding osv-scanner proves dev-only, as npm-audit's: it names the range
+    # it audited, not the installed version, so it proves nothing.
+    import copy
+    import scripts.first_party_advisory as first_party_advisory
+    root = _tree(tmp_path, {"package-lock.json": _npm_lock(HONEST)})
+    (found,) = _ingest_in(root, {"osv-scanner.json": _osv("package-lock.json")})
+    assert first_party_advisory.npm_dev_only(found, str(root), first_party_advisory.IngestCache())
+    audit = copy.deepcopy(found)
+    audit["source"] = "tool:npm-audit"
+    audit["tool_evidence"]["tool"] = "npm-audit"
+    assert not first_party_advisory.npm_dev_only(audit, str(root),
+                                                 first_party_advisory.IngestCache())
