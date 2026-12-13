@@ -208,7 +208,11 @@ different question, and reads the higher of the two (above).
   claimed_at_or_above}`, and null with no floor. `left_out` is the findings published below
   the floor, counted as loaded, before findings at one line are merged. `claimed_at_or_above`
   is how many of those were filed at or above it and lowered by the rules. Synthesis says the
-  same in one line on stderr.
+  same in one line on stderr, which a driver run does not relay. So when the floor left
+  something out, the terminal summary says it too (`**Severity floor:** --severity high left
+  out 3 finding(s) published below it (1 filed at or above it, lowered by the severity
+  rules)`), and the HTML page says it under the severity cards (#3885). With no floor, or
+  when it left nothing out, neither says anything.
 - `--max-verify N` keeps the first N questions of the verify queue. The queue compares the
   published severity first, and only among findings published at one severity puts a
   corroborated or reinforced one ahead. So a cap keeps a claim published CRITICAL ahead of one

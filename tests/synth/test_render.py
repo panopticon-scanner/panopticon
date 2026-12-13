@@ -20,6 +20,83 @@ from scripts import host_disclosure, hosts
 _OMIT = object()
 
 
+class TestWhatTheSeverityFloorLeftOutIsSaid(unittest.TestCase):
+    """#3885: `meta.coverage.severity_floor` counts what `--severity` left out, and a reader
+    of the terminal summary or the HTML page saw none of it. One sentence, in both, when the
+    floor left something out; nothing with no floor, or when it left nothing out."""
+
+    def _report(self, floor="absent"):
+        coverage = {} if floor == "absent" else {"severity_floor": floor}
+        return {"meta": {"target": "t", "coverage": coverage, "integrity": {}},
+                "summary": {"overall_grade": "B", "risk_level": "MEDIUM", "gate": "PASS",
+                            "coverage_certified": True, "evidence_stats": {}, "stats": {},
+                            "gate_severities": None},
+                "findings": [], "groups": []}
+
+    def _floor(self, level="HIGH", left_out=3, claimed=1):
+        return {"level": level, "left_out": left_out, "claimed_at_or_above": claimed}
+
+    def test_the_sentence_names_the_floor_the_count_and_what_was_filed_above_it(self):
+        for floor, said in (
+                (self._floor("HIGH", 3, 1),
+                 "--severity high left out 3 finding(s) published below it (1 filed at or "
+                 "above it, lowered by the severity rules)"),
+                (self._floor("CRITICAL", 12, 12),
+                 "--severity critical left out 12 finding(s) published below it (12 filed at "
+                 "or above it, lowered by the severity rules)"),
+                (self._floor("MEDIUM", 1, 0),
+                 "--severity medium left out 1 finding(s) published below it (none filed at "
+                 "or above it)")):
+            with self.subTest(floor=floor):
+                self.assertEqual(said, render_mod.severity_floor_note(self._report(floor)))
+
+    def test_the_terminal_summary_says_it_on_one_line_of_its_own(self):
+        text = render_mod.render_summary(self._report(self._floor()))
+        line = ("**Severity floor:** --severity high left out 3 finding(s) published below it "
+                "(1 filed at or above it, lowered by the severity rules)")
+        lines = text.splitlines()
+        self.assertEqual(1, lines.count(line), text)
+        # A line of its own, between blank ones, before the groups.
+        at = lines.index(line)
+        self.assertEqual(("", ""), (lines[at - 1], lines[at + 1]))
+        self.assertLess(at, lines.index("## Groups"))
+
+    def test_nothing_is_said_with_no_floor_or_when_it_left_nothing_out(self):
+        for floor in ("absent", None, self._floor(left_out=0, claimed=0),
+                      self._floor("MEDIUM", 0, 0)):
+            with self.subTest(floor=floor):
+                report = self._report(floor)
+                self.assertIsNone(render_mod.severity_floor_note(report))
+                self.assertNotIn("everity floor", render_mod.render_summary(report))
+
+    def test_a_floor_that_cannot_be_read_says_nothing(self):
+        """The HTML page renders reports it did not write. A level that is not one of the
+        three, or a count that is not a positive whole number, is not repeated."""
+        for floor in (self._floor("LOW"), self._floor("high"), self._floor("<b>HIGH</b>"),
+                      self._floor(None), self._floor(3), self._floor(left_out=True),
+                      self._floor(left_out="3"), self._floor(left_out=-1),
+                      self._floor(left_out=3.0), self._floor(left_out=None),
+                      {"level": "HIGH"}, {"left_out": 3}, [], "HIGH", 3, True):
+            with self.subTest(floor=floor):
+                report = self._report(floor)
+                self.assertIsNone(render_mod.severity_floor_note(report))
+                self.assertNotIn("everity floor", render_mod.render_summary(report))
+        for report in (None, [], "report", {"meta": None}, {"meta": {"coverage": []}},
+                       {"meta": {"coverage": None}}, {}):
+            with self.subTest(report=report):
+                self.assertIsNone(render_mod.severity_floor_note(report))
+
+    def test_a_second_count_that_cannot_be_read_is_not_said_and_the_first_still_is(self):
+        said = "--severity high left out 3 finding(s) published below it"
+        for claimed in (None, True, "1", -1, 4, 1.0, [1]):
+            with self.subTest(claimed=claimed):
+                self.assertEqual(said, render_mod.severity_floor_note(
+                    self._report(self._floor(claimed=claimed))))
+        floor = self._floor()
+        del floor["claimed_at_or_above"]
+        self.assertEqual(said, render_mod.severity_floor_note(self._report(floor)))
+
+
 class TestUncertifiedCoverageLine(unittest.TestCase):
     """#1644: what the terminal prints when there is no divergence to print."""
 
