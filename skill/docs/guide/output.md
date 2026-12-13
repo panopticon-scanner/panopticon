@@ -461,6 +461,16 @@ in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. T
 remain available, with a partial-coverage diagnostic. Valid empty arrays stay complete. Roslyn's
 intentional compiler and location-less diagnostic drops retain their existing policy.
 
+**Malformed records and nothing readable (#3845).** Partial coverage is for a capture in which
+something was read. A capture with at least one malformed record and no readable record fails that
+scanner, as torn JSON does: the reason is `N malformed record(s) and no readable record: nothing in
+the capture could be read`, the gate is INCONCLUSIVE, coverage is not certified, and
+`security_gate` exits 2. The `file_coverage` facts stay in the adapter's row. A record is readable
+when the adapter read it to its end and found nothing malformed in it, at any depth, whether or not
+it led to a finding: a Roslyn compiler diagnostic dropped by policy, an OSV package with no
+advisory, a run with an empty list of results. One readable record beside the malformed ones keeps
+the capture partial, as above.
+
 These adapters count distinct identifiable paths in the capture, not every file the scanner read.
 A path with any malformed record counts as `unparsed_files` even when other findings from that path
 survive. `malformed_records` counts malformed entries or fields; `unlocated_records` counts those

@@ -136,7 +136,10 @@ class TestMalformedNativeCaptures(unittest.TestCase):
                     self.assertIn("ingest error", diagnostic)
                     self.assertNotIn("private capture", diagnostic)
 
-    def test_issue_reproductions_are_partial_instead_of_silent_empty(self):
+    def test_issue_reproductions_are_failed_instead_of_silent_empty(self):
+        """#2105's two reproductions. They were `empty` and certified, then (#2105)
+        `empty` with partial coverage and a PASS. Nothing in either can be read, so
+        since #3845 the scanner is `failed`; the bounded facts are still there."""
         cases = (
             ("osv-scanner", {"results": [{"source": {"path": "/src/x.lock"},
                 "packages": [None, {"package": {"name": "p"},
@@ -148,13 +151,14 @@ class TestMalformedNativeCaptures(unittest.TestCase):
                 findings, disposition, diagnostic = self._ingest(tool, payload)
                 facts = disposition["file_coverage"]
                 self.assertEqual(findings, [])
-                self.assertEqual(disposition["status"], "empty")
+                self.assertEqual(disposition["status"], "failed")
+                self.assertEqual(disposition["reason"], su.NOTHING_READABLE % 2)
                 self.assertEqual(facts["status"], "partial")
                 self.assertEqual(facts["parsed_files"], 0)
                 self.assertEqual(facts["unparsed_files"], files)
                 self.assertEqual(facts["malformed_records"], 2)
                 self.assertEqual(facts["unlocated_records"], unlocated)
-                self.assertIn(tool + ": partial capture: 2 malformed record(s)", diagnostic)
+                self.assertEqual(diagnostic, "%s: %s\n" % (tool, su.NOTHING_READABLE % 2))
                 self.assertNotIn("not-a-dict", diagnostic)
                 dispositions = {tool: disposition}
                 published = report.build_report(report.ReportInputs(
@@ -165,7 +169,8 @@ class TestMalformedNativeCaptures(unittest.TestCase):
                         tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
                         dispositions=dispositions),
                 ))
-                self.assertEqual(published["meta"]["coverage"]["tools_file_partial"][tool], facts)
+                self.assertEqual(published["meta"]["coverage"]["adapters"][tool]["reason"],
+                                 su.NOTHING_READABLE % 2)
                 self.assertFalse(published["summary"]["coverage_certified"])
                 self.assertIn(tool, published["summary"]["coverage_note"])
 
@@ -281,6 +286,242 @@ class TestMalformedNativeCaptures(unittest.TestCase):
                 self.assertEqual((facts["parsed_files"], facts["unparsed_files"]), (0, 1))
                 self.assertEqual(facts["unlocated_records"], 0)
 
+
+
+# ---- #3845: malformed records and nothing readable -----------------------------------------
+
+_LOCK = {"path": "/src/x.lock"}
+# (tool, what is wrong, the capture, its malformed records). The issue's eight.
+NOTHING_READABLE = (
+    ("roslyn-secguard", "a run that is null", {"runs": [None]}, 1),
+    ("roslyn-secguard", "two runs, neither an object", {"runs": ["private scanner text", None]}, 2),
+    ("roslyn-secguard", "results that are false", {"runs": [{"results": False}]}, 1),
+    ("roslyn-secguard", "a result that is null", {"runs": [{"results": [None]}]}, 1),
+    ("roslyn-secguard", "a result with a null ruleId", {"runs": [{"results": [{"ruleId": None}]}]}, 1),
+    ("osv-scanner", "a result that is null", {"results": [None]}, 1),
+    ("osv-scanner", "a package that is null", {"results": [{"source": _LOCK, "packages": [None]}]}, 1),
+    ("osv-scanner", "a vulnerability that is null", {"results": [{"source": _LOCK, "packages": [
+        {"package": {"name": "p"}, "vulnerabilities": [None]}]}]}, 1),
+    # The same fault by other spellings: a record with one part that cannot be read
+    # and nothing else in it was not read either.
+    ("osv-scanner", "a result with no source and no packages",
+     {"results": [{"source": None, "packages": []}]}, 1),
+    ("osv-scanner", "a vulnerability with no id", {"results": [{"source": _LOCK, "packages": [
+        {"package": {"name": "p"}, "vulnerabilities": [{"summary": "private scanner text"}]}]}]}, 1),
+    ("roslyn-secguard", "a result whose location cannot be read", {"runs": [{"results": [
+        {"ruleId": "SCS0002", "locations": [{"physicalLocation": "private scanner text"}]}]}]}, 1),
+)
+# Malformed records beside a record that WAS read and led to no finding. Partial, as
+# #2105 has it: (tool, what was read, the capture).
+READ_WITHOUT_A_FINDING = (
+    ("roslyn-secguard", "a run with no results", {"runs": [None, {"results": []}]}),
+    ("roslyn-secguard", "a run with no results key", {"runs": [None, {}]}),
+    ("roslyn-secguard", "a compiler diagnostic, dropped by policy",
+     {"runs": [{"results": [None, {"ruleId": "CS0168"}]}]}),
+    ("roslyn-secguard", "an SCS result with no location, dropped by policy",
+     {"runs": [{"results": [None, {"ruleId": "SCS0002"}]}]}),
+    ("osv-scanner", "a lockfile with no packages",
+     {"results": [None, {"source": _LOCK, "packages": []}]}),
+    ("osv-scanner", "a package with no advisory", {"results": [{"source": _LOCK, "packages": [
+        None, {"package": {"name": "p"}, "vulnerabilities": []}]}]}),
+)
+NATIVE_EMPTY = (("osv-scanner", {"results": []}), ("roslyn-secguard", {"runs": []}),
+                ("roslyn-secguard", {"runs": [{"results": []}]}), ("roslyn-secguard", {"runs": [{}]}))
+NATIVE_TORN = {"osv-scanner": b'{"results": [', "roslyn-secguard": b'{"runs": [{"results": ['}
+
+
+class TestACaptureWithNothingReadable(unittest.TestCase):
+    """#3845: an osv-scanner or roslyn-secguard capture with malformed records and not
+    one readable record was `empty` with partial coverage (#2105): gate PASS, CI gate
+    exit 0, only certification withheld. A selected scanner wrote output nobody could
+    read and the run passed. It is `failed`, as torn JSON is. With any readable record
+    beside the malformed ones nothing changes."""
+
+    def _ingest(self, tool, raw):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / (tool + ".json")).write_bytes(raw)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                findings, dispositions = ingest.ingest_dir_detailed(directory, "g1")
+        return findings, dispositions, stderr.getvalue()
+
+    def _published(self, tool, raw):
+        """(findings, the tool's disposition, the report) of a run that selected `tool`."""
+        findings, dispositions, _ = self._ingest(tool, raw)
+        manifest = {"selected": [tool], "produced": [tool], "missing": [], "excluded_scope": []}
+        with contextlib.redirect_stderr(io.StringIO()):
+            published = report.build_report(report.ReportInputs(
+                run=report.RunConfig(target="t", fail_on="high", timestamp="2026-12-13T00:00:00Z"),
+                findings=findings_mod.FindingSet(findings=findings, verdicts=None,
+                                                 verdicts_supplied=False),
+                plan=plan.PlanInputs(scout_requested=[]),
+                tools=tool_axis.ToolAxis(
+                    manifest=manifest,
+                    tools_ran=tool_axis.tools_ran_from_dispositions(dispositions),
+                    dispositions=dispositions)))
+        return findings, dispositions[tool], published
+
+    def _as_a_reader_sees_it(self, tool, raw):
+        """What a reader of the report sees: (gate, certified, how coverage diverged)."""
+        _findings, _disposition, published = self._published(tool, raw)
+        return (published["summary"]["gate"], published["summary"]["coverage_certified"],
+                published["meta"]["coverage"]["divergence"]["tools"])
+
+    def _ci_gate(self, tool, raw):
+        """(exit code, everything said) of the CI gate on one capture of `tool`."""
+        with tempfile.TemporaryDirectory() as directory:
+            captures = Path(directory) / "captures"
+            captures.mkdir()
+            (captures / (tool + ".json")).write_bytes(raw)
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text(json.dumps({"selected": [tool], "produced": [tool], "missing": []}))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = gate.main(["--tools-dir", str(captures), "--manifest", str(manifest)])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_the_capture_is_failed_with_a_named_reason_and_its_facts_are_kept(self):
+        for tool, label, document, malformed in NOTHING_READABLE:
+            with self.subTest(tool=tool, capture=label):
+                findings, dispositions, diagnostic = self._ingest(tool, json.dumps(document).encode())
+                disposition = dispositions[tool]
+                reason = su.NOTHING_READABLE % malformed
+                self.assertEqual(findings, [])
+                self.assertEqual((disposition["status"], disposition["findings"], disposition["reason"]),
+                                 ("failed", 0, reason))
+                facts = disposition["file_coverage"]
+                self.assertEqual(facts["coverage_lost"], reason)
+                self.assertEqual((facts["malformed_records"], facts["parsed_files"]), (malformed, 0))
+                self.assertEqual(len(facts["records"]), malformed)
+                # One line, and nothing of the capture in it or in the disposition.
+                self.assertEqual(diagnostic, "%s: %s\n" % (tool, reason))
+                self.assertNotIn("private scanner text", diagnostic + json.dumps(disposition))
+                self.assertEqual(ingest.lost_required_coverage({"selected": [tool]}, dispositions),
+                                 {tool: {"kind": "unusable", "reason": reason}})
+
+    def test_the_run_is_inconclusive_and_uncertified_as_for_torn_json(self):
+        for tool, label, document, malformed in NOTHING_READABLE:
+            with self.subTest(tool=tool, capture=label):
+                torn = self._as_a_reader_sees_it(tool, NATIVE_TORN[tool])
+                self.assertEqual(torn, ("INCONCLUSIVE", False, {tool: "produced_unusable"}))
+                _findings, _disposition, published = self._published(
+                    tool, json.dumps(document).encode())
+                summary, coverage = published["summary"], published["meta"]["coverage"]
+                self.assertEqual((summary["gate"], summary["coverage_certified"],
+                                  coverage["divergence"]["tools"]), torn)
+                self.assertEqual(coverage["adapters"][tool]["reason"],
+                                 su.NOTHING_READABLE % malformed)
+                self.assertEqual(published["findings"], [])
+                self.assertNotIn("private scanner text", json.dumps(published))
+
+    def test_the_ci_gate_exits_2_as_for_torn_json(self):
+        for tool, label, document, malformed in NOTHING_READABLE:
+            with self.subTest(tool=tool, capture=label):
+                torn, _ = self._ci_gate(tool, NATIVE_TORN[tool])
+                code, said = self._ci_gate(tool, json.dumps(document).encode())
+                self.assertEqual((torn, code), (2, 2), said)
+                self.assertIn("security-gate: scanner coverage incomplete:", said)
+                self.assertIn("  - %s: %s" % (tool, su.NOTHING_READABLE % malformed), said)
+                self.assertNotIn("private scanner text", said)
+
+    def test_a_valid_report_with_no_results_is_still_a_certified_pass(self):
+        for tool, document in NATIVE_EMPTY:
+            with self.subTest(tool=tool, capture=document):
+                raw = json.dumps(document).encode()
+                findings, disposition, published = self._published(tool, raw)
+                self.assertEqual((findings, disposition["status"]), ([], "empty"))
+                self.assertNotIn("reason", disposition)
+                self.assertEqual(disposition["file_coverage"]["status"], "complete")
+                self.assertNotIn("coverage_lost", disposition["file_coverage"])
+                self.assertEqual((published["summary"]["gate"],
+                                  published["summary"]["coverage_certified"]), ("PASS", True))
+                code, said = self._ci_gate(tool, raw)
+                self.assertEqual(code, 0, said)
+
+    def test_a_record_read_without_a_finding_keeps_the_capture_partial(self):
+        """ "Readable" is not "led to a finding". Each capture has malformed records
+        and one record the adapter read to its end; it is partial, as before."""
+        for tool, label, document in READ_WITHOUT_A_FINDING:
+            with self.subTest(tool=tool, read=label):
+                raw = json.dumps(document).encode()
+                findings, disposition, published = self._published(tool, raw)
+                self.assertEqual((findings, disposition["status"]), ([], "empty"))
+                self.assertNotIn("reason", disposition)
+                facts = disposition["file_coverage"]
+                self.assertEqual((facts["status"], facts["malformed_records"]), ("partial", 1))
+                self.assertNotIn("coverage_lost", facts)
+                self.assertEqual((published["summary"]["gate"],
+                                  published["summary"]["coverage_certified"]), ("PASS", False))
+                code, said = self._ci_gate(tool, raw)
+                self.assertEqual(code, 0, said)
+                self.assertIn("partial file coverage", said)
+
+    def test_a_finding_beside_malformed_records_is_kept_and_the_capture_is_partial(self):
+        for tool, key in (("osv-scanner", "results"), ("roslyn-secguard", "runs")):
+            with self.subTest(tool=tool):
+                document = _native_capture(tool)
+                document[key] = [None, *document[key]]
+                findings, dispositions, _diagnostic = self._ingest(
+                    tool, json.dumps(document).encode())
+                disposition = dispositions[tool]
+                self.assertEqual(only(findings)["severity"], "HIGH")
+                self.assertEqual(disposition["status"], "ok")
+                self.assertNotIn("reason", disposition)
+                self.assertEqual(disposition["file_coverage"]["status"], "partial")
+                self.assertNotIn("coverage_lost", disposition["file_coverage"])
+
+    def test_a_finding_is_a_readable_record_whatever_is_malformed_around_it(self):
+        """The innermost case: the one record read is a finding, and its own package,
+        lockfile or run holds a malformed record too, so no record above it is clean."""
+        osv = _native_capture("osv-scanner")
+        only(only(osv["results"])["packages"])["vulnerabilities"].append(None)
+        roslyn = _native_capture("roslyn-secguard")
+        only(roslyn["runs"])["results"].append({"ruleId": None})
+        for tool, document in (("osv-scanner", osv), ("roslyn-secguard", roslyn)):
+            with self.subTest(tool=tool):
+                raw = json.dumps(document).encode()
+                findings, dispositions, _diagnostic = self._ingest(tool, raw)
+                disposition = dispositions[tool]
+                self.assertEqual(only(findings)["severity"], "HIGH")
+                self.assertEqual((disposition["status"], disposition["findings"]), ("ok", 1))
+                self.assertNotIn("reason", disposition)
+                facts = disposition["file_coverage"]
+                self.assertEqual((facts["status"], facts["malformed_records"]), ("partial", 1))
+                self.assertNotIn("coverage_lost", facts)
+                self.assertEqual(ingest.lost_required_coverage({"selected": [tool]}, dispositions), {})
+                # The CI gate fails on the HIGH finding, not on lost coverage.
+                code, said = self._ci_gate(tool, raw)
+                self.assertEqual(code, 1, said)
+                self.assertNotIn("scanner coverage incomplete", said)
+
+    def test_a_readable_record_is_one_with_nothing_malformed_in_it_at_any_depth(self):
+        coverage = su.CaptureCoverage()
+        seen = []
+        for index, outer in coverage.each(["clean", "bad", "clean with a bad child", "skipped"]):
+            seen.append(index)
+            if outer == "bad":
+                coverage.malformed("outer[%d]" % index, "expected_object")
+                continue
+            if outer == "skipped":
+                continue
+            for _inner_index, inner in coverage.each(["ok", None] if "child" in outer else ["ok"]):
+                if inner is None:
+                    coverage.malformed("outer[%d].inner" % index, "expected_object")
+        self.assertEqual(seen, [0, 1, 2, 3])
+        # outer[0] and its child, outer[2]'s clean child, and outer[3]: read to its
+        # end by a `continue`. Not outer[1], and not outer[2], whose child was bad.
+        self.assertEqual((coverage.readable_records, coverage.malformed_records), (4, 2))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotIn("coverage_lost", coverage.finish("tool"))
+
+    def test_no_record_at_all_is_a_complete_capture(self):
+        coverage = su.CaptureCoverage()
+        for _index, _item in coverage.each([]):
+            self.fail("nothing to read")
+        self.assertEqual((coverage.readable_records, coverage.malformed_records), (0, 0))
+        facts = coverage.finish("tool")
+        self.assertEqual(facts["status"], "complete")
+        self.assertNotIn("coverage_lost", facts)
 
 # ---- #3842: a SARIF capture that cannot be read whole ------------------------------------
 

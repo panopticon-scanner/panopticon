@@ -485,7 +485,7 @@ class RoslynSecGuardAdapter:
         coverage = CaptureCoverage()
         out = []
         n = 1
-        for ri, run in enumerate(data["runs"]):
+        for ri, run in coverage.each(data["runs"]):
             record = "runs[%d]" % ri
             run = coverage.object(run, record)
             if run is None:
@@ -493,7 +493,7 @@ class RoslynSecGuardAdapter:
             # SARIF may omit results for a run without findings; a present
             # non-array value is malformed, not the same as an omitted key.
             results = coverage.array(run.get("results", []), record + ".results")
-            for fi, result in enumerate(results):
+            for fi, result in coverage.each(results):
                 result_record = record + ".results[%d]" % fi
                 result = coverage.object(result, result_record)
                 if result is None:
