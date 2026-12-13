@@ -700,6 +700,161 @@ class TestUnmeasuredUsage(LoopCase):
             "figure, and a figure with nothing measured behind it is null"), doc["definition"])
 
 
+class TestFourUsageGapsNoTestWouldNotice(LoopCase):
+    """#3770: four places in the usage accounting where the code was right and a mutant
+    passed every test. None touches a finding, the gate or certification; what they
+    protect is the published `meta.cost.tokens`."""
+
+    # The helpers of the class above, borrowed and not inherited: its tests run once.
+    _ledger = TestUnmeasuredUsage._ledger
+    _record = TestUnmeasuredUsage._record
+    _family_result = TestUnmeasuredUsage._family_result
+    _recorded = TestUnmeasuredUsage._recorded
+
+    # --- 1. a measured launch beside an unmeasured one, in EVERY phase -----------------------
+
+    PHASES = {"scout": "scout", "review": "review", "verify": "verify", "scan": "unattributed"}
+
+    def test_a_phase_with_one_measured_launch_keeps_its_figure_whichever_phase_it_is(self):
+        """`measured_phases` records the phase a measured row is in. The pair was tested
+        in review alone, so recording "review" whatever the phase passed: scout, verify
+        and the unattributed phase would each have published null beside a real figure."""
+        self.assertEqual(self.PHASES, ledger_mod.PHASE_OF_CHECKPOINT)
+        for checkpoint, phase in self.PHASES.items():
+            with self.subTest(phase=phase):
+                ledger = self._ledger()
+                self._record(ledger, checkpoint + "-a", checkpoint, "kimi",
+                             {"input_tokens": 10, "output_tokens": 7})
+                self._record(ledger, checkpoint + "-b", checkpoint, "kimi", {})
+                doc = ledger.usage_document()
+                expected = dict.fromkeys(("scout", "review", "verify", "unattributed"), 0)
+                expected[phase] = 17                # a floor, and never null
+                self.assertEqual(expected, doc["by_phase"])
+                self.assertEqual((17, True, {phase: 1}),
+                                 (doc["total"], doc["total_is_lower_bound"],
+                                  doc["unmeasured_by_phase"]))
+
+    def test_a_measured_phase_does_not_stand_in_for_an_unmeasured_one(self):
+        """The other side of the same set: a phase is null when ITS rows measured nothing,
+        whatever another phase measured."""
+        for measured_in, unmeasured_in in (("scout", "review"), ("review", "scout"),
+                                           ("verify", "scan"), ("scan", "verify")):
+            with self.subTest(measured=measured_in, unmeasured=unmeasured_in):
+                ledger = self._ledger()
+                self._record(ledger, "a", measured_in, "kimi", {"output_tokens": 5})
+                self._record(ledger, "b", unmeasured_in, "kimi", {})
+                by_phase = ledger.usage_document()["by_phase"]
+                self.assertEqual(5, by_phase[self.PHASES[measured_in]])
+                self.assertIsNone(by_phase[self.PHASES[unmeasured_in]])
+
+    # --- 2. an explicit usage is not overwritten by the model statistics ---------------------
+
+    def _row_usage(self, host, doc):
+        row, _document = self._recorded(host, self._family_result(host, doc))
+        return row
+
+    def test_an_explicit_usage_wins_over_the_model_statistics_in_both_orders(self):
+        """An envelope can carry both: its own `usage`, and per-model figures under
+        `stats.models`. The explicit one is the launch's usage. `if not usage and counted`
+        is what keeps the statistics from replacing it; loosened to `if counted`, they did,
+        and nothing tested the two together."""
+        for host in ("agy", "gemini"):
+            for explicit, statistics in ((1, 120), (120, 1)):
+                with self.subTest(host=host, explicit=explicit):
+                    for doc in (
+                            {"usage": {"input_tokens": explicit},
+                             "stats": {"models": {"m": {"tokens": {"input": statistics}}}}},
+                            # ...whichever comes first in the document.
+                            {"stats": {"models": {"m": {"tokens": {"input": statistics}}}},
+                             "usage": {"input_tokens": explicit}}):
+                        row = self._row_usage(host, doc)
+                        self.assertEqual(explicit, row["input_tokens"])
+                        self.assertEqual(explicit, sum(row.values()))
+
+    def test_an_explicit_zero_is_a_measurement_the_statistics_do_not_replace(self):
+        """Zero tokens reported is a usage of zero, not an absent one: `usage` then holds
+        four zeros and is still the launch's own."""
+        for host in ("agy", "gemini"):
+            with self.subTest(host=host):
+                doc = {"usage": {"input_tokens": 0, "output_tokens": 0},
+                       "stats": {"models": {"m": {"tokens": {"input": 120, "candidates": 5,
+                                                             "cached": 3}}}}}
+                row, document = self._recorded(host, self._family_result(host, doc))
+                self.assertEqual({"input_tokens": 0, "output_tokens": 0,
+                                  "cache_creation_input_tokens": 0,
+                                  "cache_read_input_tokens": 0}, row)
+                self.assertEqual((0, False, 0), (document["total"],
+                                                 document["total_is_lower_bound"],
+                                                 document["unmeasured_rows"]))
+                # With no explicit usage the same statistics ARE the measurement.
+                alone = self._row_usage(host, {"stats": doc["stats"]})
+                self.assertEqual(128, sum(alone.values()))
+
+    # --- 3. a count that is not finite is not a count ----------------------------------------
+
+    def test_an_infinite_count_is_no_count_alone_and_does_not_hide_one_after_it(self):
+        """`int(float("inf"))` raises OverflowError, not ValueError. `_reports_a_count`
+        catches it and looks at the next field; without that catch the reader raised on an
+        envelope that says `Infinity`, which JSON from a host may."""
+        for host, module in (("agy", agy_runner), ("gemini", gemini_runner)):
+            for infinite in (float("inf"), float("-inf")):
+                with self.subTest(host=host, infinite=infinite):
+                    names = module._USAGE_COUNTERS
+                    self.assertFalse(module._reports_a_count({names[0]: infinite}, names))
+                    self.assertFalse(module._reports_a_count(
+                        dict.fromkeys(names, infinite), names))
+                    # Before a measured counter: the loop goes on and finds it.
+                    self.assertTrue(module._reports_a_count(
+                        {names[0]: infinite, names[1]: 5}, names))
+                    self.assertFalse(module._reports_a_count({names[0]: float("nan")}, names))
+
+    def test_an_envelope_that_says_infinity_is_unmeasured_or_counts_what_is_beside_it(self):
+        for host in ("agy", "gemini"):
+            with self.subTest(host=host):
+                for doc in ({"usage": {"input_tokens": float("inf")}},
+                            {"stats": {"models": {"m": {"tokens": {"input": float("inf")}}}}}):
+                    self.assertIn("Infinity", json.dumps(doc))      # what the host would print
+                    result = self._family_result(host, doc)
+                    row, document = self._recorded(host, result)
+                    self.assertEqual((True, {}), (result.ok, row), doc)
+                    self.assertEqual((None, 1), (document["total"], document["unmeasured_rows"]))
+                for doc in ({"usage": {"input_tokens": float("inf"), "output_tokens": 5}},
+                            {"stats": {"models": {"m": {"tokens": {"input": float("inf"),
+                                                                   "candidates": 5}}}}}):
+                    row = self._row_usage(host, doc)
+                    self.assertEqual((0, 5), (row["input_tokens"], row["output_tokens"]), doc)
+
+    # --- 4. a boolean is not a figure in a model roll-up -------------------------------------
+
+    def test_a_boolean_is_not_a_token_count_or_a_cost_in_a_models_figures(self):
+        """`True` is an `int` in Python, and `1` when summed. `_measured_model_fields`
+        leaves a boolean out of both the token fields and the cost; without that, a model
+        whose host reported `true` was published as one token, and one dollar."""
+        self.assertEqual({"output_tokens": 5}, ledger_mod._measured_model_fields(
+            {"inputTokens": True, "outputTokens": 5, "cacheReadInputTokens": False,
+             "costUSD": True}))
+        self.assertEqual({}, ledger_mod._measured_model_fields(
+            {"inputTokens": True, "outputTokens": True, "cacheCreationInputTokens": True,
+             "cacheReadInputTokens": True, "costUSD": True}))
+        self.assertEqual({}, ledger_mod._measured_model_fields({"costUSD": False}))
+        # A real zero and a real cost are figures.
+        self.assertEqual({"input_tokens": 0, "cost_usd": 0},
+                         ledger_mod._measured_model_fields({"inputTokens": 0, "costUSD": 0}))
+
+    def test_a_boolean_in_a_models_figures_reaches_no_published_total(self):
+        ledger = self._ledger()
+        for entry_id, models in (
+                ("review-a", {"m": {"inputTokens": True, "outputTokens": 5, "costUSD": True}}),
+                ("review-b", {"m": {"inputTokens": 2, "outputTokens": True, "costUSD": 0.5},
+                              "all-booleans": {"inputTokens": True, "costUSD": True}})):
+            result = base.RunResult(entry_id=entry_id, ok=True, text="",
+                                    usage={"input_tokens": 1}, cost_usd=None, model="m",
+                                    session_id=None, denials=[], error=None, models=models)
+            ledger.record({"id": entry_id}, "review", result, "headless", "claude")
+        self.assertEqual({"m": {"input_tokens": 2, "output_tokens": 5, "cost_usd": 0.5}},
+                         ledger.usage_document()["by_model"])
+
+
 class TestCancelledRows(LoopCase):
     """#1662: what a Ctrl-C cut is written into the run's history, through
     `Ledger.record` -- the ledger's ONE writer -- and never by a second one.

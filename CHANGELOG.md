@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Tests: four gaps in the usage accounting are pinned (#3770).** In each the code was right
+  and a mutant passed every test. Tests only; no product code changed. None of the four touches
+  a finding, the gate or certification: what they protect is the published `meta.cost.tokens`.
+  - A phase with one measured launch beside an unmeasured one keeps its figure in every phase,
+    not only in review.
+  - On agy and Gemini, an envelope's own `usage` is not replaced by the per-model statistics
+    beside it, in either order, and an explicit zero is a measurement.
+  - A count of `Infinity` is no count: alone the launch is unmeasured, and beside a real
+    counter that counter is still read.
+  - A boolean in a model's figures is neither a token count nor a cost.
 - **Tests: the run-lock tests no longer share a state folder (#3873).** A lock file is named
   by its root's device and inode and is never removed, and a folder made after another is
   deleted is handed the same inode. With one state folder for the whole suite, one test
