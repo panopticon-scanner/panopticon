@@ -25,8 +25,11 @@ class TestAMisnamedCaptureIsNamed(unittest.TestCase):
     """Item 3: `bandit.SARIF` and `.bandit.sarif` were skipped with no word, so a
     torn capture under such a name sat beside a clean `bandit.sarif` that certified."""
 
-    def _tree(self, directory, extra):
-        Path(directory, "bandit.sarif").write_text(json.dumps(SARIF_CLEAN))
+    # On a file system that ignores case, `bandit.SARIF` beside `bandit.sarif` is one
+    # file. So the clean capture each case reads is a scanner whose name no misnamed
+    # file shares in another case.
+    def _tree(self, directory, extra, clean="gosec.sarif"):
+        Path(directory, clean).write_text(json.dumps(SARIF_CLEAN))
         for name in extra:
             Path(directory, name).write_bytes(TORN)
 
@@ -37,12 +40,13 @@ class TestAMisnamedCaptureIsNamed(unittest.TestCase):
                 unbound, err = [], io.StringIO()
                 with contextlib.redirect_stderr(err):
                     _findings, dispositions = ingest_tools.ingest_dir_detailed(
-                        directory, "g1", allowed_outputs=["bandit.sarif"], unbound_out=unbound)
+                        directory, "g1", allowed_outputs=["gosec.sarif"], unbound_out=unbound)
                 self.assertEqual(unbound, [name])
                 self.assertIn("not read as a capture", err.getvalue())
                 self.assertIn(name, err.getvalue())
-                # It is not read: the clean capture is the one that was.
-                self.assertEqual(dispositions["bandit"]["status"], "empty")
+                # It is not read: the clean capture is the only one that was.
+                self.assertEqual(sorted(dispositions), ["gosec"])
+                self.assertEqual(dispositions["gosec"]["status"], "empty")
 
     def test_ordinary_files_stay_quiet(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +54,7 @@ class TestAMisnamedCaptureIsNamed(unittest.TestCase):
             unbound, err = [], io.StringIO()
             with contextlib.redirect_stderr(err):
                 ingest_tools.ingest_dir_detailed(
-                    directory, "g1", allowed_outputs=["bandit.sarif"], unbound_out=unbound)
+                    directory, "g1", allowed_outputs=["gosec.sarif"], unbound_out=unbound)
             self.assertEqual(unbound, [])
             self.assertNotIn("not read as a capture", err.getvalue())
 
@@ -60,7 +64,7 @@ class TestAMisnamedCaptureIsNamed(unittest.TestCase):
             captures.mkdir()
             self._tree(captures, ["bandit.SARIF"])
             manifest = Path(directory, "manifest.json")
-            manifest.write_text(json.dumps({"selected": ["bandit"], "produced": ["bandit"],
+            manifest.write_text(json.dumps({"selected": ["gosec"], "produced": ["gosec"],
                                             "missing": []}))
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -183,7 +187,7 @@ class TestTheManifestCouldNotBeExamined(_Synth):
 
 
 class TestAMissingToolsDirectory(_Synth):
-    """Item 7, owner ruling: given, not there, and a manifest that selected scanners:
+    """Item 7, coordinator ruling: given, not there, and a manifest that selected scanners:
     each is lost coverage, as the CI gate already has it. The two agree."""
 
     def test_synthesis_and_the_gate_agree(self):

@@ -104,7 +104,7 @@ class ToolAxis:
     # directory that is there and no run id to bind it. False for a caller that
     # builds the axis itself, which reads as on main.
     run_unbound: bool = False
-    # #3785 (owner ruling): this call was given a tools directory that is NOT there.
+    # #3785 (coordinator ruling): this call was given a tools directory that is NOT there.
     # With a manifest that selected scanners, every selected one is lost coverage, as
     # the CI gate already has it (`test_missing_tools_dir_fails_coverage`). False for
     # a caller that builds the axis itself.
@@ -518,7 +518,7 @@ def reconcile(plan, tools, resolved, run=None):
     noscan = sorted(name for name, d in (tools.dispositions or {}).items()
                     if isinstance(d, dict) and d.get("status") == "noscan"
                     and name not in network_excluded)
-    # #3785 (owner ruling): but never one the manifest itself records as `missing`.
+    # #3785 (coordinator ruling): but never one the manifest itself records as `missing`.
     # The runner said it produced nothing; a capture under its name that says "0
     # files scanned" does not turn that into a no-surface target. It used to erase
     # the recorded loss, and the run certified.

@@ -1501,7 +1501,7 @@ class TestManifestlessCertification(unittest.TestCase):
                                                  extra=self.BOUND,
                                                  manifest=self.BOUND_MANIFEST)
                 check(rc, report)
-        # A directory that is not there is not unlistable. #3785 (owner ruling): with a
+        # A directory that is not there is not unlistable. #3785 (coordinator ruling): with a
         # manifest that selected a scanner it is still lost coverage, as the CI gate
         # has it; it was no tool axis, and certified. With no manifest, or an empty
         # selection, it is still no tool axis
