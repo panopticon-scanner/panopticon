@@ -9,6 +9,18 @@
   interpreter, and then launched whatever the home named. Each now requires the guard's own
   interpreter, `-I -B`, the script and its operands, exactly. For Agy that is read off the home's
   `hooks.json`; `agy -p /hooks` is still the evidence that agy loaded it.
+- **The test suite's bytecode check (#3848) closes three gaps (#3859).** It runs as late as
+  pytest allows, from a config cleanup, so a `-p` plugin's own `pytest_sessionfinish` or
+  `pytest_unconfigure` no longer runs after it; it counts `.pyc` files only, so a `.DS_Store` under
+  `__pycache__` no longer fails a session; and it follows a directory that is a link, a
+  `__pycache__` or a package, so bytecode written through one is found, with a link loop walked
+  once.
+- **`meta.coverage.ocrdb.overrides` counts the direction the reviewer moved a severity (#3867).**
+  A reasoned override under a docs tree was tallied after the doc-tree policy had written INFO,
+  so it counted as the reviewer's lowering (`down`), a raise included. Its direction is now read
+  from the severity the reviewer wrote (`doc_policy.downgraded_from`). The policy's own lowering
+  is still counted at `meta.coverage.doc_policy.downgraded`. A count only: nothing that gates,
+  grades or certifies reads it.
 - **A C1 control before a capture's payload refuses the capture (#3865).** A C1 control that
   introduces a sequence (its 8-bit CSI, 0x9B, and DCS, SOS, OSC, PM and APC), as a byte or as the
   character, was left off before a JSON capture's payload as banner text, and the bracket after

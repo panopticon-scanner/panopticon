@@ -79,18 +79,31 @@ _BYTECODE_VERDICT = pytest.StashKey[tuple]()
 
 
 def _bytecode_files(roots):
-    """Every file under a `__pycache__` directory below `roots`, and `{directory:
-    reason}` for each directory that could not be listed. Such a directory is not an
-    empty one: what it holds is unknown."""
-    found, unlisted = set(), {}
+    """Every `.pyc` file under a `__pycache__` directory below `roots`, and
+    `{directory: reason}` for each directory that could not be listed. Such a
+    directory is not an empty one: what it holds is unknown.
+
+    #3859: only `.pyc` is bytecode. Any file there counted, and a `.DS_Store` failed
+    the session with advice about `-B`. And a directory that is a link is followed,
+    `__pycache__` or a package: Python writes bytecode through it, so it lands
+    outside the checkout, where a walk that did not follow links never looked. Each
+    real directory is walked once, so a link back to a parent ends the walk. A file
+    is named by its path in the checkout."""
+    found, unlisted, seen = set(), {}, set()
 
     def could_not_list(error):
         unlisted[error.filename] = error.strerror
 
     for root in roots:
-        for folder, _dirs, files in os.walk(root, onerror=could_not_list):
+        for folder, dirs, files in os.walk(root, onerror=could_not_list, followlinks=True):
+            real = os.path.realpath(folder)
+            if real in seen:
+                dirs[:] = []
+                continue
+            seen.add(real)
             if os.path.basename(folder) == "__pycache__":
-                found.update(os.path.join(folder, name) for name in files)
+                found.update(os.path.join(folder, name) for name in files
+                             if name.endswith(".pyc"))
     return found, unlisted
 
 
@@ -107,7 +120,28 @@ def pytest_unconfigure(config):
         os.environ.pop(_BYTECODE_GUARD, None)
 
 
-def pytest_sessionfinish(session, exitstatus):
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session):
+    """#3859: the check runs as late as pytest lets it. It ran in this conftest's
+    `pytest_sessionfinish`, and a plugin loaded with `-p` is registered earlier, so
+    its own `pytest_sessionfinish` or `pytest_unconfigure` ran after the check: a
+    child it launched without `-B` wrote bytecode, and the session passed. A config
+    cleanup runs after every `pytest_unconfigure`, and the exit code is read after
+    it. As late as possible is all it is: a cleanup registered after this one (a
+    `-p` plugin's, at its own configure) still runs after it, cleanups being last
+    in, first out."""
+    if _BYTECODE_AT_START not in session.config.stash:
+        return
+
+    def check_last():
+        _bytecode_verdict(session)
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            _bytecode_report(reporter, session.config)
+    session.config.add_cleanup(check_last)
+
+
+def _bytecode_verdict(session):
     at_start = session.config.stash.get(_BYTECODE_AT_START, None)
     if at_start is None:
         return
@@ -129,7 +163,7 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-def pytest_terminal_summary(terminalreporter, exitstatus, config):
+def _bytecode_report(terminalreporter, config):
     new, unlisted = config.stash.get(_BYTECODE_VERDICT, ((), ()))
     checkout = os.path.dirname(_BYTECODE_ROOTS[0])
     if new:
