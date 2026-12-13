@@ -1158,7 +1158,7 @@ class TestTheSeverityIsDecidedOnceAndApplied(unittest.TestCase):
 
 
 class TestNoCellCanMakeAScannerRow(_Verdicts):
-    """The two facts the second exemption rests on (#3727): a scanner row's unverified
+    """The two facts the exemption rests on (#3727): a scanner row's unverified
     cap is not a demotion of the row, and that is safe only because no cell can produce
     such a row, or put under one a claim of another cell that was not under it already."""
 
@@ -1986,15 +1986,10 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
     or no verdict and none owed); dismissed. A merged finding takes the place of the
     finding it is merged under.
 
-    ONE EXEMPTION, as ruled: a tool finding that stays merged under a claim was never
-    asked about (the queue is built on the merged list) and owes nothing while it is
-    merged: under a CONFIRMED claim, or under one that is itself owed and unanswered.
-    Without the cell it can be alone and unanswered. That one unanswered tool finding
-    is not held against the cell. Where the claim was CONFIRMED, and shown no lower
-    than the scanner said of its finding, and the tool finding is all that is owed
-    without the cell, the INCONCLUSIVE gate and the certification it costs are not
-    held against it either. Under an unanswered claim the gate and the certification
-    are held as ever: the run is INCONCLUSIVE and uncertified both ways.
+    #3742, after #3734: the scanner finding is asked about whether or not a claim
+    absorbed it, so it has its own answer in both runs and the three exemptions this
+    property once made for it are gone. It owes what it owes apart; nothing owed, no
+    gate, no certification, no letter and no weight is set aside for it.
 
     #3727, severity. A claim may carry a lever the controller applies only after the
     merge: an empty `severity_override` on a code whose default is LOW, or a `TST-A1*`
@@ -2002,7 +1997,7 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
     the report is at its own final severity, worked out here by the rule, and no
     finding that is not REJECTED is merged under a row of lower severity than its own.
 
-    A SECOND EXEMPTION, as ruled: a scanner finding nobody has confirmed is capped at
+    ONE EXEMPTION, as ruled: a scanner finding nobody has confirmed is capped at
     MEDIUM, and a claim merged into it may be shown at that. The pair is the scanner's
     row until an advisor confirms it, as #3231 chose. So the row's level is the
     scanner's severity before that cap. It holds only for a claim the merge ranked
@@ -2011,9 +2006,6 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
     a scanner finding, and with a third claim at the line a claim is under the scanner's
     row only if it was without it (`TestNoCellCanMakeAScannerRow`).
 
-    The first exemption needs the confirmed claim to be shown no lower than the scanner
-    said of its finding, as the merge itself requires.
-
     #3731 and #3732, weight. Claims and the scanner finding have ranges of their own,
     some ending before they start; one claim in five is at a second line; and half the
     scanner findings that name a rule fire twice, the second hit at that line with a
@@ -2021,27 +2013,9 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
     (`summary.health.weighted_defect`), scores no better, and has no better letter. No
     exemption is made for the weight of a merge group.
 
-    The scanner finding has a verdict only where an advisor was asked: the tool advisor
-    is asked about the scanner findings in the verify queue, which is built on the
-    merged list, so one that a claim absorbed has none in that run.
-
-    A THIRD EXEMPTION, as ruled, for a scanner finding nobody was asked about. What no
-    advisor was asked cannot be compared with an answer:
-    - with the cell it has no answer (a claim absorbed it), and that run is closed:
-      not certified, no letter, INCONCLUSIVE or FAIL, and an answer owed. Its weight
-      is not compared. Where the run without the cell FAILS, the run with it is
-      INCONCLUSIVE and shows the finding, itself or as the claim it is under. A PASS,
-      a certification or a letter is never covered;
-    - seen from the other side (A), it was asked about only with the cell there. The
-      run without the cell owes it an answer: not certified, no letter, INCONCLUSIVE
-      or FAIL. The run with the cell has the tool advisor's own answer and is judged
-      on it, and where the run without it FAILS, so does the run with it;
-    - (B) it counted as confirmed with the claim over it without the cell, and with
-      the cell it was asked and its own advisor did not confirm it: its weight is not
-      compared.
-    In every such case the two runs are identical once the scanner finding's own
-    answer is supplied in both. Asking about every scanner finding, absorbed or not,
-    is #3734.
+    The exemption and `ranked_below` are each counted where they decide an assertion,
+    and bounded (#3742): the random cases reach `ranked_below` twice, so
+    `test_inside_the_narrowing_conditions` builds the cases both are about.
 
     Claims are in two categories (one in four is `other`), so that a pair across
     categories and a bucket within one are both made."""
@@ -2184,19 +2158,14 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
                      severity=worst["severity"])]
             tool = (dict(tool[0], severity=worst["severity"]), tool[1])
         stands, words, ids, final = {}, {}, {}, {}
-        self.tool_waiting = False
         for f in sorted(fresh, key=lambda f: f["description"] == "tool"):   # the claims first
             tag = f["description"]
             if tag != "tool":
                 said = self.said_of(cells, skip, *tag.split(":"))
-            elif self.tool_asked:
-                said = tool[1]
             else:
-                # Nobody was asked about it: a claim absorbed it before the queue was
-                # built. Under a CONFIRMED claim the pair is confirmed as one. Under
-                # any other it has no answer, and the run still owes one.
-                said = "CONFIRMED" if words.get(under.get("tool")) == "CONFIRMED" else None
-                self.tool_waiting = said is None
+                # #3734: it is always asked about, absorbed or not.
+                self.assertTrue(self.tool_asked, "nobody was asked about the scanner finding")
+                said = tool[1]
             owed = tag == "tool" or f["_group"] in engaged     # a tool finding always is
             stands[tag] = {"CONFIRMED": 3, "NEEDS_MORE_INFO": 1, "REJECTED": 0,
                            None: 2 if owed else 1}[said]
@@ -2213,12 +2182,17 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
 
         def row_level(tag, for_finding):
             """The level of the row `tag`, for `for_finding` merged under it: its
-            published severity. The second exemption: for a scanner row, its severity
+            published severity. The exemption: for a scanner row, its severity
             before the unverified cap, and only for a claim the merge ranked where it
             settles (review F1: one it ranked below is held against the row as shown)."""
             if tag != "tool" or ranked_below(for_finding):
+                if tag == "tool":
+                    self.narrowed["ranked_below"] += 1
                 return self.RANK[severity[tag]]
-            return self.RANK[self.final_of(tool[0], tool[1], capped=False)]
+            level = self.RANK[self.final_of(tool[0], tool[1], capped=False)]
+            if level > self.RANK[severity[tag]]:
+                self.narrowed["scanner_row"] += 1       # the exemption decided it
+            return level
 
         def as_shown(tag):
             where, status = shown[tag]
@@ -2342,113 +2316,97 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
                 if score_gate.should_engage_primary(
                     [f for f in loaded if f.get("_group") == group], ocrdb.load_bundle())}
 
+    def compare(self, number, cells, tool):
+        """Every removal of a cell from one case. Returns (cells removed, letters
+        compared)."""
+        removed = compared = 0
+        with self.subTest(case=number):
+            with_report, _with_shown, with_stands, _under = self.run_of(cells, tool)
+        for cell in sorted(cells):
+            with self.subTest(case=number, removed=cell):
+                less_report, _less_shown, less_stands, _under = self.run_of(cells, tool, cell)
+                removed += 1
+                summary, without = with_report["summary"], less_report["summary"]
+                # No finding stands lower with the cell, the scanner finding included.
+                for tag, stood in less_stands.items():
+                    self.assertGreaterEqual(with_stands[tag], stood, tag)
+                (owed, others), (less_owed, less_others) = (
+                    self.owed_count(with_report), self.owed_count(less_report))
+                self.assertGreaterEqual(owed, less_owed)
+                self.assertLessEqual(set(less_others), set(others))
+                self.assertGreaterEqual(GATE_RANK[summary["gate"]], GATE_RANK[without["gate"]])
+                self.assertFalse(summary["coverage_certified"] and not without["coverage_certified"])
+                # #3731: the letter and the health score. The run with the cell weighs no
+                # less and scores no better, and has a letter only if the run without it
+                # has one.
+                health, less_health = summary["health"], without["health"]
+                self.assertGreaterEqual(health["weighted_defect"], less_health["weighted_defect"])
+                self.assertLessEqual(health["score"], less_health["score"])
+                grade, less_grade = summary["overall_grade"], without["overall_grade"]
+                if grade is not None:
+                    self.assertIsNotNone(less_grade, "a letter (%s) only with the cell" % grade)
+                    self.assertGreaterEqual(GRADES.index(grade), GRADES.index(less_grade))
+                    compared += 1
+        return removed, compared
+
     def test_the_property(self):
         rng = random.Random(self.SEED)
-        removed = exempted = compared = unasked = 0
+        removed = compared = scanners = 0
+        self.narrowed = {"scanner_row": 0, "ranked_below": 0}
         for number in range(self.CASES):
             cells, tool = self.case(rng)
-            with self.subTest(case=number):
-                with_report, with_shown, with_stands, under = self.run_of(cells, tool)
-                asked, waiting = self.tool_asked, self.tool_waiting
-            for cell in sorted(cells):
-                with self.subTest(case=number, removed=cell):
-                    less_report, less_shown, less_stands, _under = self.run_of(cells, tool, cell)
-                    removed += 1
-                    summary, without = with_report["summary"], less_report["summary"]
-                    # The scanner finding was asked about in one of the two runs only:
-                    # they know different things about it (the third exemption).
-                    differs = tool is not None and asked != self.tool_asked
-                    unasked += differs
-                    for tag, stood in less_stands.items():
-                        # (Where nobody was asked about the scanner finding, it stands
-                        # as the claim it is under does, and that claim is held here.)
-                        if tag != "tool" or (asked and self.tool_asked):
-                            self.assertGreaterEqual(with_stands[tag], stood, tag)
-                    # The first exemption: the tool finding that is merged with the cell
-                    # there, and alone and unanswered without it.
-                    cover = under.get("tool", "")
-                    shown_at = {f["description"]: f["severity"] for f in with_report["findings"]}
-                    merged = (tool is not None and "tool" not in with_shown
-                              and less_shown.get("tool") == ("findings", "tool_reported"))
-                    status = with_shown.get(cover, ("", ""))[1]
-                    # Under a CONFIRMED claim, shown no lower than the scanner said of its
-                    # finding; or under a claim that is itself owed and unanswered.
-                    exempt = int(merged and status in CONFIRMED_AS
-                                 and self.RANK[shown_at[cover]] >= self.RANK[tool[0]["severity"]])
-                    held = int(merged and status in ("unverified", "tool_reported")
-                               and with_stands[cover] == 2)
-                    exempted += exempt
-                    (owed, others), (less_owed, less_others) = (
-                        self.owed_count(with_report), self.owed_count(less_report))
-                    # (...or it was asked about with the cell, and absorbed without it.)
-                    self.assertGreaterEqual(owed, less_owed - max(exempt, held, int(differs)))
-                    self.assertLessEqual(set(less_others), set(others))
-                    first = bool(exempt and less_owed == 1)     # ...the one thing owed without it
-                    grade, less_grade = summary["overall_grade"], without["overall_grade"]
-                    # The third exemption, its second half, the first seen from the other
-                    # side: the scanner finding was asked about only with the cell there.
-                    # Without the cell it has no answer, and that run still owes one.
-                    second_half = differs and asked and self.tool_waiting
-                    # ...or without the cell it counted as confirmed with the claim over
-                    # it, and with the cell its own advisor did not confirm it.
-                    lighter = (differs and asked and tool[1] != "CONFIRMED"
-                               and not self.tool_waiting)
-                    # The third exemption, its first half, as ruled and no wider: with the
-                    # cell the scanner finding has no answer, and without it the run FAILS.
-                    third = waiting and without["gate"] == "FAIL" and summary["gate"] != "FAIL"
-                    if third:
-                        self.assertEqual(("INCONCLUSIVE", False, None), (
-                            summary["gate"], summary["coverage_certified"], grade))
-                        self.assertGreater(owed, 0)
-                        # ...and it is in the report, itself or as the claim it is under.
-                        self.assertIn(with_shown.get("tool", with_shown.get(cover))[1],
-                                      ("tool_reported", "unverified"))
-                    elif second_half:
-                        # The run with the cell has the tool advisor's own answer and is
-                        # judged on it. The run without is not a pass of any kind.
-                        self.assertFalse(without["coverage_certified"])
-                        self.assertIsNone(less_grade)
-                        self.assertGreater(less_owed, 0)
-                        self.assertIn(without["gate"], ("INCONCLUSIVE", "FAIL"))
-                        if without["gate"] == "FAIL":       # ...and a FAIL stays one
-                            self.assertEqual("FAIL", summary["gate"])
-                    elif not first:
-                        self.assertGreaterEqual(GATE_RANK[summary["gate"]],
-                                                GATE_RANK[without["gate"]])
-                        self.assertFalse(summary["coverage_certified"]
-                                         and not without["coverage_certified"])
-                    else:
-                        # (FAIL, where a confirmed finding on another line fails it both ways.)
-                        self.assertIn(without["gate"], ("INCONCLUSIVE", "FAIL"))
-                        self.assertGreaterEqual(GATE_RANK[summary["gate"]],
-                                                GATE_RANK[without["gate"]] - 1)
-                        self.assertFalse(without["coverage_certified"])
-                    # #3731: the letter and the health score. The run with the cell weighs
-                    # no less and scores no better. The third exemption is all that is
-                    # set aside: its first half (no answer with the cell), and its second
-                    # (an answer only with the cell, and it is not CONFIRMED).
-                    health, less_health = summary["health"], without["health"]
-                    if waiting:
-                        # No answer with the cell: that run is closed, whatever it weighs.
-                        self.assertEqual((False, None), (summary["coverage_certified"], grade))
-                        self.assertIn(summary["gate"], ("INCONCLUSIVE", "FAIL"))
-                        self.assertGreater(owed, 0)
-                    elif not lighter:
-                        self.assertGreaterEqual(health["weighted_defect"],
-                                                less_health["weighted_defect"])
-                        self.assertLessEqual(health["score"], less_health["score"])
-                        if grade is not None and less_grade is not None:
-                            self.assertGreaterEqual(GRADES.index(grade), GRADES.index(less_grade))
-                            compared += 1
-                        elif grade is not None:     # a letter only with the cell
-                            self.assertTrue(first or second_half,
-                                            "a letter (%s) only with the cell" % grade)
-        # The run means something: cells were removed, letters were compared, and the
-        # exemptions are rare.
-        self.assertGreater(removed, self.CASES)
-        self.assertLess(exempted, removed // 20)
-        self.assertLess(unasked, removed // 5)
+            scanners += tool is not None
+            more, letters = self.compare(number, cells, tool)
+            removed, compared = removed + more, compared + letters
+        # The run means something: cells were removed, scanner findings were in play,
+        # and letters were compared. Each narrowing condition left is counted where it
+        # DECIDED an assertion (#3742), is reached, and stays rare.
+        self.assertGreaterEqual(removed, 2 * self.CASES)
+        self.assertLessEqual(removed, 3 * self.CASES)
+        self.assertGreater(scanners, self.CASES // 3)
+        self.assertLess(scanners, 2 * self.CASES // 3)
         self.assertGreater(compared, self.CASES // 4)
+        self.assertLess(compared, removed)
+        for name, count in self.narrowed.items():
+            self.assertGreater(count, 0, "%s is never reached" % name)
+        self.assertLess(sum(self.narrowed.values()), removed // 10, self.narrowed)
+
+    def test_inside_the_narrowing_conditions(self):
+        """The cases each narrowing condition is about, built on purpose: the random ones
+        reach `ranked_below` only twice. A `TST-A1*` claim at the scanner finding's line
+        on a Python file, which the merge ranks at its cap and puts under the scanner's
+        row, and a plain claim under a scanner row that its unverified cap shows lower;
+        every answer each can have, in a cell that was asked or one that was not, beside
+        a second cell's claim on another line."""
+        self.narrowed = {"scanner_row": 0, "ranked_below": 0}
+        self.LINE_FILE, self.second_hit = "b.py", None
+        removed = number = 0
+        for code, tool_sev, claim_sev, tool_said, asked in itertools.product(
+                ("TST-A1A", "SEC-A1A"), ("HIGH", "CRITICAL"), ("HIGH", "CRITICAL"), WORDS,
+                (True, False)):
+            for claim_said in (WORDS if asked else (None,)):
+                tool = ({"id": "TL-1", "title": "tool", "description": "tool",
+                         "severity": tool_sev, "confidence": "CERTAIN", "panel": "security",
+                         "domain": "SEC", "category": "authz", "source": "tool:semgrep",
+                         "tool_evidence": {"tool": "semgrep", "rule_id": "r.tool"},
+                         "location": {"file": self.LINE_FILE, "line_start": 1},
+                         "provenance": {"discovered_by": "tool:semgrep",
+                                        "confirmation_status": "UNVERIFIED"}}, tool_said)
+                mine = {**claim(self.LINE_FILE, title="t0", severity=claim_sev),
+                        "location": {"file": self.LINE_FILE, "line_start": 1},
+                        "category": "authz", "domain": "SEC", "code": code,
+                        "confidence": "POSSIBLE", "description": "g1:SEC:t0:1:authz"}
+                other = {**claim(self.LINE_FILE, title="t1", severity="LOW"),
+                         "location": {"file": self.LINE_FILE, "line_start": self.OTHER_LINE},
+                         "category": "authz", "domain": "SEC", "code": "SEC-A1A",
+                         "confidence": "LIKELY",
+                         "description": "g2:SEC:t1:%d:authz" % self.OTHER_LINE}
+                cells = {"g1": (asked, [(mine, claim_said)]), "g2": (True, [(other, "CONFIRMED")])}
+                removed += self.compare(number, cells, tool)[0]
+                number += 1
+        self.assertEqual(2 * number, removed)
+        self.assertGreater(self.narrowed["ranked_below"], number // 10, self.narrowed)
+        self.assertGreater(self.narrowed["scanner_row"], number // 10, self.narrowed)
 
 class TestTheRule(unittest.TestCase):
     """`evidence.across_cells`: one verdict from what each holding cell said of its own
