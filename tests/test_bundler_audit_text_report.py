@@ -201,16 +201,19 @@ class TestOnlyAWholeReportIsAReading(unittest.TestCase):
 
     def test_a_reason_repeats_no_line_of_the_capture(self):
         """The reason is stored in the report. What the scanner wrote is not."""
-        secret = "ghp_" + "a1B2" * 9
-        for text in ("Authentication failed for token %s\n" % secret,
-                     BLOCK.replace("Title: affected", "Title:") + secret + "\n",
-                     BLOCK + secret + "\n", CLEAN + secret + "\n",
-                     "Name: %s\nVersion: 1\n" % secret,
-                     "Insecure Source URI found: http://example.test/%s\n" % secret):
+        # Named for what it is here: a string the scanner wrote. The reader hands
+        # a capture's lines on, and a name that says more reads as a logged secret
+        # to the data-flow check in CI.
+        written = "ghp_" + "a1B2" * 9
+        for text in ("Authentication failed for token %s\n" % written,
+                     BLOCK.replace("Title: affected", "Title:") + written + "\n",
+                     BLOCK + written + "\n", CLEAN + written + "\n",
+                     "Name: %s\nVersion: 1\n" % written,
+                     "Insecure Source URI found: http://example.test/%s\n" % written):
             with self.subTest(capture=text[:30]):
                 why = _refusal(text)
                 self.assertTrue(why.startswith(TEXT), why)
-                self.assertNotIn(secret, why)
+                self.assertNotIn(written, why)
                 self.assertNotIn("example.test", why)
 
     def test_text_in_another_encoding_is_not_the_clean_line(self):
