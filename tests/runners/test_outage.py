@@ -47,6 +47,7 @@ CLASSIFIER_CASES = (
     *(("#3640", s, H, None) for s in (
         "Individual quota reached",
         "Error: Individual quota reached. Resets at 13:00",
+        "Individual quota reached resets at 13:00",   # #3742: the `resets` tail, no stop
         "429 Individual quota reached")),
     *(("#3640", s, E, None) for s in (
         "kimi stderr: mypy: quota reached while checking src/billing.py",

@@ -19,6 +19,19 @@ class NativeUnparsedFactsTest(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(body)
 
+    def test_the_producer_lists_one_thousand_rows_and_counts_the_rest(self):
+        # #3742: the guide's 1,000-row cap, as a number, not the constant's name.
+        paths = ["src/f%04d.js" % index for index in range(1001)]
+        facts = native_unparsed.producer_facts(self.root, paths)
+        self.assertEqual((1001, 1000, 1),
+                         (facts["native_syntax_files"], len(facts["native_syntax"]),
+                          facts["native_syntax_files_omitted"]))
+        self.assertEqual(paths[:1000], [row["file"] for row in facts["native_syntax"]])
+        self.assertTrue(native_unparsed.fact_shape_valid(facts))
+        whole = native_unparsed.producer_facts(self.root, paths[:1000])
+        self.assertEqual((1000, 0), (len(whole["native_syntax"]),
+                                     whole["native_syntax_files_omitted"]))
+
     def test_producer_classifies_native_extensions_and_extensionless_shebang(self):
         self._write("src/broken.js")
         self._write("README.md")

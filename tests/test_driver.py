@@ -798,6 +798,17 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
         self.assertEqual(driver._scope_from_args(args),
                          {"mode": "files", "target": ["a.py", "b.py"]})
 
+    def test_the_discovery_spelling_scope_files_is_refused(self):
+        # #3742 (guide: "the driver refuses that spelling"): `--scope-files` is
+        # discovery.py's flag; the driver's is `--files`.
+        for verb in ("run", "loop"):
+            err = io.StringIO()
+            with self.subTest(verb=verb), self.assertRaises(SystemExit) as caught, \
+                    contextlib.redirect_stderr(err):
+                driver.build_parser().parse_args([verb, "x", "--scope-files", "a.py"])
+            self.assertEqual(2, caught.exception.code)
+            self.assertIn("--scope-files", err.getvalue())
+
     def test_scope_changed_beside_a_group_is_refused_as_the_delta_flag(self):
         # #3736: `-c` is outside the scope group now, so that typing it beside `-g` is
         # answered with the withdrawal and not with "not allowed with argument".

@@ -127,6 +127,26 @@ class TestTheImageIsNamedAndDispatchedById(unittest.TestCase):
         self.assertEqual(pinned, seen[0][-1])
         self.assertEqual(pinned, found["ref"])
 
+    def test_default_dispatch_launches_the_branch_owned_image_reference(self):
+        # #3618 / #3742: a release branch pins DEFAULT_IMAGE to a digest; a scan
+        # called with no image launches exactly that reference, never the local name.
+        pinned = tools_image.REGISTRY_REPOSITORY + "@sha256:" + "d" * 64
+        launched = []
+
+        def runner(cmd, **kw):
+            if "run" in cmd:
+                launched.append(list(cmd))
+            return _FakeResult(returncode=2, stdout=b"", stderr=b"stub")
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(tools_image, "DEFAULT_IMAGE", pinned), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rt.run_tools(d, ["semgrep"], os.path.join(d, "out"), runner=runner)
+        self.assertTrue(launched)
+        for argv in launched:
+            self.assertIn(pinned, argv)
+            self.assertNotIn(tools_image.LOCAL_NAME, argv)
+
     def test_registry_digests_ride_beside_the_id_and_a_local_build_has_none(self):
         digest = "ghcr.io/o/t@sha256:" + "b" * 64
         got = tools_image.identity("t", ("%s [\"%s\", \"not a digest\"]" % (FOUND_IMAGE_ID, digest)).encode())

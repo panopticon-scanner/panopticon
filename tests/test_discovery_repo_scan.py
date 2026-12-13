@@ -245,6 +245,9 @@ class TestScannerConfigIsNotReviewed(unittest.TestCase):
             self.assertIn("scanner config: not reviewed: panopticon.yml --", err)
             self.assertNotIn("not reviewed: .panopticon.yml", err)
             self.assertIn("#3642", err)
+            # #3742: the line says how to review it after all.
+            self.assertIn("name it with --files (the driver) or --scope-files "
+                          "(discovery.py) to review it", err)
 
     def test_the_issues_fixture_a_script_under_the_unused_name_is_reviewed(self):
         with tempfile.TemporaryDirectory() as d:

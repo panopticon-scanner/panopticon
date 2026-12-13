@@ -903,6 +903,7 @@ class TestAgyUsageEnvelopeProbe(unittest.TestCase):
                 "agy", settings_path=settings, runner=self._help_runner())
             self.assertEqual(hosts.UNKNOWN, state, detail)
             self.assertIn("no completed agy entries yet", detail)
+            self.assertIn(agy_runner.NO_ANSWERING_MODEL, detail)    # #3742
 
     def test_non_agy_rows_only_is_unknown(self):
         with tempfile.TemporaryDirectory() as d:
