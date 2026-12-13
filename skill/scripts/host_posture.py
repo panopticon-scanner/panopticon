@@ -319,13 +319,35 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     # `requests._materialize_prompts` stamped `output_schema` off the stored
     # `true` -- putting the flag on the argv of a CLI just measured not to take
     # it, which exits non-zero and takes every entry's launch budget with it.
+    # #3829: `apps` is every host app identity the run has been probed under, in order,
+    # not the latest one alone. A CLI upgraded between two invocations changes no
+    # capability, so the record kept the first version and the report named one CLI for
+    # a run whose dispatches used two. A new identity is written back, after the others.
+    apps = _apps_seen(stored.get("apps"), fresh.get("apps"))
     if (stored.get("capabilities") != fresh.get("capabilities")
-            or stored.get(hosts.CLI_FLAGS) != fresh.get(hosts.CLI_FLAGS)):
+            or stored.get(hosts.CLI_FLAGS) != fresh.get(hosts.CLI_FLAGS)
+            or apps != stored.get("apps")):
         # Write the FULL fresh payload (not just the capabilities key) so
         # `probed_at` on disk stays honest about when the record was last
         # actually written.
-        runio._write_json(path, fresh)
+        runio._write_json(path, dict(fresh, apps=apps) if apps is not None else fresh)
     return None
+
+
+def _apps_seen(stored, fresh):
+    """The stored `apps` rows, then each fresh row whose identity (name, version,
+    sha256) none of them has; `fresh` as it is when nothing was stored (#3829). None
+    when neither is a list."""
+    if not isinstance(stored, list):
+        return fresh if isinstance(fresh, list) else None
+    if not isinstance(fresh, list):
+        return stored
+
+    def identity(row):
+        return ((row.get("name"), row.get("version"), row.get("sha256"))
+                if isinstance(row, dict) else None)
+    seen = {identity(row) for row in stored}
+    return stored + [row for row in fresh if identity(row) not in seen]
 
 
 def _carry_output_schema_shape(fresh, manifest):
