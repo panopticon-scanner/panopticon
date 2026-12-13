@@ -82,6 +82,19 @@ class CargoAuditAdapter:
         vulnerabilities = data.get("vulnerabilities") if isinstance(data, dict) else None
         if not isinstance(vulnerabilities, dict) or not isinstance(vulnerabilities.get("list"), list):
             raise not_the_report(self.name, "expected an object with a vulnerabilities.list array")
+        # #3910: `VulnerabilityInfo::new` builds `found` and `count` from `list`
+        # (`found: !list.is_empty()`, `count: list.len()`), so a report in which
+        # they disagree with it contradicts itself: cut short, or not cargo-audit's.
+        # Each is checked where it is written. A report that leaves one out says
+        # nothing against its list.
+        listed = len(vulnerabilities["list"])
+        if "found" in vulnerabilities and vulnerabilities["found"] is not (listed > 0):
+            raise not_the_report(self.name, "vulnerabilities.found disagrees with "
+                                            "vulnerabilities.list")
+        count = vulnerabilities.get("count", listed)
+        if type(count) is not int or count != listed:
+            raise not_the_report(self.name, "vulnerabilities.count disagrees with "
+                                            "vulnerabilities.list")
         out = []
         n = 1
         for index, vuln in enumerate(vulnerabilities["list"]):
