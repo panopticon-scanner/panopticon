@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Semgrep's merged capture keeps both of two twins that grade differently (#3851).** In a tree
+  with a Dockerfile variant, Semgrep's two passes are folded into one capture, and of two results
+  that were one finding by rule, path, region and message the first was kept. A later copy that
+  was more severe, or not suppressed in source, was dropped: the same capture read MEDIUM and PASS
+  with a variant, HIGH and FAIL without one. Copies that differ in level, kind, properties or
+  suppressions are now both kept; copies that agree are still one. One rule id with two different
+  descriptors declines the merge, as two passes' run properties that disagree already did.
 - **Lock, manifest and requirements files are read from the target root with no link followed
   below it, and only if they did not change while read (#3843).** The first-party proof's reads
   (Cargo, npm and Python locks and manifests) already refused a file that changed while it was
