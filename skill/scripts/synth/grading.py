@@ -966,6 +966,23 @@ _GATE_ROLE_NOTE = {
 }
 
 
+#: #3734 item 1: on a row, what each CONFIRMED finding merged under it counts as in a
+#: group's panel grade: `{"_group", "file", "panel", "severity"}`
+#: (`verdicts._stand_in_for_the_merged`). A controller carrier, never published.
+MERGED_CONFIRMED = "_merged_confirmed"
+
+
+def _in_group(finding, name, files, known_groups):
+    """Is `finding` (a row, or a merged finding's stand-in) the group `name`'s: its own
+    `_group`, or for one of no known group, its file?"""
+    group = finding.get("_group")
+    if group == name:
+        return True
+    location = finding.get("location")
+    file = location.get("file") if isinstance(location, dict) else finding.get("file")
+    return group not in known_groups and file in files
+
+
 def grade_report(run, resolved, reconciled, verify_ledger=None):
     """The grading cluster (WS-0 S2): per-group panel grades, the health index,
     certification and the gate, from the resolved findings and the reconciled
@@ -999,14 +1016,16 @@ def grade_report(run, resolved, reconciled, verify_ledger=None):
     groups_meta = reconciled.groups_meta
     known_groups = {g["name"] for g in groups_meta}
     eligible_ids = {id(x) for x in gate_eligible}
+    # #3734 item 1: a confirmed finding merged under a counted row counts in its own
+    # group too, so another cell's claim that wins the merge cannot take it out.
+    merged = [stand_in for f in gate_eligible for stand_in in f.get(MERGED_CONFIRMED) or ()]
     group_objs = []
     for g in groups_meta:
         gfiles = set(g["files"])
-        gfind = [f for f in resolved.active
-                 if (f.get("_group") == g["name"])
-                 or (f.get("_group") not in known_groups
-                     and (f.get("location") or {}).get("file") in gfiles)]
-        geligible = [f for f in gfind if id(f) in eligible_ids]
+        gfind = [f for f in resolved.active if _in_group(f, g["name"], gfiles, known_groups)]
+        geligible = [f for f in gfind if id(f) in eligible_ids] + [
+            stand_in for stand_in in merged
+            if _in_group(stand_in, g["name"], gfiles, known_groups)]
         gp = {p: [x for x in geligible if x["panel"] == p] for p in by_panel}
         group_objs.append({
             "name": g["name"],

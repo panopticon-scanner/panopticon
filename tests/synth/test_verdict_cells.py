@@ -1337,6 +1337,7 @@ class TestOwedFollowsWhatTheControllerAsked(_Verdicts):
 
 GATE_RANK = {"PASS": 0, "INCONCLUSIVE": 1, "FAIL": 2}
 GRADES = ["S", "A", "B", "C", "D", "F", "X"]       # best first
+PANEL_GRADES = ["A", "B", "C", "D", "F"]           # a panel's letter (`grading.grade`), best first
 WORDS = (None, "CONFIRMED", "REJECTED", "NEEDS_MORE_INFO")
 CONFIRMED_AS = ("advisor_confirmed", "tool_confirmed")
 
@@ -2347,7 +2348,23 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
                     self.assertIsNotNone(less_grade, "a letter (%s) only with the cell" % grade)
                     self.assertGreaterEqual(GRADES.index(grade), GRADES.index(less_grade))
                     compared += 1
+                # #3734 item 1: no group's panel grade is better with the cell there. A
+                # claim that won the merge took another cell's confirmed finding out of
+                # that cell's grade.
+                less_groups = {g["name"]: g["panel_grades"] for g in less_report["groups"]}
+                for group in with_report["groups"]:
+                    for panel, letter in group["panel_grades"].items():
+                        less_letter = less_groups[group["name"]][panel]
+                        self.assertGreaterEqual(
+                            PANEL_GRADES.index(letter), PANEL_GRADES.index(less_letter),
+                            "%s's %s grade is %s with %s, %s without it"
+                            % (group["name"], panel, letter, cell, less_letter))
+                        self.panels_compared += 1
         return removed, compared
+
+    def setUp(self):
+        super().setUp()
+        self.panels_compared = 0
 
     def test_the_property(self):
         rng = random.Random(self.SEED)
@@ -2367,6 +2384,7 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
         self.assertLess(scanners, 2 * self.CASES // 3)
         self.assertGreater(compared, self.CASES // 4)
         self.assertLess(compared, removed)
+        self.assertEqual(removed * len(GROUPS3) * len(findings_mod.PANEL_ORDER), self.panels_compared)
         for name, count in self.narrowed.items():
             self.assertGreater(count, 0, "%s is never reached" % name)
         self.assertLess(sum(self.narrowed.values()), removed // 10, self.narrowed)
