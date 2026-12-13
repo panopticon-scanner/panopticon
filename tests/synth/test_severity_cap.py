@@ -79,11 +79,28 @@ class UnverifiedToolCapTest(unittest.TestCase):
             "credential CWE, enriched shape": _tool(citations={"cwe": [{"id": "CWE-321"}]}),
             "advisory adapter": _tool(tool="pip-audit"),
             "a CVE from a mixed adapter": _tool(tool="trivy", citations={"cve": ["CVE-2026-1"]}),
+            # #3920: a GHSA id cites no CVE; Trivy's own vulnerability kind is the class.
+            "a Trivy vulnerability with no CVE": _tool(
+                tool="trivy", tool_evidence={"tool": "trivy", "kind": "vulnerability"}),
         }
         for name, f in cases.items():
             with self.subTest(name):
                 self._apply([_ev(f, "tool_reported")])
                 self.assertEqual(("HIGH", None), (f["severity"], f.get("severity_cap")))
+
+    def test_a_trivy_finding_of_another_kind_or_none_is_capped(self):
+        # #3920: only Trivy's vulnerability kind is a database match. A misconfiguration,
+        # no kind (a shape #3772 refuses), or the kind on another scanner's finding is not.
+        for name, f in {
+                "misconfiguration": _tool(tool="trivy",
+                                          tool_evidence={"tool": "trivy", "kind": "misconfiguration"}),
+                "no kind": _tool(tool="trivy", tool_evidence={"tool": "trivy"}),
+                "another scanner": _tool(tool_evidence={"tool": "semgrep", "kind": "vulnerability"}),
+        }.items():
+            with self.subTest(name):
+                self._apply([_ev(f, "tool_reported")])
+                self.assertEqual(("MEDIUM", "unverified_tool"),
+                                 (f["severity"], (f.get("severity_cap") or {}).get("reason")))
 
     def test_the_semgrep_hardcoded_key_rule_survives_by_its_cwe_not_its_rule_id(self):
         # The semgrep golden files hard-coded-credential rules under
