@@ -12,12 +12,14 @@ pinned to `<run_home>/workspace`:
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
 
 import scripts.agy_guard_hook as agy_guard_hook
 import scripts.dispatch as dispatch
+import scripts.guard_rules as guard_rules
 import scripts.hosts as hosts
 import scripts.model_resolver as model_resolver
 import scripts.probes.common as common
@@ -90,6 +92,35 @@ def _run_agy(argv, home, *, runner=None, extra_env=None, timeout=PROBE_TIMEOUT):
     if agy_runner.reached_interactive_auth(getattr(proc, "stderr", None)):
         raise agy_home.AgyAuthUnreachable()
     return proc
+
+
+def _check_hooks_file_exact(home, probe_id, scope_path, allowlist_path):
+    """None when `<run>/gemini/config/hooks.json` arms one `*` PreToolUse hook whose
+    command is exactly the guard's: its own interpreter, `-I -B`, the script, the
+    scope file and the allowlist (#3857). Else a REFUTED state.
+
+    `agy -p /hooks` (`_check_hooks_registered`) is the evidence that agy loaded the
+    hook, and it is kept as it is; what it prints was only searched for the script's
+    path, so a command without `-I` or `-B`, or under another interpreter, passed. How
+    agy renders a command is agy's, so the exact argv is read off the file the home
+    holds, and nothing rests on that rendering."""
+    path = os.path.join(agy_home.gemini_dir(home), "config", agy_home.HOOKS_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        (entry,) = doc["panopticon-guard"]["PreToolUse"]
+        (hook,) = entry["hooks"]
+        argv = shlex.split(hook["command"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return (hosts.REFUTED, probe_id,
+                "the home's hooks.json does not arm one PreToolUse command hook (%s)"
+                % redact.redact_diagnostic(str(exc), 200))
+    expected = [*guard_rules._trusted_hook_argv(agy_guard_hook.__file__, "agy guard hook"),
+                os.path.abspath(scope_path), os.path.abspath(allowlist_path)]
+    if argv != expected:
+        return (hosts.REFUTED, probe_id,
+                "the home's hooks.json command %r is not exactly %r" % (argv, expected))
+    return None
 
 
 def _check_hooks_registered(home, probe_id, *, runner=None):
@@ -315,8 +346,9 @@ def probe_agy_read_guard(host, *, runner=None, hooks_runner=None,
             scope_path, allowlist_path,
             registration_dir=canary_agents, matcher=matcher)
 
-        hook_err = _check_hooks_registered(
-            home, AGY_READ_GUARD_ARMED, runner=eff_runner)
+        hook_err = (_check_hooks_file_exact(home, AGY_READ_GUARD_ARMED, scope_path,
+                                            allowlist_path)
+                    or _check_hooks_registered(home, AGY_READ_GUARD_ARMED, runner=eff_runner))
         if hook_err is not None:
             return hook_err
 
@@ -455,8 +487,9 @@ def probe_agy_write_guard(host, *, runner=None, hooks_runner=None,
             json.dump([own_out], fh)
 
         home = agy_home.build(scope_path, allowlist_path, matcher=matcher)
-        hook_err = _check_hooks_registered(
-            home, AGY_WRITE_GUARD_ARMED, runner=eff_runner)
+        hook_err = (_check_hooks_file_exact(home, AGY_WRITE_GUARD_ARMED, scope_path,
+                                            allowlist_path)
+                    or _check_hooks_registered(home, AGY_WRITE_GUARD_ARMED, runner=eff_runner))
         if hook_err is not None:
             return hook_err
 

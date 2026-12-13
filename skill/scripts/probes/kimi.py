@@ -21,7 +21,7 @@ import shlex
 import tempfile
 import tomllib
 
-from scripts import (dispatch, hosts, kimi_toml, model_resolver, read_guard_hook,
+from scripts import (dispatch, guard_rules, hosts, kimi_toml, model_resolver, read_guard_hook,
                      redact, safe_glob, write_guard_hook)
 from scripts.runners import children, kimi_home
 
@@ -301,13 +301,20 @@ def _kimi_hooks_are_armed(sandbox, mode):
             problems.append("%d PreToolUse hooks match %r, expected exactly 1"
                             % (len(matching), matcher))
         else:
+            # #3857: the whole command, exactly as the builder writes it: the guard's
+            # own interpreter, `-I -B`, the script, the mode and the data file. Read
+            # by substrings, a command without `-I` or `-B`, under another program or
+            # with another flag, still named all three.
             command = matching[0].get("command") or ""
-            for needle, what in ((guard, "the guard script %s" % guard),
-                                 (" %s " % this_mode, "its %s mode argument" % this_mode),
-                                 (os.path.abspath(data_path), "its %s data file" % this_mode)):
-                if needle not in command:
-                    problems.append("the %r hook's command does not name %s: %r"
-                                    % (matcher, what, command[:160]))
+            try:
+                argv = shlex.split(command)
+            except ValueError:
+                argv = None
+            expected = [*guard_rules._trusted_hook_argv(guard, "kimi guard hook"),
+                        this_mode, os.path.abspath(data_path)]
+            if argv != expected:
+                problems.append("the %r hook's command is not exactly %r: %r"
+                                % (matcher, expected, command[:200]))
         if this_mode == mode:
             mine, mine_file = matcher, os.path.basename(data_path)
             faults.extend(problems)

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -956,3 +957,41 @@ class TestAgyUsageEnvelopeProbe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestTheHomesHookCommandIsExact(unittest.TestCase):
+    """#3857: `agy -p /hooks` was searched for the script's path only. The home's own
+    hooks.json is held to the exact argv now; `/hooks` stays the evidence agy loaded it."""
+
+    def setUp(self):
+        self.box = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.box, True)
+        self.scope = os.path.join(self.box, "scope.json")
+        self.allowlist = os.path.join(self.box, "allowlist.json")
+        for path in (self.scope, self.allowlist):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+
+    def _home(self, change=list):
+        real = agy_home.guard_rules.hook_command
+        with mock.patch.object(agy_home.guard_rules, "hook_command",
+                               side_effect=lambda *argv: real(*change(list(argv)))):
+            home = agy_home.build(self.scope, self.allowlist)
+        self.addCleanup(shutil.rmtree, home, True)
+        return home
+
+    def test_the_builders_own_command_is_accepted(self):
+        self.assertIsNone(agy_probes._check_hooks_file_exact(
+            self._home(), "probe", self.scope, self.allowlist))
+
+    def test_any_other_is_refuted(self):
+        for name, change in {
+                "without -I": lambda argv: [argv[0], *argv[2:]],
+                "without -B": lambda argv: [argv[0], argv[1], *argv[3:]],
+                "another interpreter": lambda argv: ["/bin/sh", *argv[1:]],
+                "another flag": lambda argv: [*argv[:3], "-S", *argv[3:]],
+                "another allowlist": lambda argv: [*argv[:-1], "/elsewhere.json"]}.items():
+            with self.subTest(variant=name):
+                state, probe_id, detail = agy_probes._check_hooks_file_exact(
+                    self._home(change), "probe", self.scope, self.allowlist)
+                self.assertEqual((hosts.REFUTED, "probe"), (state, probe_id))
+                self.assertIn("is not exactly", detail)

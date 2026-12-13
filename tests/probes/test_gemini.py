@@ -337,6 +337,25 @@ class TestGeminiReadAndWriteGuardProbes(unittest.TestCase):
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("expected '*'", detail)
 
+    def test_a_home_armed_with_another_interpreter_is_refuted_before_it_runs(self):
+        # #3857: the flags were held exactly, the interpreter not at all, and
+        # `_invoke_armed_hook` launches `argv[0]`: a home naming `/bin/sh` was run as one.
+        script = os.path.abspath(gemini_guard_hook.__file__)
+        for interpreter in ("/bin/sh", "python3"):
+            def armed(scope, allowlist, interpreter=interpreter):
+                return " ".join(shlex.quote(token) for token in (
+                    interpreter, "-I", "-B", script,
+                    os.path.abspath(scope), os.path.abspath(allowlist)))
+            for probe in (gemini_probes.probe_gemini_read_guard,
+                          gemini_probes.probe_gemini_write_guard):
+                with self.subTest(interpreter=interpreter, probe=probe.__name__), \
+                        mock.patch.object(gemini_home, "hook_command", side_effect=armed), \
+                        mock.patch.object(gemini_probes, "_invoke_armed_hook") as invoked:
+                    state, _by, detail = probe("gemini")
+                    self.assertEqual(hosts.REFUTED, state, detail)
+                    self.assertIn("does not match expected", detail)
+                    invoked.assert_not_called()
+
     def test_a_home_armed_with_any_other_flags_is_refuted_before_the_hook_runs(self):
         # #3848: the armed command is `<python> -I -B <hook> <scope> <allowlist>`, exactly.
         # The probe reads a home it has just built, so the form before `-B` reaching it is a
