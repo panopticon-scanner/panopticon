@@ -10,6 +10,7 @@ import scripts.coverage_model as coverage_model
 import scripts.evidence as evidence_mod
 import scripts.runners.outage as outage_mod
 import scripts.tools_manifest as tools_manifest
+from scripts.tools.base import scanner_errors_said
 from . import backups as backups_mod
 from . import coverage_io
 from . import health_basis
@@ -432,9 +433,9 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
                     % dockerfile_unanalyzed)
         # #3910: what a scanner's own report says went wrong, counted per tool.
         for tool, facts in sorted(tools_file_partial.items()):
-            errors = facts.get("scanner_errors") if isinstance(facts, dict) else None
-            if type(errors) is int and errors > 0:
-                gap += "; %s reported %d error(s) of its own while it scanned" % (tool, errors)
+            said = scanner_errors_said(tool, facts)
+            if said:
+                gap += "; " + said
         note = "%s; %s" % (note, gap) if note else gap
     for tool, disclosure in sorted(notification_disclosures.items()):
         gap = "%d %s scanner notification(s)" % (disclosure["count"], tool)

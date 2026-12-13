@@ -8,8 +8,9 @@
     exception it met while processing a file or running a check. The list was never read, so
     such a report was a whole scan. Its findings are kept, its coverage is partial, and the
     coverage note says `brakeman reported N error(s) of its own while it scanned`. The
-    entries themselves are not shown; to see which files, run Brakeman with `--debug` on the
-    same tree. A run with errors and no warning exits 7 and is recorded missing, as before:
+    entries themselves are not shown; to see which files, run `brakeman` on the same tree and
+    read the Errors section of its report. A run with errors and no warning exits 7 and is
+    recorded missing, as before:
     INCONCLUSIVE. Neither is certified.
   - **dependency-check:** a report with `scanInfo.analysisExceptions` is partial in the same
     way. dependency-check exits 14 when it writes one, and a driver run records that as

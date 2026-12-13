@@ -348,5 +348,86 @@ class TestTheScannerSaysItDidNotFinish(_Capture):
                                                "reason": "unparseable: " + reason})
 
 
+
+class TestTheCiGateOnWhatTheScannerSaid(_Capture):
+    """#3910 review: `security_gate.disclose_file_coverage` read `unparsed_files` and
+    `unavailable_files` from every partial fact, and the scanner-errors fact writes
+    neither (nobody knows how many files the errors cost). The gate ended in a
+    KeyError. It prints the report's own sentence now, and goes on as for any other
+    partial scanner."""
+
+    def _gate(self, tool, raw, baseline=None):
+        """(exit code, what was said) of `security_gate.main` on one capture, with
+        `baseline` as the base commit's capture when given."""
+        with tempfile.TemporaryDirectory() as directory:
+            argv = []
+            for name, capture in (("head", raw), ("base", baseline)):
+                if capture is None:
+                    continue
+                captures = Path(directory) / name
+                captures.mkdir()
+                (captures / (tool + ".json")).write_bytes(capture)
+                manifest = Path(directory) / (name + ".json")
+                manifest.write_text(json.dumps({"selected": [tool], "produced": [tool],
+                                                "missing": []}))
+                argv += (["--tools-dir", str(captures), "--manifest", str(manifest)]
+                         if name == "head" else
+                         ["--baseline-dir", str(captures), "--baseline-manifest", str(manifest)])
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = gate.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def _with_errors(self, tool, count):
+        document = json.loads(_golden(tool))
+        if tool == "brakeman":
+            document["errors"] = [{"error": "Could not parse " + PRIVATE, "location": PRIVATE}] * count
+        else:
+            document["scanInfo"]["analysisExceptions"] = [
+                {"exception": {"message": PRIVATE}}] * count
+        return json.dumps(document).encode()
+
+    def test_the_gate_says_the_sentence_and_does_not_crash(self):
+        for tool in ("brakeman", "dependency-check"):
+            clean_code, _said = self._gate(tool, _golden(tool))
+            raw = self._with_errors(tool, 2)
+            for label, baseline, expected in (("current", None, clean_code),
+                                              ("current and baseline", raw, 0)):
+                with self.subTest(tool=tool, capture=label):
+                    code, said = self._gate(tool, raw, baseline=baseline)
+                    self.assertNotIn("Traceback", said)
+                    line = "security-gate: current %s partial coverage: %s reported 2 error(s) " \
+                           "of its own while it scanned\n" % (tool, tool)
+                    self.assertIn(line, said)
+                    self.assertNotIn(PRIVATE, said)
+                    # Partial coverage takes no finding away: the verdict is the clean
+                    # golden's, and against the same baseline nothing is new.
+                    self.assertEqual(code, expected, said)
+
+    def test_errors_only_in_the_baseline(self):
+        for tool in ("brakeman", "dependency-check"):
+            with self.subTest(tool=tool):
+                code, said = self._gate(tool, _golden(tool), baseline=self._with_errors(tool, 1))
+                self.assertNotIn("Traceback", said)
+                self.assertIn("security-gate: baseline %s partial coverage: %s reported 1 "
+                              "error(s) of its own while it scanned\n" % (tool, tool), said)
+                self.assertNotIn(PRIVATE, said)
+                self.assertEqual(code, 0, said)
+
+    def test_the_cargo_audit_and_roslyn_refusals_exit_2(self):
+        roslyn = "roslyn-secguard"
+        for tool, raw, reason in (
+                ("cargo-audit", b'{"vulnerabilities": {"found": true, "count": 3, "list": []}}',
+                 "cargo-audit: vulnerabilities.found disagrees with vulnerabilities.list"),
+                (roslyn, b'{"runs": []}', "roslyn-secguard: expected at least one run"),
+                (roslyn, b'{"runs": [{}]}',
+                 "1 malformed record(s) and no readable record: nothing in the capture could be read")):
+            with self.subTest(tool=tool, raw=raw):
+                code, said = self._gate(tool, raw)
+                self.assertEqual(code, 2, said)
+                self.assertIn("security-gate: scanner coverage incomplete:", said)
+                self.assertIn(reason, said)
+
+
 if __name__ == "__main__":
     unittest.main()

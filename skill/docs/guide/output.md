@@ -482,8 +482,9 @@ file or template it could not parse and each exception it met in a check. depend
 in `scanInfo.analysisExceptions` the exceptions raised during analysis. Either, when not empty,
 keeps the findings and makes that scanner's coverage partial: the run is not certified, and the
 coverage note says `brakeman reported N error(s) of its own while it scanned`. The entries are not
-shown; run Brakeman with `--debug` on the same tree to see which files. A Brakeman run with errors
-and no warning exits 7 and is recorded missing, so its run is INCONCLUSIVE. A cargo-audit report
+shown; run `brakeman` on the same tree and read the Errors section of its report to see which
+files. A Brakeman run with errors and no warning exits 7 and is recorded missing, so its run is
+INCONCLUSIVE. A cargo-audit report
 whose `found` or `count` disagrees with its list fails. A roslyn-secguard log with no run, or a run
 with no `results`, is not a clean scan.
 

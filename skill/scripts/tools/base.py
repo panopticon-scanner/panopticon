@@ -328,6 +328,16 @@ def not_the_report(tool: str, what: str) -> ValueError:
 SCANNER_ERRORS = "scanner_errors"
 
 
+def scanner_errors_said(tool: object, facts: object) -> str | None:
+    """The one sentence the report and the CI gate both print for a scanner whose
+    own report counted errors (#3910), or None when `facts` count none. A count and
+    the tool's name only: no entry of the scanner's is repeated."""
+    count = facts.get(SCANNER_ERRORS) if isinstance(facts, dict) else None
+    if type(count) is not int or count <= 0:
+        return None
+    return "%s reported %d error(s) of its own while it scanned" % (tool, count)
+
+
 def scanner_errors_coverage(count: int) -> dict | None:
     """The `file_coverage` facts of a capture whose scanner reported `count` errors
     of its own, or None when it reported none (#3910).
