@@ -284,8 +284,14 @@ rejected in others and that verdict decided the gate. The controller now states 
   cannot all be read (no tree at hand, a missing or oversized file, something that is not a regular
   file, an include outside the root, a cycle, or an include spelled in a way that cannot be
   followed, such as `-rprod.txt`) there is no mark. An included file is judged by where it really
-  is, not by the name of a link to it. Dev-only packages inside a shared lockfile are not
-  recognised yet.
+  is, not by the name of a link to it. A package inside a shared lockfile is marked only where the
+  lock proves it dev-only (#3788), and only in the root npm lock (`package-lock.json`, or a
+  shrinkwrap) at lockfileVersion 2 or 3, for an osv-scanner or Trivy finding (npm-audit names a
+  range, not the installed version): every entry of that name and version says `dev: true` and not
+  `devOptional`, and none is reachable from the root through `dependencies`,
+  `optionalDependencies` or `peerDependencies`, resolved as npm resolves them. The flag alone is a
+  line anyone can write. A lock with a link, a workspace, an unreadable entry or a prod edge to
+  nothing proves nothing. Other lock formats are not read for this yet.
 
 The advisor is told this as settled and judges only whether the claim is true of what is at the
 location. The rule for the gate (owner's ruling, 2026-11-23):
