@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The test suite's bytecode check (#3848) closes three gaps (#3859).** It runs as late as
+  pytest allows, from a config cleanup, so a `-p` plugin's own `pytest_sessionfinish` or
+  `pytest_unconfigure` no longer runs after it; it counts `.pyc` files only, so a `.DS_Store` under
+  `__pycache__` no longer fails a session; and it follows a directory that is a link, a
+  `__pycache__` or a package, so bytecode written through one is found, with a link loop walked
+  once.
 - **`meta.coverage.ocrdb.overrides` counts the direction the reviewer moved a severity (#3867).**
   A reasoned override under a docs tree was tallied after the doc-tree policy had written INFO,
   so it counted as the reviewer's lowering (`down`), a raise included. Its direction is now read
