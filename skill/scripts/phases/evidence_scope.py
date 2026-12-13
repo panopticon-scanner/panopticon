@@ -418,6 +418,22 @@ def named_paths(review_root, claim, group_files=None, unresolved=None,
     return out
 
 
+def identity_paths(review_root, finding):
+    """#3747: the lock and manifests the first-party proof read for an advisory it
+    did not mark (`evidence.identity_files`), each as an exact repository-relative
+    path that passes `_usable`: it exists as a file, stays inside the root and is no
+    controller state. No name is resolved by suffix or content: these are paths the
+    controller wrote, not words from a claim. A planted `../` or absolute path, or one
+    that no longer exists, grants nothing."""
+    from scripts import evidence
+    out: list[str] = []
+    for path in evidence.identity_files(finding):
+        usable = _usable(review_root, path)
+        if usable and usable not in out:
+            out.append(usable)
+    return out
+
+
 def resolve_names(review_root, names, group_files=None, unresolved=None, cap=CAP):
     """`named_paths` for a LIST of names rather than free text (#3231 A2): a tool
     advisor's `missing_evidence`. Each item is resolved WHOLE through `_resolve_named`
