@@ -33,7 +33,10 @@ DEPCHECK = "dependency-check: expected an object with a dependencies array"
 PIP_NO_KEY = "pip-audit report has no dependencies array"
 PIP_DEPENDENCY = "pip-audit dependency is malformed"
 SPOTBUGS_ROOT = "spotbugs: expected a BugCollection document"
-SPOTBUGS_NOTHING = "spotbugs: the capture holds no XML"
+#: The XML parser's own refusal. #3908: SpotBugs gets its capture as written, so one
+#: that holds only colour codes still holds them when it is parsed. Before, the ingest
+#: took them out first and the adapter was handed nothing at all.
+SPOTBUGS_NOT_XML = "not well-formed (invalid token): line 1, column 0"
 
 #: Documents that are no report of any of the four JSON scanners.
 NOT_AN_OBJECT = (("an array", []), ("null", None), ("true", True), ("a number", 42),
@@ -106,7 +109,7 @@ REFUSED_XML = (
     ("the root's name in another case", b"<bugcollection/>", SPOTBUGS_ROOT),
     ("bug instances under another root",
      b'<Report><BugInstance type="X" rank="1"/></Report>', SPOTBUGS_ROOT),
-    ("colour codes and nothing else", b"\x1b[31m\x1b[0m\n", SPOTBUGS_NOTHING),
+    ("colour codes and nothing else", b"\x1b[31m\x1b[0m\n", SPOTBUGS_NOT_XML),
 )
 REFUSED = (*((tool, label, json.dumps(document).encode(), reason)
              for tool, label, document, reason in REFUSED_JSON),
@@ -190,8 +193,8 @@ class TestADocumentThatIsNotTheReport(_Capture):
 
     def test_the_adapter_refuses_it_with_its_own_words(self):
         for tool, label, raw, reason in REFUSED:
-            if tool == "spotbugs" and reason == SPOTBUGS_NOTHING:
-                continue        # empty only after the ingest has taken the codes out
+            if reason == SPOTBUGS_NOT_XML:
+                continue        # the parser's refusal, which is no ValueError
             with self.subTest(tool=tool, capture=label):
                 with self.assertRaises(ValueError) as refused:
                     ADAPTERS[tool].parse(raw, "g1")

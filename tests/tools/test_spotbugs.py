@@ -916,5 +916,138 @@ class TestVendorVersionsMatchTheDockerfilePins(unittest.TestCase):
         self.assertIn(sb._TABLE_FINDSECBUGS_VERSION, comments)
 
 
+
+class TestTheCaptureIsReadAsWritten(unittest.TestCase):
+    """#3908: the ingest read every capture as JSON. It left off what stood before
+    the first `{` or `[`, and a SpotBugs report is XML that holds each method's JVM
+    signature, where an array type starts with `[`. The document was cut at that
+    bracket, and one finding in a `main(String[])` lost the whole scan. The adapter
+    says its capture is XML, and the ingest hands it over as written."""
+
+    MAIN = b'signature="([Ljava/lang/String;)V"'
+
+    @staticmethod
+    def _golden():
+        with open(os.path.join(REPO_ROOT, "tests", "goldens", "tool-raw", "spotbugs.raw"),
+                  "rb") as fh:
+            return fh.read()
+
+    def _ingest(self, raw, tool="spotbugs"):
+        with TemporaryDirectory() as directory:
+            (Path(directory) / (tool + ".json")).write_bytes(raw)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                findings, dispositions = it.ingest_dir_detailed(directory, "g1")
+        return findings, dispositions[tool], err.getvalue()
+
+    def _with_a_signature(self, signature):
+        golden = self._golden()
+        changed, count = re.subn(rb'signature="[^"]*"', signature, golden, count=1)
+        self.assertEqual(count, 1)
+        self.assertNotEqual(changed, golden)
+        return changed
+
+    def test_a_report_with_a_bracket_in_it_keeps_every_finding(self):
+        golden = self._golden()
+        self.assertNotIn(b"[", golden)       # why the golden alone never showed this
+        self.assertNotIn(b"{", golden)
+        expected, disposition, _said = self._ingest(golden)
+        self.assertEqual((len(expected), disposition), (3, {"status": "ok", "findings": 3}))
+        message = b"<ShortMessage>Found {0} in {1}[2]</ShortMessage>"
+        variants = {
+            "main's signature": self._with_a_signature(self.MAIN),
+            "a method that takes bytes": self._with_a_signature(b'signature="([B)V"'),
+            "an array of arrays": self._with_a_signature(b'signature="([[I[Ljava/util/List;)[B"'),
+            "a brace in a message": golden.replace(b"<Class ", message + b"<Class ", 1),
+            "a brace in the scanned path": golden.replace(b"<Jar>", b"<Jar>/opt/{build}", 1),
+            "a bracket in every signature": re.sub(rb'signature="\(', b'signature="([I', golden),
+        }
+        for label, raw in variants.items():
+            with self.subTest(capture=label):
+                self.assertNotEqual(raw, golden)
+                self.assertTrue(b"[" in raw or b"{" in raw)
+                findings, disposition, said = self._ingest(raw)
+                self.assertEqual(disposition, {"status": "ok", "findings": 3})
+                self.assertEqual(findings, expected)
+                self.assertNotIn("left off", said)
+                self.assertNotIn("ingest error", said)
+
+    def test_the_adapter_is_handed_every_byte_of_its_capture(self):
+        """A capture that would be cut, and have its colour codes taken out, as JSON."""
+        seen = []
+
+        class Xml:
+            name, prefix = "spotbugs", "SB"
+            capture_format = base.CAPTURE_XML
+
+            def parse(self, raw, group):
+                seen.append(raw)
+                return []
+
+        class Json(Xml):
+            capture_format = base.CAPTURE_JSON
+
+        class Undeclared:
+            name, prefix = "spotbugs", "SB"
+            parse = Xml.parse
+
+        raw = b'log line\n\x1b[31m<?xml version="1.0"?><BugCollection a="[B{">\x1b[0m</BugCollection>'
+        real = it.ADAPTERS["spotbugs"]
+        self.addCleanup(it.ADAPTERS.__setitem__, "spotbugs", real)
+        for adapter in (Xml(), Json(), Undeclared()):
+            it.ADAPTERS["spotbugs"] = adapter
+            self._ingest(raw)
+        as_written, as_json, undeclared = seen
+        self.assertEqual(as_written, raw)
+        # An adapter that says JSON, or says nothing, gets the JSON reading as before.
+        self.assertEqual(as_json, base.json_payload(raw))
+        self.assertEqual(undeclared, as_json)
+        self.assertNotEqual(as_json, raw)
+
+    def test_only_an_adapter_whose_real_output_is_not_json_says_so(self):
+        """Tied to the captured goldens, which are each scanner's real output: the
+        declaration cannot be forgotten for a scanner that writes XML, or made for
+        one that writes JSON."""
+        declared = {name for name, adapter in it.ADAPTERS.items() if not base.reads_json(adapter)}
+        writes_xml = set()
+        for name in it.ADAPTERS:
+            with open(os.path.join(REPO_ROOT, "tests", "goldens", "tool-raw", name + ".raw"),
+                      "rb") as fh:
+                if fh.read(64).lstrip().startswith(b"<"):
+                    writes_xml.add(name)
+        self.assertEqual(writes_xml, {"spotbugs"})
+        self.assertEqual(declared, writes_xml)
+        self.assertEqual(sb.SpotBugsAdapter.capture_format, base.CAPTURE_XML)
+        self.assertTrue(base.reads_json(object()))
+
+    def test_log_lines_before_the_document_are_still_the_adapters_to_leave_off(self):
+        golden = self._with_a_signature(self.MAIN)
+        expected, _disposition, _said = self._ingest(golden)
+        for prefix in (b"ERROR Could not determine local host name\n",
+                       b"ERROR [main] StatusLogger {unknown host}\n\n"):
+            with self.subTest(prefix=prefix):
+                findings, disposition, said = self._ingest(prefix + golden)
+                self.assertEqual((findings, disposition["status"]), (expected, "ok"))
+                self.assertIn("spotbugs: stripped %d bytes of non-XML prefix" % len(prefix), said)
+
+    def test_a_colour_code_inside_the_document_is_not_taken_out(self):
+        """As written means as written. The JSON reading removed the codes from a
+        capture with no bracket in it, which changed the document the scanner wrote."""
+        golden = self._golden()
+        coloured = golden.replace(b"<Project", b"\x1b[31m<Project", 1)
+        self.assertNotEqual(coloured, golden)
+        findings, disposition, _said = self._ingest(coloured)
+        self.assertEqual((findings, disposition["status"]), ([], "failed"))
+        self.assertTrue(disposition["reason"].startswith("unparseable: not well-formed"),
+                        disposition)
+
+    def test_a_json_adapters_capture_is_read_as_it_was(self):
+        """The control: a banner and colour codes before a JSON report are left off."""
+        raw = b'banner\n\x1b[2K\n{"results": []}'
+        findings, disposition, said = self._ingest(raw, tool="osv-scanner")
+        self.assertEqual((findings, disposition["status"]), ([], "empty"))
+        self.assertIn("left off", said)
+
+
 if __name__ == "__main__":
     unittest.main()

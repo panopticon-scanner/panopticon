@@ -53,6 +53,24 @@ ingest_policy_cv: contextvars.ContextVar[dict[str, Any] | None] = (
 COVERAGE_LOST = "coverage_lost"
 
 
+# #3908: what an adapter's capture is. The ingest reads a capture as JSON unless its
+# adapter says otherwise: it leaves off what stands before the first `{` or `[` and
+# takes colour codes out (`json_payload`). That is right for JSON and cuts any other
+# document in two at the first bracket in it. SpotBugs writes XML with each method's
+# JVM signature, where an array type starts with `[` (`([Ljava/lang/String;)V` is
+# every `main`), so one finding in such a method lost the whole scan. An adapter
+# that sets `capture_format = CAPTURE_XML` gets its capture AS WRITTEN, every byte.
+# Said here and on the adapter, never by a scanner's name in the ingest.
+CAPTURE_JSON = "json"
+CAPTURE_XML = "xml"
+
+
+def reads_json(adapter: object) -> bool:
+    """Whether the ingest should hand `adapter` its capture's JSON payload. The
+    default: an adapter that declares nothing reads JSON, as every one did."""
+    return getattr(adapter, "capture_format", CAPTURE_JSON) == CAPTURE_JSON
+
+
 # Adapters may drop results with no actionable location, or synthesize one.
 # Each adapter declares its policy explicitly.
 DROP_IF_NO_LOCATION = False  # default; adapters override if needed

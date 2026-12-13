@@ -428,6 +428,11 @@ an ESC before the JSON that starts no such code (`ESC[]` is not an empty array).
 UTF-16 byte order mark or a NUL byte is not UTF-8 and is handed on untouched: it parses as it
 stands or it fails. A correctly escaped `\u001b` in a string is read as written.
 
+SpotBugs writes XML, not JSON, and its capture is read as written (#3908): nothing is left off
+before a bracket, and no colour code is removed. Read as JSON, the report was cut at the first `[`
+in a method's JVM signature (`([Ljava/lang/String;)V` is every `main`), and the scan was lost. Log
+lines before the XML document are still left off, by the adapter.
+
 A failed capture loses that scanner's coverage, and the run's coverage is not certified. A gate
 that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the threshold)
 and OFF still take precedence, with coverage uncertified in each case.
