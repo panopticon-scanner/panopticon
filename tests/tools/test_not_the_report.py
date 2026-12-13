@@ -306,7 +306,7 @@ class TestTheScannerSaysItDidNotFinish(_Capture):
     def test_errors_keep_the_findings_and_take_certification(self):
         for tool, raw, count in (
                 ("brakeman", self._brakeman(self.ERRORS), 2),
-):
+                ("dependency-check", self._dependency_check([{"exception": {"message": PRIVATE}}]), 1)):
             with self.subTest(tool=tool):
                 expected = len(ADAPTERS[tool].parse(_golden(tool), "g1"))
                 findings, disposition, published = self._published(tool, raw)
@@ -324,7 +324,8 @@ class TestTheScannerSaysItDidNotFinish(_Capture):
 
     def test_no_errors_is_a_whole_scan_as_before(self):
         for tool, raw in (("brakeman", self._brakeman([])), ("brakeman", _clean("brakeman")),
-):
+                          ("dependency-check", self._dependency_check([])),
+                          ("dependency-check", _clean("dependency-check"))):
             with self.subTest(tool=tool):
                 findings, disposition, published = self._published(tool, raw)
                 self.assertNotIn("file_coverage", disposition)
@@ -338,7 +339,9 @@ class TestTheScannerSaysItDidNotFinish(_Capture):
     def test_a_field_of_the_wrong_type_is_refused(self):
         for tool, raw, reason in (
                 ("brakeman", self._brakeman({"n": 1}), "brakeman: expected an array at errors"),
-                ("brakeman", self._brakeman(None), "brakeman: expected an array at errors")):
+                ("brakeman", self._brakeman(None), "brakeman: expected an array at errors"),
+                ("dependency-check", self._dependency_check("x"),
+                 "dependency-check: expected an array at scanInfo.analysisExceptions")):
             with self.subTest(tool=tool, raw=raw[-40:]):
                 _findings, disposition, _published = self._published(tool, raw)
                 self.assertEqual(disposition, {"status": "failed", "findings": 0,

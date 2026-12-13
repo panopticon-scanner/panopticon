@@ -8,6 +8,7 @@ import tempfile
 from scripts import plan_contract
 from .base import (ADVISORY_RECORD, INERT_CUT, _kept_whole, advisory_record, OutputCapExceeded, has_any_file, inert_text,
                    make_finding, normalize_severity, not_the_report, omit_none,
+                   scanner_errors_coverage,
                    parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import read_capped_report, run_tool
 
@@ -355,6 +356,11 @@ class DependencyCheckAdapter:
         return DEFAULT_MANIFEST
 
     def parse(self, raw: bytes, group: str) -> list[dict]:
+        return self.parse_with_file_coverage(raw, group)[0]
+
+    def parse_with_file_coverage(self, raw: bytes, group: str) -> tuple[list[dict], dict | None]:
+        """The findings, and partial coverage when the report carries analysis
+        exceptions (#3910)."""
         data = parse_json_bytes(raw)
         # Resolved ONCE per parse, not per finding: it stats the target root.
         # Every finding this adapter emits therefore shares one locus, so the
@@ -391,7 +397,16 @@ class DependencyCheckAdapter:
                     raise not_the_report(self.name, "could not read %s" % here) from None
                 out.append(finding)
                 n += 1
-        return out
+        # #3910: `scanInfo.analysisExceptions` (10.0.3, `jsonReport.vsl`) is there
+        # only when analysis raised exceptions that were not fatal. The CLI then
+        # writes the report and exits 14 (`App.runScan`), which the runner does
+        # not accept, so a driver run never reaches here with one: it is missing.
+        # A capture handed to `--tools-dir` or a baseline can, and it is partial.
+        scan_info = data.get("scanInfo")
+        exceptions = scan_info.get("analysisExceptions", []) if isinstance(scan_info, dict) else []
+        if not isinstance(exceptions, list):
+            raise not_the_report(self.name, "expected an array at scanInfo.analysisExceptions")
+        return out, scanner_errors_coverage(len(exceptions))
 
     def _finding(self, dep: dict, vuln: dict, n: int, group: str, manifest: str) -> dict:
         included_by = _included_by(dep)
