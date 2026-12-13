@@ -226,7 +226,7 @@ class OsvScannerAdapter:
         coverage = CaptureCoverage()
         out = []
         n = 1
-        for ri, result in enumerate(data["results"]):
+        for ri, result in coverage.each(data["results"]):
             record = "results[%d]" % ri
             result = coverage.object(result, record)
             if result is None:
@@ -241,7 +241,7 @@ class OsvScannerAdapter:
             # that it was reported OUTSIDE the scan mount is recorded beside it.
             outside = path_outside_mount(path)
             packages = coverage.array(result.get("packages"), record + ".packages", path)
-            for pi, pkg_entry in enumerate(packages):
+            for pi, pkg_entry in coverage.each(packages):
                 package_record = record + ".packages[%d]" % pi
                 pkg_entry = coverage.object(pkg_entry, package_record, path)
                 if pkg_entry is None:
@@ -263,7 +263,7 @@ class OsvScannerAdapter:
                             sev_by_id[vid] = max(score, sev_by_id.get(vid, score))
                 vulnerabilities = coverage.array(pkg_entry.get("vulnerabilities"),
                     package_record + ".vulnerabilities", path)
-                for vi, vuln in enumerate(vulnerabilities):
+                for vi, vuln in coverage.each(vulnerabilities):
                     vuln_record = package_record + ".vulnerabilities[%d]" % vi
                     vuln = coverage.object(vuln, vuln_record, path)
                     if vuln is None:

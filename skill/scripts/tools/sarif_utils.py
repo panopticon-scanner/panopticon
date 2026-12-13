@@ -11,7 +11,7 @@ import sys
 from urllib.parse import urlsplit
 
 from scripts.provenance import tool_provenance
-from .base import (ADVISORY_RECORD, AS_WRITTEN, TARGET_MOUNT, SEV_MAP, advisory_record,
+from .base import (ADVISORY_RECORD, AS_WRITTEN, COVERAGE_LOST, TARGET_MOUNT, SEV_MAP, advisory_record,
                    as_written_facts, cvss_bucket, inert_text, new_finding_id)
 
 
@@ -239,6 +239,12 @@ def uri_path(uri):
 _norm_uri = norm_uri
 
 
+#: #3845: a capture's fixed words when it holds malformed records and not one that
+#: could be read. Its `COVERAGE_LOST` fact, so the ingest records the scanner `failed`.
+NOTHING_READABLE = ("%d malformed record(s) and no readable record: nothing in the capture "
+                    "could be read")
+
+
 class CaptureCoverage:
     """Bounded native-record diagnostics using the #2032 file-coverage hook.
 
@@ -246,6 +252,13 @@ class CaptureCoverage:
     scanner's full input tree. A path with any malformed record is partial even
     when its other findings survive. Unlocated records are counted separately;
     a malformed run is not evidence that exactly one source file failed.
+
+    #3845: partial is for a capture in which something was read. A record is
+    READABLE when the adapter read it to its end and found nothing malformed in it,
+    at any depth, whether or not it led to a finding: a result dropped by policy, a
+    package with no advisory, a run with an empty list of results. A capture with
+    malformed records and no readable one is not partial. Nothing in it was read,
+    and `finish` says so in a `COVERAGE_LOST` fact: the scanner is `failed`.
     """
 
     def __init__(self):
@@ -253,7 +266,19 @@ class CaptureCoverage:
         self.failed_paths: set[str] = set()
         self.malformed_records = 0
         self.unlocated_records = 0
+        self.readable_records = 0
         self.records: list[dict] = []
+
+    def each(self, items):
+        """`enumerate(items)`, counting the records that are readable: those during
+        whose reading nothing was recorded malformed, in the record or beneath it.
+        The count is taken when the loop asks for the next record, so it sees all
+        the loop's body did, a `continue` included."""
+        for index, item in enumerate(items):
+            before = self.malformed_records
+            yield index, item
+            if self.malformed_records == before:
+                self.readable_records += 1
 
     def seen(self, path):
         if not isinstance(path, str) or not path:
@@ -291,12 +316,18 @@ class CaptureCoverage:
         return None
 
     def finish(self, tool):
-        if self.malformed_records:
+        nothing_read = bool(self.malformed_records) and not self.readable_records
+        if nothing_read:
+            print("%s: %s" % (tool, NOTHING_READABLE % self.malformed_records), file=sys.stderr)
+        elif self.malformed_records:
             print("%s: partial capture: %d malformed record(s), %d without an "
                   "identifiable source file; usable findings retained" % (
                       tool, self.malformed_records, self.unlocated_records), file=sys.stderr)
         files = sorted(self.failed_paths)
         return {
+            # Present only when nothing was read (#3845): the ingest makes the
+            # scanner `failed` of it, with these words as the reason.
+            **({COVERAGE_LOST: NOTHING_READABLE % self.malformed_records} if nothing_read else {}),
             "status": "partial" if self.malformed_records else "complete",
             "parsed_files": len(self.paths - self.failed_paths),
             "unparsed_files": len(files), "unavailable_files": 0,

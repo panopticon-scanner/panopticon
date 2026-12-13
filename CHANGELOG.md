@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **osv-scanner and roslyn-secguard: a capture in which nothing can be read fails the scanner
+  (#3845).** Since #2105 a malformed record in one of these captures is counted, the readable
+  records beside it are kept, and the report does not certify. When nothing beside it was
+  readable the outcome was the same: the scanner was `empty`, the gate PASS and
+  `security_gate` exited 0, with only certification withheld. A selected scanner wrote output
+  nobody could read, and CI was green.
+  - **At least one malformed record and no readable record: the scanner is `failed`.** The
+    reason is `N malformed record(s) and no readable record: nothing in the capture could be
+    read`. The gate is INCONCLUSIVE, coverage is not certified and `security_gate` exits 2, as
+    for torn JSON and as the shared SARIF adapters have done since #3842. The capture's
+    `file_coverage` facts are kept beside the reason.
+  - **A record is readable when the adapter read it to its end and found nothing malformed in
+    it, at any depth.** It need not lead to a finding: a Roslyn compiler diagnostic dropped by
+    policy, an OSV package with no advisory, and a run with an empty list of results are
+    readable.
+  - **What does not change:** a capture with any readable record is partial as before, with
+    its findings kept. A valid report with no results is `empty`, complete and certified.
+  - **If your CI ran green on such a capture:** it now fails with exit 2. Examples are
+    `{"runs": [null]}`, `{"runs": [{"results": [null]}]}` and `{"results": [null]}`.
 - **bundler-audit: output nobody could read no longer counts as a clean scan (#3862).** The
   adapter's text reader searched a capture for advisory blocks and took everything else for
   nothing. A torn block, an error message, or colour codes and nothing else held no advisory,
