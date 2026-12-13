@@ -284,5 +284,66 @@ class TestTheScannersOwnReportReadsAsItDid(_Capture):
                 self.assertEqual([f["title"] for f in findings], [f["title"] for f in expected])
 
 
+
+class TestTheScannerSaysItDidNotFinish(_Capture):
+    """#3910: Brakeman's `errors` and dependency-check's `analysisExceptions` were
+    never read. A report with them was a whole scan: certified. Its findings are kept
+    now, the run is not certified, and the report says how many errors there were."""
+
+    ERRORS = [{"error": "Could not parse " + PRIVATE, "location": "app/views/x.erb"},
+              {"error": PRIVATE, "location": None}]
+
+    def _brakeman(self, errors):
+        document = json.loads(_golden("brakeman"))
+        document["errors"] = errors
+        return json.dumps(document).encode()
+
+    def _dependency_check(self, exceptions):
+        document = json.loads(_golden("dependency-check"))
+        document["scanInfo"]["analysisExceptions"] = exceptions
+        return json.dumps(document).encode()
+
+    def test_errors_keep_the_findings_and_take_certification(self):
+        for tool, raw, count in (
+                ("brakeman", self._brakeman(self.ERRORS), 2),
+):
+            with self.subTest(tool=tool):
+                expected = len(ADAPTERS[tool].parse(_golden(tool), "g1"))
+                findings, disposition, published = self._published(tool, raw)
+                self.assertEqual((disposition["status"], len(findings)), ("ok", expected))
+                self.assertEqual(disposition["file_coverage"],
+                                 {"status": "partial", "scanner_errors": count, "files": [],
+                                  "files_omitted": 0, "capabilities_unavailable": []})
+                summary = published["summary"]
+                self.assertIs(summary["coverage_certified"], False)
+                self.assertIn("%s reported %d error(s) of its own while it scanned" % (tool, count),
+                              summary["coverage_note"])
+                self.assertNotIn(PRIVATE, json.dumps(published))
+                self.assertEqual(ingest.lost_required_coverage({"selected": [tool]},
+                                                               {tool: disposition}), {})
+
+    def test_no_errors_is_a_whole_scan_as_before(self):
+        for tool, raw in (("brakeman", self._brakeman([])), ("brakeman", _clean("brakeman")),
+):
+            with self.subTest(tool=tool):
+                findings, disposition, published = self._published(tool, raw)
+                self.assertNotIn("file_coverage", disposition)
+                if not findings:
+                    self.assertIs(published["summary"]["coverage_certified"], True)
+
+    def test_a_brakeman_report_with_no_errors_key_is_read_as_having_none(self):
+        _findings, disposition, _published = self._published("brakeman", b'{"warnings": []}')
+        self.assertEqual(disposition, {"status": "empty", "findings": 0})
+
+    def test_a_field_of_the_wrong_type_is_refused(self):
+        for tool, raw, reason in (
+                ("brakeman", self._brakeman({"n": 1}), "brakeman: expected an array at errors"),
+                ("brakeman", self._brakeman(None), "brakeman: expected an array at errors")):
+            with self.subTest(tool=tool, raw=raw[-40:]):
+                _findings, disposition, _published = self._published(tool, raw)
+                self.assertEqual(disposition, {"status": "failed", "findings": 0,
+                                               "reason": "unparseable: " + reason})
+
+
 if __name__ == "__main__":
     unittest.main()

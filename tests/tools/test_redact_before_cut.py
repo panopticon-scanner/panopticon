@@ -1664,7 +1664,7 @@ class TestWhatWasPrintedWithNoRedaction(unittest.TestCase):
         import scripts.tools.brakeman as brakeman
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(err), \
-                mock.patch.object(brakeman.BrakemanAdapter, "parse",
+                mock.patch.object(brakeman.BrakemanAdapter, "parse_with_file_coverage",
                                   side_effect=ValueError("cannot read " + GHP)):
             Path(d, "brakeman.json").write_text(json.dumps({"warnings": []}))
             _findings, dispositions = ingest_tools.ingest_dir_detailed(d, "g1")

@@ -301,6 +301,16 @@ class TestBrakemanAdapter(unittest.TestCase):
             stdout, rc = adapter.invoke("/tmp/fake")
         self.assertEqual(rc, 4)
 
+    def test_invoke_leaves_rc_7_errors_with_no_warning_as_failure(self):
+        # #3910: Brakeman 8.0.6 exits 7 for errors and no warning. That run stays
+        # missing and INCONCLUSIVE; accepting it would turn it into a partial PASS.
+        adapter = br.BrakemanAdapter()
+        fake_run = FakePopen(stdout=b'{"warnings": [], "errors": [{"error": "x"}]}',
+                             stderr=b"", returncode=7)
+        with mock.patch("scripts.tools.exec.subprocess.Popen", return_value=fake_run):
+            _stdout, rc = adapter.invoke("/tmp/fake")
+        self.assertEqual(rc, 7)
+
     def test_new_warning_type_uses_mapped_severity(self):
         # COD-C3B run-7: newly mapped warning types must not silently fall back.
         adapter = br.BrakemanAdapter()

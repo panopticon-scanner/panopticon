@@ -430,6 +430,11 @@ def certify(overall_grade, gate_eligible, fail_on, panels_incomplete, tools_abse
         if dockerfile_unanalyzed:
             gap += ("; %d Dockerfile-like file(s) received no Dockerfile rule analysis"
                     % dockerfile_unanalyzed)
+        # #3910: what a scanner's own report says went wrong, counted per tool.
+        for tool, facts in sorted(tools_file_partial.items()):
+            errors = facts.get("scanner_errors") if isinstance(facts, dict) else None
+            if type(errors) is int and errors > 0:
+                gap += "; %s reported %d error(s) of its own while it scanned" % (tool, errors)
         note = "%s; %s" % (note, gap) if note else gap
     for tool, disclosure in sorted(notification_disclosures.items()):
         gap = "%d %s scanner notification(s)" % (disclosure["count"], tool)
