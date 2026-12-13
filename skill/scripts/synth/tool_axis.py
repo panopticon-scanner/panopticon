@@ -17,6 +17,7 @@ pairs are: layout rule 1 means every reference is a module attribute read at
 CALL time, never a name bound from a half-initialized sibling at import time.
 """
 from dataclasses import dataclass, field
+import errno
 import os
 import sys
 
@@ -103,6 +104,11 @@ class ToolAxis:
     # directory that is there and no run id to bind it. False for a caller that
     # builds the axis itself, which reads as on main.
     run_unbound: bool = False
+    # #3785 (coordinator ruling): this call was given a tools directory that is NOT there.
+    # With a manifest that selected scanners, every selected one is lost coverage, as
+    # the CI gate already has it (`test_missing_tools_dir_fails_coverage`). False for
+    # a caller that builds the axis itself.
+    dir_absent: bool = False
 
     @classmethod
     def manifest_state(cls, args, run_dir):
@@ -117,7 +123,19 @@ class ToolAxis:
         # files, reachable again by leaving something that is not one. `lexists`
         # asks the question this branch means ("is there anything here"), and
         # the bounded reader rejects nonregular files and symlinks with a named reason.
-        if os.path.lexists(tm_path):
+        # #3785: and an `lstat` that fails for any reason but "nothing there" is not
+        # "nothing there". `lexists` answered False on EACCES or EIO, so a manifest
+        # recording a scanner `missing` was skipped and the run certified.
+        try:
+            os.lstat(tm_path)
+            present = True
+        except (FileNotFoundError, NotADirectoryError):
+            present = False
+        except OSError as exc:
+            present = False
+            manifest_invalid = ("tools-manifest.json could not be examined (%s)"
+                                % (errno.errorcode.get(exc.errno or 0) or type(exc).__name__))
+        if present:
             try:
                 tm = artifacts_mod.read_json(tm_path)
             except (OSError, ValueError) as exc:
@@ -162,6 +180,17 @@ class ToolAxis:
                 manifest_invalid = ("tools-manifest.json declares no `selected` "
                                     "list (%s)" % type(manifest.get("selected")).__name__)
                 manifest = None
+            else:
+                # #3785: and every list in it holds tool names. `"missing": [{}]`
+                # ended synthesis in a TypeError (`set()` of a dict), exit 1.
+                for key in ("selected", "produced", "missing", "excluded_scope"):
+                    value = manifest.get(key, [])
+                    if not (isinstance(value, list)
+                            and all(isinstance(name, str) and name for name in value)):
+                        manifest_invalid = ("tools-manifest.json `%s` is not a list of "
+                                            "tool names" % key)
+                        manifest = None
+                        break
         # #3197: never on `--tools-skipped`, whose missing receipt is the operator's
         # `--no-tools`, not a failed read -- or every clean `--no-tools` run de-certifies.
         receipt_required = bool(getattr(args, "run_id", None)
@@ -230,6 +259,8 @@ class ToolAxis:
                    tools_ran=tools_ran, dispositions=dispositions, manifest=manifest,
                    ingested_paths=args.files, manifest_invalid=manifest_invalid,
                    dir_unlistable=unlistable, run_unbound=run_unbound,
+                   dir_absent=bool(tools_dir and listing is not None and listing.missing
+                                   and not getattr(args, "tools_skipped", False)),
                    unbound_outputs=list(unbound_outputs or []),
                    suppressed=suppressed,                     # #1578
                    gated_suppressed=list(gated_suppressed or []),   # #1701
@@ -307,6 +338,16 @@ def tools_produced_from_dispositions(dispositions):
     """
     return {name for name, d in dispositions.items()
             if d.get("status") in ("ok", "empty", "noscan")}
+
+
+def tools_dispatched_from_dispositions(dispositions):
+    """Registered adapters whose scanner ran this run: every one with a disposition,
+    `failed` included (#3785). What the dispatch ledger counts. A scanner whose
+    capture could not be read still cost its run; `tools_produced_from_dispositions`
+    left it out, so `meta.cost` counted two dispatches for three scanners that ran.
+    A file with no registered adapter is not a scanner and is not counted."""
+    return {name for name, d in dispositions.items()
+            if name in ingest_tools.ADAPTERS and isinstance(d, dict) and d.get("status")}
 
 
 def _merged_tallies(tallied, extra):
@@ -437,7 +478,11 @@ def reconcile(plan, tools, resolved, run=None):
         # (--no-tools, or no --tools-dir). With no dispositions to judge
         # usability by, inferring "unusable" from their absence would fail every
         # selected adapter on a run that never ingested.
-        if tools.tools_ran is not None:
+        if tools.tools_ran is not None or tools.dir_absent:
+            # #3785: a tools directory that was given and is not there ingested
+            # nothing, so no disposition is there for any selected scanner, and
+            # each is lost (`absent`). A manifest that selected none loses nothing,
+            # and no directory given at all is still no tool axis.
             lost = ingest_tools.lost_required_coverage(tools.manifest, tools.dispositions or {})
             tools_absent = sorted(set(tools_absent) | set(lost))
             tool_divergence.update(
@@ -473,6 +518,13 @@ def reconcile(plan, tools, resolved, run=None):
     noscan = sorted(name for name, d in (tools.dispositions or {}).items()
                     if isinstance(d, dict) and d.get("status") == "noscan"
                     and name not in network_excluded)
+    # #3785 (coordinator ruling): but never one the manifest itself records as `missing`.
+    # The runner said it produced nothing; a capture under its name that says "0
+    # files scanned" does not turn that into a no-surface target. It used to erase
+    # the recorded loss, and the run certified.
+    recorded_missing = (set(validate_schema_mod.string_list(manifest.get("missing")))
+                        if isinstance(manifest.get("missing"), list) else set())
+    noscan = [name for name in noscan if name not in recorded_missing]
     if noscan:
         tools_absent = [t for t in tools_absent if t not in noscan]
         tool_divergence.update({t: "produced_noscan" for t in noscan})

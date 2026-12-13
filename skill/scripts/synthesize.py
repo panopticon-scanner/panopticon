@@ -579,10 +579,11 @@ def main(argv=None):
                                     # #2962: #2964's check reads the names
                                     # unspelled; every other reader keeps `gj`.
                                     raw_groups=raw_groups)
-    # #1335: SPEND, not coverage -- a no-op scanner still cost a dispatch.
+    # #1335: SPEND, not coverage -- a no-op scanner still cost a dispatch, and so
+    # (#3785) did one whose capture could not be read.
     cost = cost_mod.CostInputs.load(
         run_dir, args.verdicts_dir,
-        tool_axis_mod.tools_produced_from_dispositions(dispositions))
+        tool_axis_mod.tools_dispatched_from_dispositions(dispositions))
     report = report_mod.build_report(report_mod.ReportInputs(
         run=run, findings=fs, plan=plan, tools=tools, cost=cost))
     # #run7 SEC-B2C / #1634: the whole-tree backstop, before any shareable

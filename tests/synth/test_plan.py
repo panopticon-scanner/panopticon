@@ -1033,7 +1033,8 @@ class TestTheToolAxisAsItsCallersBuildIt(unittest.TestCase):
         import dataclasses
         names = [f.name for f in dataclasses.fields(tool_axis_mod.ToolAxis)]
         self.assertEqual(list(self.MAIN_FIELDS), names[:len(self.MAIN_FIELDS)])
-        self.assertEqual(["dir_unlistable", "run_unbound"], names[len(self.MAIN_FIELDS):])
+        self.assertEqual(["dir_unlistable", "run_unbound", "dir_absent"],
+                         names[len(self.MAIN_FIELDS):])
         gated = [{"id": "T-1", "severity": "CRITICAL"}]
         axis = tool_axis_mod.ToolAxis(
             "run", {"bandit"}, {"bandit": {"status": "ok"}}, {"selected": []}, ["f.json"],

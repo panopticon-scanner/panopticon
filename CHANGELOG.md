@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Tool coverage: seven leftovers that could certify, or crash, on damaged state
+  (#3785).** Each needs a hand-edited or older manifest or marker, an I/O fault, or an
+  archive from before the exclusion policy. Any doubt now reads as not certified, with the
+  reason named.
+  - **A tools marker without `outputs`** (`{"ran": false, "crashed": true}`) no longer drops
+    `--tools-dir` from synthesis. Only the `--no-tools` marker is not a scan.
+  - **A misnamed capture is named.** A file that would be a known scanner's capture but for a
+    leading dot or the case of its suffix (`bandit.SARIF`, `.bandit.sarif`) is not read, and
+    is now reported on stderr and as unbound output. An ordinary dotfile stays quiet.
+  - **A tools manifest list that holds anything but tool names** (`"missing": [{}]`) makes the
+    manifest invalid. It ended synthesis in a traceback.
+  - **The dispatch ledger counts a scanner whose capture failed.** It ran.
+  - **The no-scan exemption no longer erases a scanner the manifest records as `missing`.**
+  - **An error examining the tools manifest** (EIO, EACCES) is an invalid manifest, not "no
+    manifest". And when `--tools-dir` names a directory that is not there and the manifest
+    selected scanners, each is lost coverage, as the CI gate already has it. With no
+    manifest, or an empty selection, nothing changes.
+  - **Replay of an archive with no exclusion policy** still leaves tool output out (#3388),
+    and the replayed report is now not certified, with the reason in its coverage note.
 - **A scanner's failure reason is redacted where it is made.** When a capture cannot be read or
   parsed, the first line of the error becomes that scanner's reason in the report and in the
   CI gate's output. It is now redacted before it is stored, so every reader gets the same safe

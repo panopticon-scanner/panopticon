@@ -1501,13 +1501,19 @@ class TestManifestlessCertification(unittest.TestCase):
                                                  extra=self.BOUND,
                                                  manifest=self.BOUND_MANIFEST)
                 check(rc, report)
-        # The control: a directory that is not there is no tool axis, as on main.
+        # A directory that is not there is not unlistable. #3785 (coordinator ruling): with a
+        # manifest that selected a scanner it is still lost coverage, as the CI gate
+        # has it; it was no tool axis, and certified. With no manifest, or an empty
+        # selection, it is still no tool axis
+        # (`test_a_missing_directory_says_nothing_with_an_empty_run_id_too`).
         with tempfile.TemporaryDirectory() as d:
             rc, report, _err = self._run(d, {}, extra=self.BOUND,
                                          manifest=self.BOUND_MANIFEST,
                                          tools_dir=os.path.join(d, "absent"))
         self.assertIsNone(report["meta"]["integrity"]["tools_dir_unlistable"])
-        self.assertEqual({}, report["meta"]["coverage"]["divergence"]["tools"])
+        self.assertEqual({"bandit": "requested_absent"},
+                         report["meta"]["coverage"]["divergence"]["tools"])
+        self.assertEqual(("INCONCLUSIVE", 2), (report["summary"]["gate"], rc))
 
     def test_the_reason_names_the_directory_redacted_bounded_and_on_one_line(self):
         import scripts.synth.tool_axis as tool_axis

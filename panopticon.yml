@@ -733,6 +733,7 @@ groups:
       - tests/test_unpinned_requirements.py   # #3749, beside it for the same reason
       - tests/test_letter_out.py              # #3672: what the terminal and the page show
       - tests/test_replay_report.py
+      - tests/test_tool_coverage_leftovers.py
       - tests/test_compare_runs.py
       - tests/test_matrix_stability.py
       - tests/test_matrix_effect.py

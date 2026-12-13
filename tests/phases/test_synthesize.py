@@ -862,6 +862,18 @@ class TestSynthesizePhase(unittest.TestCase):
             synthesize.synthesize_execute(self.root, self.manifest)
         self.assertIn("--tools-dir", run.call_args[0][0])
 
+    def test_tools_dir_added_for_any_scan_marker_without_outputs(self):
+        # #3785: an older or edited marker with no `outputs` key still records a scan
+        # that was attempted. It used to drop `--tools-dir`, and a torn capture of a
+        # selected scanner certified. Only the `--no-tools` marker is not a scan.
+        for marker in ({"ran": False, "crashed": True, "run_id": "R"},
+                       {"ran": False, "skipped": True, "run_id": "R", "note": "docker unavailable"},
+                       {"ran": False, "run_id": "R"}):
+            with self.subTest(marker=marker):
+                self.assertIn("--tools-dir", self._cmd_for(marker, tools=True))
+        no_tools = {"ran": False, "skipped": True, "run_id": "R", "note": tools_phase.NO_TOOLS_NOTE}
+        self.assertNotIn("--tools-dir", self._cmd_for(no_tools, tools=True))
+
     def _cmd_for(self, marker, tools):
         runio._write_json(runio._pano(self.root, "tools-ran.json"), marker)
         manifest = dict(self.manifest, flags=dict(self.manifest.get("flags") or {}, tools=tools))
