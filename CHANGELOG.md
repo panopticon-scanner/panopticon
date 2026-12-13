@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A scanner's failure reason is redacted where it is made.** When a capture cannot be read or
+  parsed, the first line of the error becomes that scanner's reason in the report and in the
+  CI gate's output. It is now redacted before it is stored, so every reader gets the same safe
+  text. The CI gate also redacts its other lines that can repeat text from a capture or a
+  directory: an unreadable manifest, an unusable baseline, and its list of lost coverage.
 - **What four scanners say about their own run is read (#3910).**
   - **Brakeman: a Rails app with a file Brakeman cannot parse is no longer certified.**
     Brakeman lists in `errors` each Ruby file or template it could not parse, and each
