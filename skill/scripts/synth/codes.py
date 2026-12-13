@@ -311,7 +311,16 @@ def apply_verdict_quality(findings, matched, bundle):
                       % (f.get("id") or "?", requested, applied, f.get("code") or "?",
                          "severity_range" if within != requested
                          else "domain ceiling (#3754)"), file=sys.stderr)
-            cur = _SEV_ORDINAL.get(f.get("severity"), 0)
+            # #3867: the direction the REVIEWER moved it. Under a docs tree the
+            # severity is the policy's INFO by now, which counted as the reviewer
+            # lowering it, a raise included; what was written is on the record the
+            # policy left (`doc_policy.downgraded_from`; none when INFO was written).
+            moved = f.get("severity")
+            if findings_mod.governed_by_doc_policy(f):
+                record = f.get("doc_policy")
+                if isinstance(record, dict) and record.get("downgraded_from"):
+                    moved = record["downgraded_from"]
+            cur = _SEV_ORDINAL.get(moved, 0)
             base = _SEV_ORDINAL.get(default, cur)
             if cur > base:
                 ov_up += 1
