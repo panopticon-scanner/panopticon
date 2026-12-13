@@ -473,6 +473,7 @@ def restore_confirmed(fs, findings, queue, holders=None, owed=None, published=No
             queue.append(_returning_entry(
                 member, fp, queue, taken, None if bundle is corroborate_mod.LOAD else bundle))
         _part_the_pair(survivor, absorbed, back)
+        _stand_in_for_the_merged(survivor, owns, back, levels)
         # #3786: a member that comes back brings its own lines, so whoever carried
         # them for it gives them up and one hit is not shown on two rows.
         corroborate_mod.return_carried(survivor, absorbed, back)
@@ -554,6 +555,34 @@ def _claim_key(finding, verdict):
         return None
     word = str(verdict.get("verdict", "")).upper() if isinstance(verdict, dict) else None
     return str(finding["id"]), word
+
+
+def _stand_in_for_the_merged(survivor, owns, back, levels):
+    """Leave on `survivor` what each CONFIRMED member that stays merged under it counts
+    as in a group's panel grade (#3734 item 1, `grading.MERGED_CONFIRMED`).
+
+    A group's panel grade read the rows: each by its own `_group`, or by its file for
+    a finding of no group. A confirmed finding merged under another cell's row was in
+    that cell's grade and not its own, so a cell whose claim won the merge moved
+    another cell's confirmed finding out of that cell's grade and into its own. The
+    gate, certification and health read the rows and did not move. Each member counts
+    in its own group, in its own panel, at the severity it is published at
+    (`levels`, its rank), or as claimed when the run gave no `Published`."""
+    returned = {id(member) for member in back}
+    stand_ins = []
+    for member, _fp, own in owns:
+        if id(member) in returned or not _confirmed(own):
+            continue
+        rank = levels.get(id(member))
+        stand_ins.append({
+            "_group": member.get("_group"),
+            "file": (member.get("location") or {}).get("file")
+            if isinstance(member.get("location"), dict) else None,
+            "panel": member.get("panel") if member.get("panel") in evidence_mod.PANELS else "code",
+            "severity": (evidence_mod.SEV_ORDER[rank] if isinstance(rank, int)
+                         and 0 <= rank < len(evidence_mod.SEV_ORDER) else member.get("severity"))})
+    if stand_ins:
+        survivor[grading_mod.MERGED_CONFIRMED] = stand_ins
 
 
 def _part_the_pair(survivor, absorbed, back):

@@ -19,6 +19,14 @@
   - **A tie between a claim and a scanner finding at one line goes to the claim, in any order.**
     It went to the one loaded first: the claim in the driver's order, the scanner finding in
     another. Ties between two claims are unchanged.
+- **#3734 C: a confirmed finding counts in its own group's panel grade, whichever row the merge
+  kept.** When findings merged at one line, the surviving row's group and panel decided which
+  group's panel grade counted them. A claim of another cell that won the merge took a confirmed
+  finding out of its own group's grade (A where it was D) and into its own. Each confirmed finding
+  that stays merged now also counts in its own group and panel, at its own published severity; a
+  scanner finding in the group whose files hold it. The gate, certification, health and headline
+  letter read the rows, and do not change. The cell-removal property now checks that no group's
+  panel grade is better with another cell present.
 - **#3734 B (#3742's leftover): the cell-removal property makes no exemption for a scanner
   finding.** Now that every scanner finding is asked, the property asserts it and compares the
   owed count, the gate, the certification, the weight and the letter with no exemption. The one

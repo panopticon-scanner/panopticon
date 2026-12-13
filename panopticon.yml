@@ -746,6 +746,7 @@ groups:
       - tests/synth/test_doc_tree_downgrade.py
       # #3734: an absorbed scanner finding's queue entry and its row. Same cap.
       - tests/synth/test_absorbed_scanner_findings.py
+      - tests/synth/test_group_grades.py         # #3734 item 1, beside it
     Synth:
       # Includes synth/artifacts.py and tests/synth/test_artifacts.py (bounded run reads).
       match:

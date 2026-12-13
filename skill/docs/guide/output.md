@@ -51,7 +51,9 @@ The terminal and the page say it in the headline's block, after the lines that s
 score holds at all: `**Unconfirmed:** 1 CRITICAL: health 41.0 / 100 if confirmed`. The letter it
 also carries stays in the JSON, as the letter does (#3672).
 Per-group panel grades are already the max-severity rollup of the group's own gate-eligible
-findings, so they need no cap.
+findings, so they need no cap. A group's own findings include those merged under another group's
+row: each confirmed finding counts in its own group and panel, at the severity it is published at,
+whichever row the merge kept (#3734). A scanner finding counts in the group whose files hold it.
 When `meta.coverage.resume` shows pending work in either phase, the terminal summary also
 prints a `**Resume:**` line (fan-out/verify done vs. total) directly under the Health/Risk/Gate line; a
 fully-complete or resume-absent run prints no such line, so a resumed run never reads as a fresh
