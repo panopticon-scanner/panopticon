@@ -1220,22 +1220,24 @@ class TestADiscardedSurvivorGivesBackItsMembers(unittest.TestCase):
                 self.assertNotIn("reinforced", decoy)
 
     def test_a_tool_finding_that_stays_merged_is_one_issue_with_its_survivor(self):
-        """The queue is built on the merged list, so no advisor is ever asked about a tool
-        finding merged into an agent claim: the claim's advisor answers for the one issue.
-        It owes nothing while it stays merged, under a CONFIRMED claim or one that is
-        itself unanswered."""
-        for said, unanswered, tools in (("CONFIRMED", 0, 0), (None, 1, 1)):
-            with self.subTest(said=said):
-                report = self._report([(_agentic(fid="AG-S", sev="CRITICAL", title="claim"), said),
-                                       (self._tool(), None)])
-                self.assertEqual(["claim"], [title for title, _where, _status in self._fates(report)])
+        """#3734: a tool finding merged into an agent claim is asked about alone, under
+        its own id. The two stay one issue, `reinforced`, only when both are CONFIRMED.
+        Under a CONFIRMED claim with no answer of its own it is published apart, and
+        owed; under a claim that is itself unanswered, both are owed."""
+        claim = _agentic(fid="AG-S", sev="CRITICAL", title="claim")
+        for said, tool_said, titles, unanswered, tools, certified in (
+                ("CONFIRMED", "CONFIRMED", ["claim"], 0, 0, True),
+                ("CONFIRMED", None, ["claim", "tool"], 1, 1, False),
+                (None, None, ["claim"], 2, 1, False)):
+            with self.subTest(said=said, tool_said=tool_said):
+                # (By queue id: a cell's bundle never answers for a scanner finding.)
+                report = self._report([(claim, said), (self._tool(), tool_said)], by_id=False)
+                self.assertEqual(titles, [title for title, _where, _status in self._fates(report)])
                 self.assertEqual(unanswered, report["meta"]["coverage"]["verdicts"]["unanswered"])
                 axis = report["meta"]["coverage"]["tool_axis"]
                 self.assertEqual((1, tools), (axis["queued"], axis["unanswered"]))
-                self.assertTrue(report["findings"][0]["reinforced"])
-        self.assertTrue(self._report([(_agentic(fid="AG-S", sev="CRITICAL", title="claim"),
-                                       "CONFIRMED"), (self._tool(), None)]
-                                     )["summary"]["coverage_certified"])
+                self.assertEqual(len(titles) == 1, bool(report["findings"][0].get("reinforced")))
+                self.assertEqual(certified, report["summary"]["coverage_certified"])
 
     def test_an_agent_claim_is_owed_whatever_it_is_merged_under(self):
         """P1. Its cell's advisors are handed every claim of the cell, merged or not.
@@ -1309,30 +1311,22 @@ class TestADiscardedSurvivorGivesBackItsMembers(unittest.TestCase):
                     self.assertEqual(3, len(apart["findings"]) + len(apart["discarded_claims"]))
                     self.assertEqual(self._verdict_of(apart), self._verdict_of(merged))
 
-    def test_a_merged_tool_finding_is_the_one_thing_merging_changes(self):
-        """The same for an agent claim and a tool finding. The exception is the merged
-        tool finding with no verdict, which owes nothing while it is merged: apart, it
-        is one more unanswered tool finding."""
+    def test_merging_an_agent_claim_and_a_tool_finding_changes_nothing(self):
+        """The same for an agent claim and a tool finding. Until #3734 a merged tool
+        finding with no verdict was the exception: nobody was asked about it, and it
+        owed nothing while it was merged. It is asked about alone now, and owes what it
+        owes apart."""
         for agent_sev, tool_sev in (("CRITICAL", "HIGH"), ("HIGH", "CRITICAL")):
-            for said in itertools.product(self.WORDS, repeat=2):
-                with self.subTest(agent=agent_sev, tool=tool_sev, said=said):
+            for said, by_id in itertools.product(itertools.product(self.WORDS, repeat=2),
+                                                 (True, False)):
+                with self.subTest(agent=agent_sev, tool=tool_sev, said=said, by_id=by_id):
                     def pair(tool_line):
                         return [(_agentic(fid="AG-1", sev=agent_sev, title="agent"), said[0]),
                                 (self._tool(sev=tool_sev,
                                             location={"file": "app.py", "line_start": tool_line}),
                                  said[1])]
-                    merged, apart = self._report(pair(10)), self._report(pair(20))
-                    titles = [title for title, _where, _status in self._fates(merged)]
-                    if "tool" in titles or said[1] is not None:
-                        self.assertEqual(self._verdict_of(apart), self._verdict_of(merged))
-                    else:       # merged under the agent claim, and nobody was asked about it
-                        self.assertEqual(["agent"], titles)
-                        self.assertIn(said[0], ("CONFIRMED", None))
-                        owed = "1 tool finding unanswered by its advisor"
-                        self.assertIn(owed, apart["summary"]["grade_shortfalls"])
-                        self.assertEqual(
-                            [r for r in apart["summary"]["grade_shortfalls"] if r != owed],
-                            merged["summary"]["grade_shortfalls"])
+                    merged, apart = self._report(pair(10), by_id), self._report(pair(20), by_id)
+                    self.assertEqual(self._verdict_of(apart), self._verdict_of(merged))
 
     def _one_fate_each(self, pairs, by_id):
         """The invariant (P3). Every loaded finding is in `findings`, or in
@@ -1483,10 +1477,14 @@ class TestAClaimGivesBackTheScannerLinesItCarried(unittest.TestCase):
 
     def test_a_claim_whose_scanner_member_stays_merged_still_carries_its_lines(self):
         """The carry is why those lines are in the report at all when the member does
-        not come back: under a CONFIRMED claim, and under one nobody answered for."""
+        not come back: under a CONFIRMED claim, the scanner finding CONFIRMED by its own
+        advisor (#3734), and under a claim nobody answered for, with no answer for it."""
         for word, status in (("CONFIRMED", "tool_confirmed"), (None, "tool_reported")):
             with self.subTest(word=word):
-                report = self._report([(self._claim(), word)] + self._hits())
+                # The aggregated finding is the first hit's, asked under its queue id.
+                hits = self._hits()
+                hits[0] = (hits[0][0], word)
+                report = self._report([(self._claim(), word)] + hits, by_id=False)
                 self.assertEqual([], self._rows(report, "tool"))
                 ((where, claim),) = self._rows(report, "claim")
                 self.assertEqual(("findings", status, list(self.LINES), 3), (

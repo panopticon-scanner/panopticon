@@ -1602,21 +1602,29 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         self.assertEqual({"id": self.ids["the claim"], "weight": 50},
                          report["findings"][0]["weight_from"])
 
-    def test_an_absorbed_scanner_finding_weighs_with_the_confirmed_claim_over_it(self):
-        """No advisor is asked about a scanner finding that a claim absorbed: the verify
-        queue is built on the merged list. Alone, asked and CONFIRMED, a HIGH with a
-        40-line hit weighs 1,000. Under a one-line CONFIRMED claim the pair was
-        confirmed as one (the row is `tool_confirmed`), and weighs the same. Weighed
-        on its own missing verdict it weighed nothing, and the group 25."""
+    def test_an_absorbed_scanner_finding_is_weighed_on_its_own_answer(self):
+        """#3734: a scanner finding that a claim absorbed is asked about alone. Alone,
+        asked and CONFIRMED, a HIGH with a 40-line hit weighs 1,000. Under a one-line
+        CONFIRMED claim, CONFIRMED by its own advisor too, the pair is one issue
+        (`tool_confirmed`) and weighs the same. With no answer of its own it is not
+        weighed as confirmed: it is published apart, and the run owes its answer.
+        (It was weighed as confirmed under the claim when nobody could be asked.)"""
         hits = [self.hit(10, end=49)]
         alone = self.report_of({}, hits=hits)
         self.assertEqual(1000, alone["summary"]["health"]["weighted_defect"])
         claim_ = self.at("b.py", "the claim", 10, confidence="CERTAIN")
-        report = self.report_of({"g1": [(claim_, "CONFIRMED")]}, hits=hits, hits_say=None)
+        report = self.report_of({"g1": [(claim_, "CONFIRMED")]}, hits=hits)
         row, = report["findings"]
         self.assertEqual(("the claim", "tool_confirmed", {"id": "TL-1", "weight": 1000}),
                          (row["description"], row["evidence"]["status"], row["weight_from"]))
         self.assertEqual(alone["summary"]["health"], report["summary"]["health"])
+        unanswered = self.report_of({"g1": [(claim_, "CONFIRMED")]}, hits=hits, hits_say=None)
+        self.assertEqual([("the claim", "advisor_confirmed"), ("the scanner's", "tool_reported")],
+                         sorted((f["description"], f["evidence"]["status"])
+                                for f in unanswered["findings"]))
+        self.assertEqual(25, unanswered["summary"]["health"]["weighted_defect"])
+        self.assertEqual(("FAIL", False), (unanswered["summary"]["gate"],
+                                           unanswered["summary"]["coverage_certified"]))
 
     def test_under_a_claim_that_is_not_confirmed_it_does_not_count_as_confirmed(self):
         """The other direction: an unsure, silent or dismissed claim confirms nothing.
@@ -1646,49 +1654,52 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
 
     def test_a_third_claim_that_wins_the_merge_and_says_nothing_does_not_uncover_it(self):
         """A scanner finding that names no rule shares the claims' bucket. Beside one
-        CONFIRMED claim it weighs as confirmed. A hostile CRITICAL at the line, with no
-        verdict, wins the merge: the confirmed claim comes back, the scanner finding
-        stays under the silent one, and any CONFIRMED finding of the group still covers
-        it. Covered by the survivor alone, the group fell from 1,000 to 25."""
+        CONFIRMED claim, CONFIRMED by its own advisor, it weighs as confirmed. A hostile
+        CRITICAL at the line, with no verdict, wins the merge: the confirmed claim
+        comes back, and so does the scanner finding, on its own answer (#3734). Covered
+        by the survivor alone, the group fell from 1,000 to 25."""
         ruleless = self.hit(10, end=49, category="authz")
         ruleless["tool_evidence"] = {"tool": "semgrep"}
         mine = (self.at("b.py", "the claim", 10), "CONFIRMED")
-        silent = self.report_of({"g2": [mine]}, hits=[ruleless], hits_say=None)
+        silent = self.report_of({"g2": [mine]}, hits=[ruleless])
         self.assertEqual(1000, silent["summary"]["health"]["weighted_defect"])
         spoiler = self.at("b.py", "the spoiler", 10, severity="CRITICAL", title="third",
                           confidence="CERTAIN")
-        report = self.report_of({"g2": [mine], "g1": [(spoiler, None)]}, hits=[ruleless],
-                                hits_say=None)
-        self.assertEqual(["the claim", "the spoiler"],
+        report = self.report_of({"g2": [mine], "g1": [(spoiler, None)]}, hits=[ruleless])
+        self.assertEqual(["the claim", "the scanner's", "the spoiler"],
                          sorted(f["description"] for f in report["findings"]))
         self.assertEqual(1000, report["summary"]["health"]["weighted_defect"])
 
-    def test_a_claim_of_the_scanner_findings_category_takes_it_from_a_confirmed_pair(self):
+    def test_a_claim_of_the_scanner_findings_category_takes_nothing_from_a_confirmed_pair(self):
         """The review seat's case. A scanner HIGH that names no rule, over lines 300 to
         349, category authz, is a pair with `g2`'s one-line CONFIRMED HIGH of another
-        category: confirmed as one, 1,250. `g1` files a CRITICAL authz claim at the
-        line and says nothing: three findings, no pair, and the scanner finding shares
-        that claim's bucket. Nobody was asked about it in either run. With `g1` it has
-        no confirmed claim over it and weighs nothing, and that run is closed."""
+        category, and its own advisor CONFIRMS it: 1,250. `g1` files a CRITICAL authz
+        claim at the line and says nothing: three findings, no pair, and the scanner
+        finding shares that claim's bucket. Until #3734 nobody was asked about it, and
+        with `g1` it weighed nothing: 25. Asked alone, it comes back on its own answer
+        and weighs what it does alone. With three findings there is no pair, so it and
+        the claim of the other category are two rows (1,250 + 25), not one group: the
+        cell that was added makes the run stricter, never laxer. The silent claim is
+        owed its answer."""
         ruleless = self.hit(300, end=349, category="authz")
         ruleless["tool_evidence"] = {"tool": "semgrep"}
         mine = (self.at("b.py", "the claim", 300, category="other"), "CONFIRMED")
-        silent = self.report_of({"g2": [mine]}, hits=[ruleless], hits_say=None)
+        silent = self.report_of({"g2": [mine]}, hits=[ruleless])
         self.assertEqual(("FAIL", True, 1250), (
             silent["summary"]["gate"], silent["summary"]["coverage_certified"],
             silent["summary"]["health"]["weighted_defect"]))
         taker = self.at("b.py", "the taker", 300, severity="CRITICAL", title="third",
                         confidence="CERTAIN")
-        report = self.report_of({"g2": [mine], "g1": [(taker, None)]}, hits=[ruleless],
-                                hits_say=None)
+        report = self.report_of({"g2": [mine], "g1": [(taker, None)]}, hits=[ruleless])
         summary = report["summary"]
-        self.assertEqual(25, summary["health"]["weighted_defect"])
+        self.assertEqual(1275, summary["health"]["weighted_defect"])
         self.assertEqual(("FAIL", False, None), (
             summary["gate"], summary["coverage_certified"], summary["overall_grade"]))
         self.assertTrue([reason for reason in summary["grade_shortfalls"]
                          if "unanswered" in reason], summary["grade_shortfalls"])
         self.assertEqual([("the claim", "HIGH", "advisor_confirmed", 300, 300),
-                          ("the taker", "CRITICAL", "tool_reported", 300, 300)],
+                          ("the scanner's", "HIGH", "tool_confirmed", 300, 349),
+                          ("the taker", "CRITICAL", "unverified", 300, 300)],
                          self.spans(report, "the claim", "the taker", "the scanner's"))
 
     def test_a_reviewer_cannot_write_the_controllers_weight_and_severity_fields(self):
@@ -2099,8 +2110,8 @@ class TestRemovingACellNeverMakesTheRunStricter(_Verdicts):
                 loaded.append(copy.deepcopy(self.second_hit))
             # The tool advisor is asked about the scanner findings in the verify queue,
             # which is built on the merged list before any verdict exists
-            # (`verify_tools._tool_verify_queue`). A scanner finding that a claim
-            # absorbed is not in it, so in that run it has no verdict at all.
+            # (`verify_tools._tool_verify_queue`). Since #3734 a scanner finding that a
+            # claim absorbed is in it too, under its own id.
             merged, _integration = corroborate_mod.prepare_for_queue(copy.deepcopy(loaded))
             queue, _cut = evidence_mod.build_verify_queue(merged, None)
             self.tool_asked = any(evidence_mod.is_tool_sourced(entry["finding"]) for entry in queue)

@@ -181,20 +181,21 @@ claim that was owed an answer and has none is one unanswered finding whatever it
 and so is a claim that
 another cell confirmed when its own cell was asked and said nothing (the claim is reported
 confirmed, and the run is not certified). One claim held by several cells counts once. A tool
-finding merged into an agent claim is the exception: no advisor is asked about it while it is
-merged, so it owes nothing until it is reported by itself.
+finding merged into an agent claim is asked about by its own advisor, as it would be alone
+(#3734), and owes that answer; one merged into another tool finding is asked about with it.
 What comes back out of a merge as its own finding: a CONFIRMED finding, unless the one it is
 merged under is CONFIRMED too; under a REJECTED finding, which goes to `discarded_claims`,
 everything not itself REJECTED; a finding that is owed an answer and has none, unless the one it
-is merged under is CONFIRMED or is itself owed and unanswered; and any finding not itself REJECTED
-whose row ends at a lower severity than its own (#3727, above). Anything else stays merged under a
-finding that is in the report.
+is merged under is CONFIRMED or is itself owed and unanswered; a tool finding under a CONFIRMED
+claim that its own advisor did not confirm (#3734: the two are one `reinforced` issue only when
+both are confirmed); and any finding not itself REJECTED whose row ends at a lower severity than
+its own (#3727, above). Anything else stays merged under a finding that is in the report.
 **What a merge weighs (#3731).** `summary.health.weighted_defect` adds each counted finding's
 severity weight times the lines it spans. The findings merged at one line are one merge group, and
 a group is counted once, at the heaviest of its findings that count for the gate on their own:
-confirmed by its own cell's verdict (any finding not REJECTED under `--gate-unverified`), or a
-scanner finding that a CONFIRMED claim absorbed, which no advisor is asked about and which is
-confirmed with the pair. The weight is one finding's own, the severity it is published at times
+confirmed by its own verdict (any finding not REJECTED under `--gate-unverified`); a scanner
+finding that a claim absorbed is weighed on its own advisor's answer, as it would be alone (#3734).
+The weight is one finding's own, the severity it is published at times
 its own lines; nothing is mixed, and no row's range or severity changes. A row carries
 `weight_from` (the finding's id and weight) when the group's weight is not its own, and the
 group's other counted rows carry `weight_with`, the id of the row that does. So a one-line claim

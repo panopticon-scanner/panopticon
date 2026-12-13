@@ -152,6 +152,17 @@ class LiftTest(_Tree):
         self.assertIn(verify_tools._LIFTED, entry["prompt"])
         self.assertEqual(2, self._attempts())           # charged to the item's own budget
 
+    def test_a_finding_located_outside_the_mount_is_owed_no_lift(self):
+        # #3772 (C6): such a finding is granted no files in any round, so a second
+        # launch is a paid call that could learn nothing. The control, the same finding
+        # inside the mount, is owed its lift.
+        self._spent(1)
+        self._verdict(missing=[self._abs("driver/caller.py")])
+        inside = self._child()
+        outside = dict(inside, tool_evidence={"rule_id": "R1", "uri_base": "outside"})
+        self.assertIsNotNone(verify_tools._lift_owed(self.root, QID, inside))
+        self.assertIsNone(verify_tools._lift_owed(self.root, QID, outside))
+
     def test_the_lift_is_owed_once(self):
         self._spent(2)
         self._verdict(missing=[self._abs("driver/caller.py")])

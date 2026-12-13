@@ -135,8 +135,6 @@ ADVISORIES = {"alpha-dep": ("1.0.0", ("RUSTSEC-2099-0001", "RUSTSEC-2099-0002",
 #: are one issue seen twice: the tool finding that is merged with an agent finding.
 SEMGREP = (("rule-merged", "src/app.py", 5), ("rule-alone", "src/app.py", 58),
            ("rule-refuted", "lib/util.py", 58))
-#: The advisor that answers for `rule-merged`: once merged, the claim has no advisor of its own.
-MERGED_ADVISOR = "verify-app-SEC-primary"
 REFUTED_CLAIM = "refuted claim"
 REFUTED_RULE = "rule-refuted"
 UNSURE_ADVISORY = "RUSTSEC-2099-0005"

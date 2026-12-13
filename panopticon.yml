@@ -744,6 +744,8 @@ groups:
       # #3863: what a report publishes, and gates, for a finding under a doc tree.
       # `Reporting:Synth` reached its 48-file cap when #3864 merged.
       - tests/synth/test_doc_tree_downgrade.py
+      # #3734: an absorbed scanner finding's queue entry and its row. Same cap.
+      - tests/synth/test_absorbed_scanner_findings.py
     Synth:
       # Includes synth/artifacts.py and tests/synth/test_artifacts.py (bounded run reads).
       match:
