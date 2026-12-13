@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **What four scanners say about their own run is read (#3910).**
+  - **Brakeman: a Rails app with a file Brakeman cannot parse is no longer certified.**
+    Brakeman lists in `errors` each Ruby file or template it could not parse, and each
+    exception it met while processing a file or running a check. The list was never read, so
+    such a report was a whole scan. Its findings are kept, its coverage is partial, and the
+    coverage note says `brakeman reported N error(s) of its own while it scanned`. The
+    entries themselves are not shown; to see which files, run `brakeman` on the same tree and
+    read the Errors section of its report. A run with errors and no warning exits 7 and is
+    recorded missing, as before:
+    INCONCLUSIVE. Neither is certified.
+  - **dependency-check:** a report with `scanInfo.analysisExceptions` is partial in the same
+    way. dependency-check exits 14 when it writes one, and a driver run records that as
+    missing, so this changes only a capture you hand to `--tools-dir` or a baseline.
+  - **cargo-audit:** a report whose `found` or `count` disagrees with its list fails.
+    cargo-audit builds both from the list, so `count: 3` beside an empty list is a report cut
+    short. One that leaves them out is read by its list, as before.
+  - **roslyn-secguard:** a log with no run, or a run with no `results`, is no longer a valid
+    empty capture. The pinned scanner always writes one run and its `results` array. With
+    nothing else readable in the capture, the scanner fails (#3845).
 - **SARIF: a log with no run, or a run with no results, is no longer a clean scan (#3906).**
   For the scanners on the shared SARIF converter (bandit, gitleaks, gosec, semgrep, trivy),
   `{"runs": []}` and a run with no `results` key read as a scan that found nothing: `empty`,

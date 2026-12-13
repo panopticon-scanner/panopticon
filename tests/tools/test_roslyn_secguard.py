@@ -225,11 +225,27 @@ class TestRoslynSecGuardAdapter(unittest.TestCase):
                        {"ruleId": "SCS0002"}, {"ruleId": "SCS0002", "locations": None},
                        {"ruleId": "SCS0002", "locations": []}):
             with self.subTest(result=result):
-                raw = json.dumps({"runs": [{"results": [result]}, {}]}).encode()
+                raw = json.dumps({"runs": [{"results": [result]}, {"results": []}]}).encode()
                 findings, facts = rs.RoslynSecGuardAdapter().parse_with_file_coverage(raw, "g1")
                 self.assertEqual(findings, [])
                 self.assertEqual(facts["status"], "complete")
                 self.assertEqual(facts["malformed_records"], 0)
+
+    def test_a_log_with_no_run_or_a_run_with_no_results_is_not_a_clean_scan(self):
+        # #3910: DotnetariumSCS 1.1.0 writes one run with a `results` array into every
+        # log (`SarifV2ErrorLogger`). Both used to be valid empty captures (#2105).
+        adapter = rs.RoslynSecGuardAdapter()
+        with self.assertRaisesRegex(ValueError, "^roslyn-secguard: expected at least one run$"):
+            adapter.parse_with_file_coverage(b'{"runs": []}', "g1")
+        for runs in ([{}], [{"tool": {"driver": {"name": "DotnetariumSCS"}}}]):
+            with self.subTest(runs=runs):
+                _findings, facts = adapter.parse_with_file_coverage(
+                    json.dumps({"runs": runs}).encode(), "g1")
+                self.assertEqual((facts["malformed_records"], facts["records"]),
+                                 (1, [{"record": "runs[0].results", "reason": "expected_array"}]))
+                self.assertIn("coverage_lost", facts)
+        _findings, facts = adapter.parse_with_file_coverage(b'{"runs": [{"results": []}]}', "g1")
+        self.assertEqual((facts["status"], facts["malformed_records"]), ("complete", 0))
 
     def test_parse_string_message(self):
         findings = rs.RoslynSecGuardAdapter().parse(ROSLYN_SAMPLE_STRING_MESSAGE, "g1")

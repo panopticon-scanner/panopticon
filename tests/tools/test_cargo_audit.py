@@ -114,6 +114,38 @@ class TestCargoAuditAdapter(unittest.TestCase):
         findings = ca.CargoAuditAdapter().parse(b'{"vulnerabilities": {"list": []}}', "g1")
         self.assertEqual(findings, [])
 
+    def test_found_and_count_that_disagree_with_the_list_are_refused(self):
+        # #3910: cargo-audit builds both from `list`. A report where they disagree
+        # contradicts itself, and read the list alone it could be a torn report.
+        entry = {"advisory": {"id": "RUSTSEC-2099-0001"}, "package": {"name": "x"}}
+        found = "^cargo-audit: vulnerabilities.found disagrees with vulnerabilities.list$"
+        count = "^cargo-audit: vulnerabilities.count disagrees with vulnerabilities.list$"
+        for label, vulnerabilities, refusal in (
+                ("count above an empty list", {"found": True, "count": 3, "list": []}, found),
+                ("count above an empty list, found agreeing", {"found": False, "count": 3, "list": []}, count),
+                ("found, nothing listed", {"found": True, "list": []}, found),
+                ("not found, one listed", {"found": False, "count": 1, "list": [entry]}, found),
+                ("found as a string", {"found": "true", "count": 1, "list": [entry]}, found),
+                ("found as a number", {"found": 1, "count": 1, "list": [entry]}, found),
+                ("count too low", {"found": True, "count": 0, "list": [entry]}, count),
+                ("count too high", {"found": True, "count": 2, "list": [entry]}, count),
+                ("count as a string", {"found": True, "count": "1", "list": [entry]}, count),
+                ("count as a boolean", {"found": True, "count": True, "list": [entry]}, count),
+                ("count null", {"found": False, "count": None, "list": []}, count)):
+            with self.subTest(label):
+                raw = json.dumps({"vulnerabilities": vulnerabilities}).encode()
+                with self.assertRaisesRegex(ValueError, refusal):
+                    ca.CargoAuditAdapter().parse(raw, "g1")
+        for label, vulnerabilities, n in (
+                ("clean", {"found": False, "count": 0, "list": []}, 0),
+                ("one", {"found": True, "count": 1, "list": [entry]}, 1),
+                ("neither written", {"list": [entry]}, 1),
+                ("only count", {"count": 1, "list": [entry]}, 1),
+                ("only found", {"found": False, "list": []}, 0)):
+            with self.subTest(label):
+                raw = json.dumps({"vulnerabilities": vulnerabilities}).encode()
+                self.assertEqual(n, len(ca.CargoAuditAdapter().parse(raw, "g1")))
+
     def test_an_object_that_is_not_the_report_is_refused(self):
         # #3905: `{}` read as a report with no advisory, a clean scan.
         with self.assertRaisesRegex(ValueError, "^cargo-audit: expected an object with a "

@@ -5,7 +5,7 @@ import re
 import sys
 from scripts import redact
 from .base import (as_list, make_finding, not_the_report, omit_none, parse_json_bytes,
-                   scratch_cwd)
+                   scanner_errors_coverage, scratch_cwd)
 from .exec import run_tool
 
 
@@ -203,14 +203,22 @@ class BrakemanAdapter:
             cmd += ["--config-file", config_path,
                     "--ignore-config", ignore_path]
             stdout, rc = run_tool(cmd, timeout=300, ok_codes=(0, 1, 2, 3), cwd=cwd)
-        # Brakeman exits 2 when warnings are found and 3 when warnings plus minor
-        # parsing errors occur. Treat both as successful scans so the output is
-        # preserved for ingestion.
+        # Brakeman 8.0.6 (`lib/brakeman.rb`) exits 3 when it found warnings and 7
+        # when it met errors; there is no 2. Warnings are checked first, so a
+        # report with both exits 3. Exit 3 is a scan, and its `errors` are read by
+        # `parse_with_file_coverage` (#3910). Exit 7 (errors and no warning) is not
+        # accepted, and the run is recorded missing: accepting it would turn an
+        # INCONCLUSIVE into a partial PASS, and how often it happens is not
+        # measured. 2 is kept as it was, in case an older Brakeman uses it.
         if rc in (2, 3):
             rc = 0
         return stdout, rc
 
     def parse(self, raw: bytes, group: str) -> list[dict]:
+        return self.parse_with_file_coverage(raw, group)[0]
+
+    def parse_with_file_coverage(self, raw: bytes, group: str) -> tuple[list[dict], dict | None]:
+        """The findings, and partial coverage when Brakeman reports errors (#3910)."""
         data = parse_json_bytes(raw)
         # #3905: Brakeman's JSON report always has `warnings`, a list (8.0.6,
         # `lib/brakeman/report/report_json.rb`: `scan_info`, `warnings`,
@@ -230,7 +238,18 @@ class BrakemanAdapter:
                 raise not_the_report(self.name, "could not read warnings[%d]" % index) from None
             out.append(finding)
             n += 1
-        return out
+        # #3910: `errors` is what `tracker.error` collected (8.0.6): a Ruby file or
+        # template that could not be parsed, an exception while a file or the
+        # Gemfile was processed, an exception inside a check. Each is code that was
+        # not analysed, and was read as a whole scan. Only a report that also has
+        # a warning reaches here with errors: Brakeman exits 7 for errors with no
+        # warning, which the runner does not accept, and that run stays missing and
+        # INCONCLUSIVE. Neither outcome is certified. Brakeman always writes the
+        # list; a report that leaves it out is read as having none.
+        errors = data.get("errors", [])
+        if not isinstance(errors, list):
+            raise not_the_report(self.name, "expected an array at errors")
+        return out, scanner_errors_coverage(len(errors))
 
     def _finding(self, w: dict, n: int, group: str) -> dict:
         wtype = w.get("warning_type", "")

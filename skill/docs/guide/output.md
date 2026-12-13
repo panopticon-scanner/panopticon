@@ -477,6 +477,17 @@ clean target at the pinned version. A log whose `runs` is an empty list, and a r
 `results` out, do not say that a scan finished. Each fails that scanner (`expected at least one
 run`, `expected an array at runs[0].results`), where it used to be `empty` and certified.
 
+**When a scanner's own report says it did not finish (#3910).** Brakeman lists in `errors` each Ruby
+file or template it could not parse and each exception it met in a check. dependency-check lists
+in `scanInfo.analysisExceptions` the exceptions raised during analysis. Either, when not empty,
+keeps the findings and makes that scanner's coverage partial: the run is not certified, and the
+coverage note says `brakeman reported N error(s) of its own while it scanned`. The entries are not
+shown; run `brakeman` on the same tree and read the Errors section of its report to see which
+files. A Brakeman run with errors and no warning exits 7 and is recorded missing, so its run is
+INCONCLUSIVE. A cargo-audit report
+whose `found` or `count` disagrees with its list fails. A roslyn-secguard log with no run, or a run
+with no `results`, is not a clean scan.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets

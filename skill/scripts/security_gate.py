@@ -13,6 +13,7 @@ if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
 import scripts.ingest_tools as ingest_tools
 from scripts import evidence
 from scripts import tools_manifest
+from scripts.tools.base import scanner_errors_said
 
 
 GATE_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
@@ -267,7 +268,14 @@ def disclose_file_coverage(dispositions, label):
     """Usable findings do not assert complete per-file scanner coverage."""
     for tool, disposition in dispositions.items():
         facts = disposition.get("file_coverage") or {}
-        if facts.get("status") == "partial":
+        said = scanner_errors_said(tool, facts)
+        if facts.get("status") == "partial" and said:
+            # #3910: the scanner's own report counted errors. How many files they
+            # cost is not known, so no file count is printed; the sentence is the
+            # report's own.
+            print("security-gate: %s %s partial coverage: %s" % (label, tool, said),
+                  file=sys.stderr)
+        elif facts.get("status") == "partial":
             # #2957: Semgrep's facts add the rule timeouts behind those files.
             timeouts = (", %d rule timeout(s)" % facts["rule_timeouts"]
                         if facts.get("rule_timeouts") else "")

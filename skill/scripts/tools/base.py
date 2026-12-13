@@ -322,6 +322,35 @@ def not_the_report(tool: str, what: str) -> ValueError:
     return ValueError("%s: %s" % (tool, what))
 
 
+#: #3910: the `file_coverage` fact that counts what a scanner's own report says went
+#: wrong while it scanned (Brakeman's `errors`, dependency-check's
+#: `analysisExceptions`). A count only: the entries are the scanner's words.
+SCANNER_ERRORS = "scanner_errors"
+
+
+def scanner_errors_said(tool: object, facts: object) -> str | None:
+    """The one sentence the report and the CI gate both print for a scanner whose
+    own report counted errors (#3910), or None when `facts` count none. A count and
+    the tool's name only: no entry of the scanner's is repeated."""
+    count = facts.get(SCANNER_ERRORS) if isinstance(facts, dict) else None
+    if type(count) is not int or count <= 0:
+        return None
+    return "%s reported %d error(s) of its own while it scanned" % (tool, count)
+
+
+def scanner_errors_coverage(count: int) -> dict | None:
+    """The `file_coverage` facts of a capture whose scanner reported `count` errors
+    of its own, or None when it reported none (#3910).
+
+    The findings are kept, and the run is not certified: the ingest reads a
+    `partial` status as partial scanner coverage. No file is named, because the
+    entries are not reliably paths."""
+    if not count:
+        return None
+    return {"status": "partial", SCANNER_ERRORS: count, "files": [], "files_omitted": 0,
+            "capabilities_unavailable": []}
+
+
 def cvss_bucket(score: float) -> str:
     """Map a numeric CVSS score to the pipeline's severity scale."""
     if score >= 9.0:

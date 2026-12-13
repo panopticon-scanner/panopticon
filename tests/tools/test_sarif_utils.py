@@ -114,8 +114,8 @@ class TestMalformedNativeCaptures(unittest.TestCase):
         return findings, dispositions[tool], stderr.getvalue()
 
     def test_valid_empty_captures_are_complete_and_quiet(self):
+        # #3910: `{"runs": []}` is no longer a valid empty Roslyn capture.
         for tool, payload in (("osv-scanner", {"results": []}),
-                              ("roslyn-secguard", {"runs": []}),
                               ("roslyn-secguard", {"runs": [{"results": []}]})):
             with self.subTest(tool=tool, payload=payload):
                 findings, disposition, diagnostic = self._ingest(tool, payload)
@@ -308,6 +308,9 @@ NOTHING_READABLE = (
      {"results": [{"source": None, "packages": []}]}, 1),
     ("osv-scanner", "a vulnerability with no id", {"results": [{"source": _LOCK, "packages": [
         {"package": {"name": "p"}, "vulnerabilities": [{"summary": "private scanner text"}]}]}]}, 1),
+    # #3910: a run with no `results` is malformed for this adapter too.
+    ("roslyn-secguard", "a run with no results key, beside a null run", {"runs": [None, {}]}, 2),
+    ("roslyn-secguard", "a run with no results key", {"runs": [{}]}, 1),
     ("roslyn-secguard", "a result whose location cannot be read", {"runs": [{"results": [
         {"ruleId": "SCS0002", "locations": [{"physicalLocation": "private scanner text"}]}]}]}, 1),
 )
@@ -315,7 +318,6 @@ NOTHING_READABLE = (
 # #2105 has it: (tool, what was read, the capture).
 READ_WITHOUT_A_FINDING = (
     ("roslyn-secguard", "a run with no results", {"runs": [None, {"results": []}]}),
-    ("roslyn-secguard", "a run with no results key", {"runs": [None, {}]}),
     ("roslyn-secguard", "a compiler diagnostic, dropped by policy",
      {"runs": [{"results": [None, {"ruleId": "CS0168"}]}]}),
     ("roslyn-secguard", "an SCS result with no location, dropped by policy",
@@ -325,8 +327,7 @@ READ_WITHOUT_A_FINDING = (
     ("osv-scanner", "a package with no advisory", {"results": [{"source": _LOCK, "packages": [
         None, {"package": {"name": "p"}, "vulnerabilities": []}]}]}),
 )
-NATIVE_EMPTY = (("osv-scanner", {"results": []}), ("roslyn-secguard", {"runs": []}),
-                ("roslyn-secguard", {"runs": [{"results": []}]}), ("roslyn-secguard", {"runs": [{}]}))
+NATIVE_EMPTY = (("osv-scanner", {"results": []}), ("roslyn-secguard", {"runs": [{"results": []}]}))
 NATIVE_TORN = {"osv-scanner": b'{"results": [', "roslyn-secguard": b'{"runs": [{"results": ['}
 
 

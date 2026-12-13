@@ -284,5 +284,150 @@ class TestTheScannersOwnReportReadsAsItDid(_Capture):
                 self.assertEqual([f["title"] for f in findings], [f["title"] for f in expected])
 
 
+
+class TestTheScannerSaysItDidNotFinish(_Capture):
+    """#3910: Brakeman's `errors` and dependency-check's `analysisExceptions` were
+    never read. A report with them was a whole scan: certified. Its findings are kept
+    now, the run is not certified, and the report says how many errors there were."""
+
+    ERRORS = [{"error": "Could not parse " + PRIVATE, "location": "app/views/x.erb"},
+              {"error": PRIVATE, "location": None}]
+
+    def _brakeman(self, errors):
+        document = json.loads(_golden("brakeman"))
+        document["errors"] = errors
+        return json.dumps(document).encode()
+
+    def _dependency_check(self, exceptions):
+        document = json.loads(_golden("dependency-check"))
+        document["scanInfo"]["analysisExceptions"] = exceptions
+        return json.dumps(document).encode()
+
+    def test_errors_keep_the_findings_and_take_certification(self):
+        for tool, raw, count in (
+                ("brakeman", self._brakeman(self.ERRORS), 2),
+                ("dependency-check", self._dependency_check([{"exception": {"message": PRIVATE}}]), 1)):
+            with self.subTest(tool=tool):
+                expected = len(ADAPTERS[tool].parse(_golden(tool), "g1"))
+                findings, disposition, published = self._published(tool, raw)
+                self.assertEqual((disposition["status"], len(findings)), ("ok", expected))
+                self.assertEqual(disposition["file_coverage"],
+                                 {"status": "partial", "scanner_errors": count, "files": [],
+                                  "files_omitted": 0, "capabilities_unavailable": []})
+                summary = published["summary"]
+                self.assertIs(summary["coverage_certified"], False)
+                self.assertIn("%s reported %d error(s) of its own while it scanned" % (tool, count),
+                              summary["coverage_note"])
+                self.assertNotIn(PRIVATE, json.dumps(published))
+                self.assertEqual(ingest.lost_required_coverage({"selected": [tool]},
+                                                               {tool: disposition}), {})
+
+    def test_no_errors_is_a_whole_scan_as_before(self):
+        for tool, raw in (("brakeman", self._brakeman([])), ("brakeman", _clean("brakeman")),
+                          ("dependency-check", self._dependency_check([])),
+                          ("dependency-check", _clean("dependency-check"))):
+            with self.subTest(tool=tool):
+                findings, disposition, published = self._published(tool, raw)
+                self.assertNotIn("file_coverage", disposition)
+                if not findings:
+                    self.assertIs(published["summary"]["coverage_certified"], True)
+
+    def test_a_brakeman_report_with_no_errors_key_is_read_as_having_none(self):
+        _findings, disposition, _published = self._published("brakeman", b'{"warnings": []}')
+        self.assertEqual(disposition, {"status": "empty", "findings": 0})
+
+    def test_a_field_of_the_wrong_type_is_refused(self):
+        for tool, raw, reason in (
+                ("brakeman", self._brakeman({"n": 1}), "brakeman: expected an array at errors"),
+                ("brakeman", self._brakeman(None), "brakeman: expected an array at errors"),
+                ("dependency-check", self._dependency_check("x"),
+                 "dependency-check: expected an array at scanInfo.analysisExceptions")):
+            with self.subTest(tool=tool, raw=raw[-40:]):
+                _findings, disposition, _published = self._published(tool, raw)
+                self.assertEqual(disposition, {"status": "failed", "findings": 0,
+                                               "reason": "unparseable: " + reason})
+
+
+
+class TestTheCiGateOnWhatTheScannerSaid(_Capture):
+    """#3910 review: `security_gate.disclose_file_coverage` read `unparsed_files` and
+    `unavailable_files` from every partial fact, and the scanner-errors fact writes
+    neither (nobody knows how many files the errors cost). The gate ended in a
+    KeyError. It prints the report's own sentence now, and goes on as for any other
+    partial scanner."""
+
+    def _gate(self, tool, raw, baseline=None):
+        """(exit code, what was said) of `security_gate.main` on one capture, with
+        `baseline` as the base commit's capture when given."""
+        with tempfile.TemporaryDirectory() as directory:
+            argv = []
+            for name, capture in (("head", raw), ("base", baseline)):
+                if capture is None:
+                    continue
+                captures = Path(directory) / name
+                captures.mkdir()
+                (captures / (tool + ".json")).write_bytes(capture)
+                manifest = Path(directory) / (name + ".json")
+                manifest.write_text(json.dumps({"selected": [tool], "produced": [tool],
+                                                "missing": []}))
+                argv += (["--tools-dir", str(captures), "--manifest", str(manifest)]
+                         if name == "head" else
+                         ["--baseline-dir", str(captures), "--baseline-manifest", str(manifest)])
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = gate.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def _with_errors(self, tool, count):
+        document = json.loads(_golden(tool))
+        if tool == "brakeman":
+            document["errors"] = [{"error": "Could not parse " + PRIVATE, "location": PRIVATE}] * count
+        else:
+            document["scanInfo"]["analysisExceptions"] = [
+                {"exception": {"message": PRIVATE}}] * count
+        return json.dumps(document).encode()
+
+    def test_the_gate_says_the_sentence_and_does_not_crash(self):
+        for tool in ("brakeman", "dependency-check"):
+            clean_code, _said = self._gate(tool, _golden(tool))
+            raw = self._with_errors(tool, 2)
+            for label, baseline, expected in (("current", None, clean_code),
+                                              ("current and baseline", raw, 0)):
+                with self.subTest(tool=tool, capture=label):
+                    code, said = self._gate(tool, raw, baseline=baseline)
+                    self.assertNotIn("Traceback", said)
+                    line = "security-gate: current %s partial coverage: %s reported 2 error(s) " \
+                           "of its own while it scanned\n" % (tool, tool)
+                    self.assertIn(line, said)
+                    self.assertNotIn(PRIVATE, said)
+                    # Partial coverage takes no finding away: the verdict is the clean
+                    # golden's, and against the same baseline nothing is new.
+                    self.assertEqual(code, expected, said)
+
+    def test_errors_only_in_the_baseline(self):
+        for tool in ("brakeman", "dependency-check"):
+            with self.subTest(tool=tool):
+                code, said = self._gate(tool, _golden(tool), baseline=self._with_errors(tool, 1))
+                self.assertNotIn("Traceback", said)
+                self.assertIn("security-gate: baseline %s partial coverage: %s reported 1 "
+                              "error(s) of its own while it scanned\n" % (tool, tool), said)
+                self.assertNotIn(PRIVATE, said)
+                self.assertEqual(code, 0, said)
+
+    def test_the_cargo_audit_and_roslyn_refusals_exit_2(self):
+        roslyn = "roslyn-secguard"
+        for tool, raw, reason in (
+                ("cargo-audit", b'{"vulnerabilities": {"found": true, "count": 3, "list": []}}',
+                 "cargo-audit: vulnerabilities.found disagrees with vulnerabilities.list"),
+                (roslyn, b'{"runs": []}', "roslyn-secguard: expected at least one run"),
+                (roslyn, b'{"runs": [{}]}',
+                 "1 malformed record(s) and no readable record: nothing in the capture could be read")):
+            with self.subTest(tool=tool, raw=raw):
+                code, said = self._gate(tool, raw)
+                self.assertEqual(code, 2, said)
+                self.assertIn("security-gate: scanner coverage incomplete:", said)
+                self.assertIn(reason, said)
+
+
 if __name__ == "__main__":
     unittest.main()
