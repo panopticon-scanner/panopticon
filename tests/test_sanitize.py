@@ -154,16 +154,18 @@ class TestRepoRootBinding(unittest.TestCase):
                 sanitize.repo_root()
 
     def test_explicit_root_binds_the_prefix_and_a_wrong_root_strips_nothing(self):
-        under_checkout = sanitize.repo_root() + "skill/scripts/driver.py"
-        text = "see %s:12" % under_checkout
-        with tempfile.TemporaryDirectory() as other:
+        # #3849: fixed roots, not the checkout's own: a checkout path holding a UUID is
+        # masked as a secret, and the test then failed on the mask, not on the rule.
+        with tempfile.TemporaryDirectory(prefix="checkout-") as checkout, \
+                tempfile.TemporaryDirectory(prefix="other-") as other:
+            root = os.path.realpath(checkout) + "/"
+            under_checkout = root + "skill/scripts/driver.py"
+            text = "see %s:12" % under_checkout
             self.assertEqual(sanitize.scrub(text, root=other), text)
-            self.assertEqual(sanitize.repo_relative(under_checkout, root=other),
-                             under_checkout)
-        self.assertEqual(sanitize.scrub(text, root=sanitize.repo_root()),
-                         "see skill/scripts/driver.py:12")
-        self.assertEqual(sanitize.repo_relative(under_checkout, root=sanitize.repo_root()),
-                         "skill/scripts/driver.py")
+            self.assertEqual(sanitize.repo_relative(under_checkout, root=other), under_checkout)
+            self.assertEqual(sanitize.scrub(text, root=root), "see skill/scripts/driver.py:12")
+            self.assertEqual(sanitize.repo_relative(under_checkout, root=root),
+                             "skill/scripts/driver.py")
 
     def test_both_detection_branches_and_an_explicit_root_are_realpathd(self):
         """An operator can pass the LOGICAL root a shell shows them while the
