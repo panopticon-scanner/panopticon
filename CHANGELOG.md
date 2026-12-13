@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The stable file reader refuses a short read and keeps its own error (#3772, part 2).** The
+  reader behind every lock and manifest the first-party marker reads now refuses a file whose
+  size and times did not move but that was read to an end before its size: the bytes are a
+  prefix. When the reader has already found a file unstable and closing it also fails, the
+  unstable-read error is kept, so the bytes it read are still charged to the ingest's budget.
+  An unstable read that spends exactly what was left of that budget is disclosed once, as
+  unstable, and not also as a budget refusal.
 - **Tool coverage: seven leftovers that could certify, or crash, on damaged state
   (#3785).** Each needs a hand-edited or older manifest or marker, an I/O fault, or an
   archive from before the exclusion policy. Any doubt now reads as not certified, with the

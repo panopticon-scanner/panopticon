@@ -219,11 +219,13 @@ def _read_budgeted_bytes(path, file_limit, cache: IngestCache):
     except safe_write.UnstableFileError as exc:
         cache.unstable_reads.append(path)
         cache.unstable_touches += 1
-        # The bytes were read, so they are charged, like any other read.
+        # The bytes were read, so they are charged, like any other read. #3772: a read
+        # that spends exactly what was left ends the budget, but it was refused as
+        # unstable, not for the budget: it is disclosed once, as unstable. A later
+        # read refused for the budget is counted as such.
         cache.manifest_bytes_remaining -= min(exc.bytes_read, limit)
         if cache.manifest_bytes_remaining == 0:
             cache.manifest_budget_exhausted = True
-            cache.budget_exhaustion_count += 1
         return None
     except safe_write.ReadLimitExceeded:
         cache.manifest_bytes_remaining -= limit
