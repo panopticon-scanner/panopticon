@@ -76,6 +76,31 @@ def _tree(root):
     return seen
 
 
+@pytest.fixture(autouse=True)
+def _a_state_directory_of_its_own(tmp_path_factory, monkeypatch):
+    """#3873: every test here keeps its lock files to itself.
+
+    A lock file is named by its root's device and inode and is never removed. The suite
+    has one state directory, and a directory made after another is deleted is handed the
+    same inode, on every try where this was measured. So a later test's root met the lock
+    file an earlier test's root had left under its name. One test links a file to that
+    name and failed with `FileExistsError`; any test that reads what the file says could
+    read an earlier test's record.
+
+    Set before `root` is made, and through the environment, so a driver a test starts as
+    a child sees the same one. A test that needs a state directory of a particular kind
+    (`_state`) still sets its own over this."""
+    monkeypatch.setenv("PANOPTICON_STATE_DIR", str(tmp_path_factory.mktemp("state")))
+
+
+def test_each_test_here_starts_with_a_state_directory_of_its_own(tmp_path_factory):
+    """#3873: under this session's temporary root, and empty: no lock file and no key that
+    another test left."""
+    state = run_lock.run_stamp.state_dir()
+    assert os.path.dirname(state) == str(tmp_path_factory.getbasetemp())
+    assert os.listdir(state) == []
+
+
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     path = make_git_repo(tmp_path=tmp_path / "target")
@@ -1264,6 +1289,95 @@ def test_many_threads_holding_their_own_roots_all_let_go(tmp_path):
     assert failed == []
     assert (run_lock._HELD, run_lock._GIVEN) == ({}, {})
     assert all(_free(mine) for mine in roots)
+
+
+def test_a_lock_file_left_under_a_roots_name_does_not_refuse_that_root(root):
+    """#3873, the question behind the flaky test: a target is deleted, a new folder is
+    handed its inode, and the old lock file is now the new root's. Nobody holds it.
+
+    It is left as a KILLED driver leaves it, which is the worst it can be: the dead
+    holder's whole record still in it, a phase child named. The new root is taken, and
+    the file then says the new holder and nothing of the old one."""
+    path = run_lock.lock_path(root)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    left = _record(pid=2 ** 22 - 3, since="2026-01-02T03:04:05Z",
+                   child={"pid": 2 ** 22 - 5, "phase": "synthesize"})
+    with open(path, "wb") as fh:
+        fh.write(json.dumps(left, sort_keys=True).encode("utf-8").ljust(run_lock._RECORD_SIZE))
+    os.chmod(path, 0o600)
+    # Left behind and held by nobody. Looked at without `_free`, which writes a record
+    # of its own into the file.
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+    with open(path, "rb") as fh:
+        assert json.loads(fh.read()) == left
+
+    with run_lock.hold(root, "run"):
+        with open(path, encoding="utf-8") as fh:
+            said = json.load(fh)
+        assert (said["pid"], said["verb"]) == (os.getpid(), "run")
+        assert "child" not in said and said["since"] != left["since"]
+        assert not _free(root)
+    assert os.path.getsize(path) == 0               # let go: the record is emptied
+    assert _free(root)
+    assert run_lock._HELD == {}
+
+
+def test_a_process_still_holding_a_deleted_roots_lock_refuses_the_root_that_reuses_its_inode(
+        tmp_path):
+    """#3873, the one case that does refuse, and the module says so under "Not covered". A
+    process is still running on a root that was deleted (a phase child that outlived its
+    driver), and a new folder is handed the inode. The lock is by device and inode, so it
+    is the same lock: the new root is refused while that process lives, the refusal names
+    it, and the root is taken once it exits. It fails closed, and the remedy it prints is
+    the one that works."""
+    old = tmp_path / "old"
+    old.mkdir()
+    record = _record(since="2026-01-02T03:04:05Z")
+    with _another_driver(str(old), record=record):
+        held = run_lock.lock_path(str(old))
+        old.rmdir()                                 # the target is deleted under its holder
+        new = tmp_path / "new"
+        new.mkdir()
+        named = run_lock.lock_path(str(new))
+        if named != held:
+            # A filesystem that did not hand the inode on at once. The name is all that
+            # reuse changes, so give the new root the held file under its own.
+            os.replace(held, named)
+        with pytest.raises(run_lock.Refused) as refused:
+            with run_lock.hold(str(new), "run"):
+                pytest.fail("held a root whose lock another process holds")
+        assert str(refused.value) == (
+            "another driver is running on this review root (pid %d, `driver loop`, since "
+            "2026-01-02T03:04:05Z): wait for it to finish, or stop it, then run again"
+            % os.getpid())
+        assert run_lock._HELD == {}
+    # That process has exited: its descriptor is closed, and nothing else was needed.
+    with run_lock.hold(str(new), "run"):
+        assert _says(str(new)) == "run"
+    assert _free(str(new))
+
+
+def test_two_roots_made_one_after_the_other_do_not_meet_each_others_lock_file(tmp_path):
+    """What the tests in this file relied on without saying: with one state directory per
+    test, a root that reuses a deleted root's inode finds no lock file under its name. The
+    first half is the collision itself, where the filesystem reuses the inode at once."""
+    first = tmp_path / "first"
+    first.mkdir()
+    with run_lock.hold(str(first), "run"):
+        left = run_lock.lock_path(str(first))
+    assert os.path.isfile(left)                     # never removed
+    inode = os.stat(first).st_ino
+    first.rmdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    if os.stat(second).st_ino == inode:             # reused: the same name, the same file
+        assert run_lock.lock_path(str(second)) == left
+    with run_lock.hold(str(second), "loop"):        # taken either way
+        assert _says(str(second)) == "loop"
 
 
 def test_a_lock_file_with_a_second_name_is_refused_and_not_written(root):

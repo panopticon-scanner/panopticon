@@ -35,7 +35,11 @@ Not covered: `driver persist`, `driver readiness` and `driver migrate-config` ta
 lock, nor does an entry script run by hand (`synthesize.py`, `discovery.py`,
 `devtools/replay_report.py`). Two state directories (two machines, or two users, on one
 shared tree) do not exclude each other. A lock file deleted or replaced while it is
-held lets a second driver in, and so does replacing the root directory itself.
+held lets a second driver in, and so does replacing the root directory itself. The other
+way about (#3873): a process still running on a root that has been deleted goes on
+holding that root's lock file, and a new directory handed the deleted one's inode has the
+same file. A driver on the new directory is refused until that process exits, and the
+refusal names it. A lock file nobody holds refuses nothing, whoever left it.
 
 Stdlib only.
 """
