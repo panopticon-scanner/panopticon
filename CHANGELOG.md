@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`meta.coverage.ocrdb.overrides` counts the direction the reviewer moved a severity (#3867).**
+  A reasoned override under a docs tree was tallied after the doc-tree policy had written INFO,
+  so it counted as the reviewer's lowering (`down`), a raise included. Its direction is now read
+  from the severity the reviewer wrote (`doc_policy.downgraded_from`). The policy's own lowering
+  is still counted at `meta.coverage.doc_policy.downgraded`. A count only: nothing that gates,
+  grades or certifies reads it.
 - **Lock, manifest and requirements files are read from the target root with no link followed
   below it, and only if they did not change while read (#3843).** The first-party proof's reads
   (Cargo, npm and Python locks and manifests) already refused a file that changed while it was

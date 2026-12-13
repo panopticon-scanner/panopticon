@@ -1056,8 +1056,8 @@
                   "type": "object",
                   "properties": {
                     "count": {"type": "integer"},
-                    "up": {"type": "integer"},
-                    "down": {"type": "integer"},
+                    "up": {"type": "integer", "description": "Reasoned overrides that raised the severity above the code's default, as the reviewer wrote it (#3867: under a docs tree, the severity before the doc-tree policy's INFO)."},
+                    "down": {"type": "integer", "description": "Reasoned overrides that lowered the severity below the code's default, as the reviewer wrote it. The doc-tree policy's own lowering is counted at `doc_policy.downgraded`, not here (#3867)."},
                     "clamped": {
                       "type": "integer",
                       "description": "Reasoned overrides whose requested severity synthesis reduced to the OCRDb range/rung limit."
