@@ -85,14 +85,29 @@ def merge_rank(finding, bundle):
     return evidence_mod.sev_rank({"severity": severity}), _conf_rank(finding)
 
 
+def merge_key(finding, bundle):
+    """`merge_rank`, then what breaks a tie in `dedupe` between a reviewer's claim and
+    a scanner finding: the claim.
+
+    #3734: a tie went to the finding loaded first. The driver loads the reviewers'
+    files in sorted order and the scanner findings last, so a claim won every tie with
+    a scanner finding there; handed the other order, the scanner finding won, and the
+    shown row and the gate changed with the order alone. Read on what each finding
+    is, the driver's outcome is kept for every order.
+
+    A tie between two claims, or two scanner findings, still goes to the first seen:
+    the driver's order is the sorted one, and which of two equal claims is shown is
+    the grade attribution of #3734 item 1, not a gate."""
+    return merge_rank(finding, bundle) + (_is_tool_sourced(finding),)
+
+
 def outranks(finding, other, bundle=LOAD):
-    """Would `dedupe` keep `finding` over `other`: more severe by `merge_rank`, then
-    more confident; the first seen among equals, so False on a tie. True when there
-    is no `other`."""
+    """Would `dedupe` keep `finding` over `other` (`merge_key`)? False on a tie, which
+    is the first seen. True when there is no `other`."""
     if other is None:
         return True
     bundle = ocrdb.load_bundle() if bundle is LOAD else bundle
-    return merge_rank(finding, bundle) < merge_rank(other, bundle)
+    return merge_key(finding, bundle) < merge_key(other, bundle)
 
 
 def _absorb(best, other):
@@ -253,7 +268,7 @@ def dedupe(findings, bundle=LOAD):
     bundle = ocrdb.load_bundle() if bundle is LOAD else bundle
 
     def rank(finding):
-        return merge_rank(finding, bundle)
+        return merge_key(finding, bundle)
 
     passthrough = []
     locus_free_content = []
