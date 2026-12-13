@@ -162,11 +162,48 @@ def read_stable_regular_bytes(path, limit):
     and the path is re-statted to check that it still names the file that was read.
     Any difference raises ``UnstableFileError`` and the bytes are discarded. The
     other refusals are ``read_regular_bytes``'s own."""
+    return _read_stable(path, lambda flags: os.open(path, flags),
+                        lambda: os.stat(path, follow_symlinks=False), limit)
+
+
+def read_stable_regular_bytes_under(root, rel, limit):
+    """``read_stable_regular_bytes`` for ``rel`` below the directory ``root``, with no
+    link followed on the way (#3843).
+
+    The path a caller confined is the one it checked; between the check and the
+    read, a directory on it can be replaced with a link, and the leaf's
+    ``O_NOFOLLOW`` does not look at its parents. Here each directory below ``root``
+    is opened from the one above it, with ``O_NOFOLLOW``, and the file from the last
+    of them: a component that is a link, or not a directory, is an ``OSError`` and
+    nothing is read. ``rel`` is a relative path of plain names: no ``.``, ``..`` or
+    empty component."""
+    parts = rel.split("/") if isinstance(rel, str) else []
+    if not parts or os.path.isabs(rel) or any(part in ("", ".", "..") for part in parts):
+        raise ValueError("not a relative path of plain names: %r" % (rel,))
+    directory = getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(root, os.O_RDONLY | directory)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = below
+        leaf, parent = parts[-1], dir_fd
+        return _read_stable(os.path.join(root, *parts),
+                            lambda flags: os.open(leaf, flags, dir_fd=parent),
+                            lambda: os.stat(leaf, dir_fd=parent, follow_symlinks=False), limit)
+    finally:
+        os.close(dir_fd)
+
+
+def _read_stable(path, open_leaf, restat, limit):
+    """The stable read itself: ``open_leaf(flags)`` opens the file, ``restat()``
+    stats the name again afterwards, without following a link. ``path`` names it."""
     if type(limit) is not int or limit <= 0:
         raise ValueError("read limit must be a positive integer")
     flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
              | getattr(os, "O_NOFOLLOW", 0))
-    fd = os.open(path, flags)
+    fd = open_leaf(flags)
     try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
@@ -199,7 +236,7 @@ def read_stable_regular_bytes(path, limit):
     unstable = UnstableFileError(errno.ESTALE, "the file changed while it was read")
     unstable.bytes_read = len(raw)
     try:
-        named = os.stat(path, follow_symlinks=False)
+        named = restat()
     except OSError as exc:
         raise unstable from exc
     if not _file_state(before) == _file_state(after) == _file_state(named):

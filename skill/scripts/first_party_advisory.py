@@ -203,12 +203,17 @@ def _manifest_path(target_root, base, package_dir):
     return candidate if _inside(root, candidate) else None
 
 
-def _read_budgeted_bytes(path, file_limit, cache: IngestCache):
+def _read_budgeted_bytes(path, file_limit, cache: IngestCache, root):
     """Read one file while charging the shared advisory-ingest byte budget.
 
-    Through ``safe_write.read_stable_regular_bytes`` (#3765): a file that changes, or
-    is swapped, while it is read is a named refusal (``cache.unstable_reads``), and
-    its bytes are never parsed. Every lock and manifest reader comes through here."""
+    Through ``safe_write.read_stable_regular_bytes_under`` (#3765, #3843): a file that
+    changes, or is swapped, while it is read is a named refusal
+    (``cache.unstable_reads``), and its bytes are never parsed; and the read starts
+    at ``root`` (the resolved target root ``path`` was confined to) and follows no
+    link below it, so a directory replaced after the check is not read through. Every
+    lock and manifest reader comes through here."""
+    if not _inside(root, path) or path == root:
+        return None
     if cache.manifest_budget_exhausted or cache.manifest_bytes_remaining <= 0:
         cache.manifest_bytes_remaining = 0
         cache.manifest_budget_exhausted = True
@@ -217,7 +222,8 @@ def _read_budgeted_bytes(path, file_limit, cache: IngestCache):
 
     limit = min(file_limit, cache.manifest_bytes_remaining)
     try:
-        raw = safe_write.read_stable_regular_bytes(path, limit)
+        raw = safe_write.read_stable_regular_bytes_under(
+            root, os.path.relpath(path, root).replace(os.sep, "/"), limit)
     except safe_write.UnstableFileError as exc:
         cache.unstable_reads.append(path)
         cache.unstable_touches += 1
@@ -254,7 +260,7 @@ def _read_toml(path, target_root, cache: IngestCache):
     if key in cache.manifests:
         cache.unstable_touches += real_path in cache.unstable_reads
         return cache.manifests[key]
-    raw = _read_budgeted_bytes(real_path, MAX_CARGO_MANIFEST_BYTES, cache)
+    raw = _read_budgeted_bytes(real_path, MAX_CARGO_MANIFEST_BYTES, cache, root)
     if raw is None:
         cache.manifests[key] = None
         return None
@@ -487,7 +493,7 @@ def _cargo_package_origins(path, target_root, cache: IngestCache):
     if path in cache.package_origins:
         return cache.package_origins[path]
     origins: PackageOrigins = {}
-    raw = _read_budgeted_bytes(path, MAX_CARGO_LOCK_BYTES, cache)
+    raw = _read_budgeted_bytes(path, MAX_CARGO_LOCK_BYTES, cache, target_root)
     if raw is None:
         cache.package_origins[path] = origins
         return origins
@@ -544,7 +550,7 @@ def _read_json(path, file_limit, target_root, cache: IngestCache):
     if key in cache.manifests:
         cache.unstable_touches += real_path in cache.unstable_reads
         return cache.manifests[key]
-    raw = _read_budgeted_bytes(real_path, file_limit, cache)
+    raw = _read_budgeted_bytes(real_path, file_limit, cache, target_root)
     document = None
     if raw is not None:
         try:
@@ -935,7 +941,7 @@ def _python_package_origins(lock_path, target_root, cache: IngestCache):
         return cache.package_origins[lock_path]
     origins: PackageOrigins = {}
     cache.package_origins[lock_path] = origins
-    raw = _read_budgeted_bytes(lock_path, MAX_PYTHON_LOCK_BYTES, cache)
+    raw = _read_budgeted_bytes(lock_path, MAX_PYTHON_LOCK_BYTES, cache, target_root)
     if raw is None:
         return origins
     try:

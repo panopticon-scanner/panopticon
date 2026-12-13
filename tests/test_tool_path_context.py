@@ -807,3 +807,66 @@ def test_each_guard_on_the_gate_marker_holds_on_its_own(tmp_path):
     assert verdicts_mod._mark_context_rule([elsewhere, marked], run) == {"dev-manifest": 1}
     assert "gate" not in elsewhere
     assert marked["gate"] == {"eligible": False, "rule": "dev-manifest"}
+
+
+# ---- #3843: a requirements file that changes, or whose directory is replaced, as it is read
+
+def _rewritten_during_the_read(name, text):
+    """`safe_write._drain`, the read itself, with `name` rewritten as its bytes are read."""
+    import scripts.safe_write as safe_write
+    from unittest import mock
+    real = safe_write._drain
+
+    def drain(path, stream, limit):
+        raw = real(path, stream, limit)
+        if path.endswith("/" + name):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return raw
+    return mock.patch.object(safe_write, "_drain", side_effect=drain)
+
+
+def test_a_dev_file_that_gains_an_include_as_it_is_read_is_not_marked_dev(tmp_path):
+    """Read before it gained `-r requirements-prod.txt`, the closure was the dev file
+    alone, and the advisory read as development-only: the file on disk said otherwise.
+    A file that changes while it is read is "cannot be told"."""
+    import scripts.tools.pip_audit as pip_audit
+    root = _tree(tmp_path, {"requirements-dev.txt": "pytest==1.0\n",
+                            "requirements-prod.txt": "django==1.0\n"})
+    with _rewritten_during_the_read("requirements-dev.txt",
+                                    "-r requirements-prod.txt\npytest==1.0\n"):
+        told = pip_audit.requirement_files(str(root / "requirements-dev.txt"), str(root))
+    assert told is None
+    (root / "requirements-dev.txt").write_text("pytest==1.0\n", encoding="utf-8")
+    with _rewritten_during_the_read("requirements-dev.txt",
+                                    "-r requirements-prod.txt\npytest==1.0\n"):
+        found = _ingest_in(root, {"osv-scanner.json": _osv("requirements-dev.txt")})
+    assert [evidence.path_context(finding) for finding in found] == [None]
+
+
+def test_an_include_whose_directory_is_replaced_by_a_link_is_not_followed(tmp_path):
+    """The walk confines each path, then reads it. A directory replaced by a link in
+    between is not read through: the read starts at the root and follows no link."""
+    import os
+    from unittest import mock
+    import scripts.tools.pip_audit as pip_audit
+    root = _tree(tmp_path, {"requirements-dev.txt": "-r requirements/dev.txt\n",
+                            "requirements/dev.txt": "pytest==1.0\n"})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "dev.txt").write_text("pytest==1.0\n", encoding="utf-8")
+    assert pip_audit.requirement_files(str(root / "requirements-dev.txt"), str(root)) == [
+        "requirements-dev.txt", "requirements/dev.txt"]
+    real, swapped = pip_audit.confined_to_root, []
+
+    def confined_then_swapped(anchor, path):
+        inside = real(anchor, path)
+        if inside and path.endswith("requirements/dev.txt") and not swapped:
+            os.rename(root / "requirements", root / "requirements.was")
+            os.symlink(outside, root / "requirements")
+            swapped.append(path)
+        return inside
+    with mock.patch.object(pip_audit, "confined_to_root", side_effect=confined_then_swapped):
+        told = pip_audit.requirement_files(str(root / "requirements-dev.txt"), str(root))
+    assert swapped
+    assert told is None

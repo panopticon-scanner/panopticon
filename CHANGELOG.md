@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Lock, manifest and requirements files are read from the target root with no link followed
+  below it, and only if they did not change while read (#3843).** The first-party proof's reads
+  (Cargo, npm and Python locks and manifests) already refused a file that changed while it was
+  read; they now also start at the target root and open each directory from the one above it, so
+  a path checked to be inside the tree is read inside the tree. The requirements reader behind
+  `path_context` and the unpinned-requirements check now does both too. A refused read proves
+  nothing: no first-party mark, no development-only mark, no pins.
 - **#3734, first part: a scanner finding that a reviewer's claim absorbs is asked about.**
   - **Its own advisor is asked about it, under its own queue id.** A claim at a scanner finding's
     line absorbs it, and the verify queue was built on the merged list, so nobody was asked.
