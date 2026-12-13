@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Five adapters no longer read a document that is not their scanner's report as a clean
+  scan (#3905).** Brakeman, cargo-audit, dependency-check, pip-audit and SpotBugs asked a
+  capture for its records with a default, so any other document that parsed was a report with
+  none: `{}`, an error object, another tool's output, an HTML error page. The capture was
+  `empty`, the gate PASS and coverage certified.
+  - **Each adapter checks the container its scanner always writes before it reads a record:**
+    `warnings` (Brakeman 8.0.6), `vulnerabilities.list` (cargo-audit 0.22.2), `dependencies`
+    (dependency-check 10.0.3, pip-audit 2.10.1) and the `BugCollection` root element
+    (SpotBugs 4.8.6). Without it, or with one of the wrong type, the scanner is `failed`: the
+    run is INCONCLUSIVE, coverage is not certified and `security_gate` exits 2.
+  - **The reason is ours and names the place:** `brakeman: expected an object with a warnings
+    array`, `dependency-check: expected an object at dependencies[3]`. A record that cannot be
+    read used to fail with Python's own error text, which can quote the capture and was stored
+    in the report. It now says `could not read warnings[3]`.
+  - **pip-audit:** a dependency with neither a `vulns` list nor a `skip_reason` is malformed.
+    It was read as a dependency with no advisory.
+  - **SpotBugs:** a capture that holds only colour codes fails. It read as a report with no
+    bug.
+  - **The unmapped-severity warning no longer prints the scanner's word as written.** A
+    severity word with no place in the map is graded INFO with a warning on stderr that
+    quoted it. The word is the scanner's, and a target can shape it, so it is redacted and
+    cut to 200 characters first.
+  - **What does not change:** the scanner's own report of a target with nothing to report is
+    `empty` and certified, and a report with findings keeps them. A dependency-check
+    dependency with no `vulnerabilities` key is one with none.
 - **osv-scanner and roslyn-secguard: a capture in which nothing can be read fails the scanner
   (#3845).** Since #2105 a malformed record in one of these captures is counted, the readable
   records beside it are kept, and the report does not certify. When nothing beside it was
@@ -39,11 +64,15 @@
     so a text report with advisories followed by `{"results": []}` was read as that empty
     JSON report. A capture with any line of the text report before its first bracket now
     fails. A banner that holds no such line is still left off.
-  - **If you relied on the text reading:** two things it accepted now fail. Advisory blocks
-    with no `Vulnerabilities found!` after them, and a report with an `Insecure Source URI
-    found:` line, which the text reader makes no finding of (the JSON report carries it).
+  - **If you relied on the text reading:** three things it accepted now fail. Advisory blocks
+    with no `Vulnerabilities found!` after them. A report with an `Insecure Source URI
+    found:` line, which the text reader makes no finding of (the JSON report carries it). And
+    a whole report with the download or update banner before it (`Download ruby-advisory-db
+    ...`, `Updating ruby-advisory-db ...`): the banner is no line of a report.
     `--verbose` output and bundler-audit 0.7's block (an `Advisory:` line) were never read:
     they counted as a clean scan, and now fail.
+  - **An advisory with a GHSA and no CVE is read.** The old reader needed a `CVE:` line in
+    every block, so such an advisory was dropped from a text report unsaid.
   - A zero-byte or blank capture was already refused by the ingest (`empty output file`). The
     adapter now refuses one too.
 - **What the `--severity` floor left out is shown where a reader looks (#3885).** The report

@@ -163,9 +163,12 @@ class TestSpotBugsAdapter(unittest.TestCase):
         self.assertEqual(first(findings)["provenance"]["discovered_by"], "tool:spotbugs")
         self.assertEqual(first(findings)["provenance"]["confirmation_status"], "TOOL")
 
-    def test_parse_empty_output_returns_no_findings(self):
-        findings = sb.SpotBugsAdapter().parse(b"", "g1")
-        self.assertEqual(findings, [])
+    def test_parse_empty_output_is_refused(self):
+        # #3905: a capture with nothing in it read as a report with no bug.
+        for raw in (b"", b"\n \n"):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "^spotbugs: the capture holds no XML$"):
+                    sb.SpotBugsAdapter().parse(raw, "g1")
 
     def test_parse_multiple_bug_instances(self):
         sample = b"""<?xml version="1.0" encoding="UTF-8"?>

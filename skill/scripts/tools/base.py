@@ -115,6 +115,8 @@ SEV_MAP = {
 
 # Each distinct unmapped value is reported once, not once per finding.
 _warned_severities: set[str] = set()
+#: How much of an unmapped severity word the warning shows, after redaction.
+SEVERITY_WORD_SHOWN = 200
 
 ID_RE = re.compile(r"^[A-Z]{2,4}-\d{3,}$")
 
@@ -138,8 +140,12 @@ def normalize_severity(value: str | None) -> str:
         return SEV_MAP[key]
     if key not in _warned_severities:
         _warned_severities.add(key)
-        print("unmapped tool severity %r; grading it INFO. Add it to "
-              "tools.base.SEV_MAP if it means something higher." % value,
+        # #3905: the word is the scanner's, and a target can shape it: in a text
+        # report it is whatever stood after `Criticality:`. It was printed as
+        # written. Redacted and bounded first, as Brakeman's unmapped warning type is.
+        print("unmapped tool severity %s; grading it INFO. Add it to "
+              "tools.base.SEV_MAP if it means something higher."
+              % redact.redact_repr(value, SEVERITY_WORD_SHOWN),
               file=sys.stderr, flush=True)
     return "INFO"
 
@@ -281,6 +287,21 @@ def parse_json_bytes(raw: bytes) -> Any:
     (#2951)."""
     cleaned = json_payload(raw)
     return surrogate_free(json.loads(depth_checked(cleaned.decode("utf-8", errors="replace"))))
+
+
+def not_the_report(tool: str, what: str) -> ValueError:
+    """The refusal for a capture that parses and is not its scanner's report (#3905).
+
+    An adapter that asked a document for its records with a default
+    (`data.get("warnings", [])`) read any other document as a report with none: an
+    error object, `{}`, a report of some other tool. The capture was `empty`, the
+    gate PASS and coverage certified. Each adapter now checks the container its
+    scanner always writes before it reads a record, and raises this.
+
+    `what` is the adapter's own fixed words and a structural path
+    (`expected an object at warnings[3]`). Never a value, a key or an exception's
+    text from the capture: the ingest stores the first line of this in the report."""
+    return ValueError("%s: %s" % (tool, what))
 
 
 def cvss_bucket(score: float) -> str:

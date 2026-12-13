@@ -298,6 +298,44 @@ class TestBase(unittest.TestCase):
         self.assertIn("blocker", err.getvalue())
         self.assertIn("INFO", err.getvalue())
 
+    def test_an_unmapped_severity_word_is_redacted_and_bounded_before_it_is_printed(self):
+        # #3905: the word is the scanner's own and was printed as written. A
+        # target can shape it: in bundler-audit's text report it is the rest of
+        # the `Criticality:` line.
+        word = "ghp_" + "a1B2" * 9                   # the shape of a GitHub token
+        long_word = "blocker " * 1000
+        base._warned_severities.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(base.normalize_severity(word), "INFO")
+            self.assertEqual(base.normalize_severity("Bearer " + word), "INFO")
+            self.assertEqual(base.normalize_severity(long_word), "INFO")
+        said = err.getvalue()
+        self.assertNotIn(word, said)
+        self.assertNotIn(word[4:], said)
+        self.assertIn("[REDACTED", said)
+        first, second, third = said.splitlines()
+        for line in (first, second, third):
+            self.assertTrue(line.startswith("unmapped tool severity "), line)
+            self.assertTrue(line.endswith("; grading it INFO. Add it to tools.base.SEV_MAP "
+                                          "if it means something higher."), line)
+        self.assertLessEqual(len(third), base.SEVERITY_WORD_SHOWN + 120)
+        self.assertLess(len(third), len(long_word))
+
+    def test_a_token_shaped_criticality_in_a_text_report_does_not_reach_stderr(self):
+        import scripts.tools.bundler_audit as bundler_audit
+        word = "ghp_" + "c3D4" * 9
+        report = ("Name: rack\nVersion: 1.0.0\nCVE: CVE-2099-1\nCriticality: %s\n"
+                  "URL: https://example.test/a\nTitle: t\nSolution: update\n\n"
+                  "Vulnerabilities found!\n" % word)
+        base._warned_severities.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            (finding,) = bundler_audit.BundlerAuditAdapter().parse(report.encode(), "g1")
+        self.assertEqual(finding["severity"], "INFO")
+        self.assertIn("unmapped tool severity", err.getvalue())
+        self.assertNotIn(word, err.getvalue())
+
     def test_each_unmapped_value_is_reported_once(self):
         # One line per distinct gap; a scanner emitting it on every finding
         # must not drown the run log.

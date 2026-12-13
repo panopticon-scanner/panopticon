@@ -4,7 +4,7 @@ import os
 import re
 import sys
 from scripts import redact
-from .base import (as_list, make_finding, omit_none, parse_json_bytes,
+from .base import (as_list, make_finding, not_the_report, omit_none, parse_json_bytes,
                    scratch_cwd)
 from .exec import run_tool
 
@@ -212,33 +212,49 @@ class BrakemanAdapter:
 
     def parse(self, raw: bytes, group: str) -> list[dict]:
         data = parse_json_bytes(raw)
+        # #3905: Brakeman's JSON report always has `warnings`, a list (8.0.6,
+        # `lib/brakeman/report/report_json.rb`: `scan_info`, `warnings`,
+        # `ignored_warnings`, `errors`, `obsolete`). `data.get("warnings", [])` read
+        # every other object as a report with no warning: a clean scan.
+        if not isinstance(data, dict) or not isinstance(data.get("warnings"), list):
+            raise not_the_report(self.name, "expected an object with a warnings array")
         out = []
         n = 1
-        for w in data.get("warnings", []):
-            wtype = w.get("warning_type", "")
-            cwe = _cwe_citations(w, wtype)
-            if wtype not in _BRAKEMAN_SEVERITY:
-                # The scanner's own word for it, which a target's code can shape:
-                # redacted and bounded before it is printed.
-                print("brakeman: unmapped warning_type %s; using MEDIUM"
-                      % redact.redact_repr(wtype, 200), file=sys.stderr)
-            sev = _BRAKEMAN_SEVERITY.get(wtype, "MEDIUM")
-            out.append(make_finding(
-                self, n, group,
-                title=f"{wtype}: {w.get('message', '')}",
-                severity=sev,
-                confidence=_normalize_confidence(w.get("confidence", "medium")),
-                category="rails_security",
-                location={
-                    "file": w.get("file", ""),
-                    "line_start": w.get("line") or 1,
-                },
-                description=w.get("message", "No description provided."),
-                impact=f"Rails security issue of type {wtype}.",
-                remediation="Review the linked Brakeman documentation and refactor the affected code.",
-                references=as_list(w.get("link")),
-                citations={"cwe": cwe},
-                tool_evidence=omit_none({"rule_id": wtype, "advisory_url": w.get("link")}),
-            ))
+        for index, w in enumerate(data["warnings"]):
+            if not isinstance(w, dict):
+                raise not_the_report(self.name, "expected an object at warnings[%d]" % index)
+            try:
+                finding = self._finding(w, n, group)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                # Not the exception's own text: it can quote the capture.
+                raise not_the_report(self.name, "could not read warnings[%d]" % index) from None
+            out.append(finding)
             n += 1
         return out
+
+    def _finding(self, w: dict, n: int, group: str) -> dict:
+        wtype = w.get("warning_type", "")
+        cwe = _cwe_citations(w, wtype)
+        if wtype not in _BRAKEMAN_SEVERITY:
+            # The scanner's own word for it, which a target's code can shape:
+            # redacted and bounded before it is printed.
+            print("brakeman: unmapped warning_type %s; using MEDIUM"
+                  % redact.redact_repr(wtype, 200), file=sys.stderr)
+        sev = _BRAKEMAN_SEVERITY.get(wtype, "MEDIUM")
+        return make_finding(
+            self, n, group,
+            title=f"{wtype}: {w.get('message', '')}",
+            severity=sev,
+            confidence=_normalize_confidence(w.get("confidence", "medium")),
+            category="rails_security",
+            location={
+                "file": w.get("file", ""),
+                "line_start": w.get("line") or 1,
+            },
+            description=w.get("message", "No description provided."),
+            impact=f"Rails security issue of type {wtype}.",
+            remediation="Review the linked Brakeman documentation and refactor the affected code.",
+            references=as_list(w.get("link")),
+            citations={"cwe": cwe},
+            tool_evidence=omit_none({"rule_id": wtype, "advisory_url": w.get("link")}),
+        )

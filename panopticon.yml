@@ -275,6 +275,7 @@ groups:
       - tests/tools/test_legacy_sarif.py
       - tests/tools/test_legacy_sarif_integration.py
       - tests/tools/test_normalization_contract.py
+      - tests/tools/test_not_the_report.py
       - tests/test_first_party_advisories.py
       - tests/test_first_party_advisories_go.py
       - tests/test_first_party_advisories_jvm.py
