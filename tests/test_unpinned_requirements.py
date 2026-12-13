@@ -622,3 +622,23 @@ def test_advisories_counts_the_rows_left_out_and_ids_lists_each_id_once(tmp_path
     assert found == []
     row = _unpinned(dispositions)[0]
     assert (row["advisories"], row["ids"]) == (3, ["GHSA-a-0001", "GHSA-shared-0001"])
+
+
+def test_a_pin_that_changes_as_it_is_read_is_unknown(tmp_path):
+    """#3843: read as `foo==0.0.0` while it became `foo`, the pin was one the file no
+    longer held. A file that changes while it is read says nothing about its pins."""
+    import scripts.safe_write as safe_write
+    import scripts.tools.pip_audit as pip_audit
+    from unittest import mock
+    root = _tree(tmp_path, {"requirements.txt": "foo==0.0.0\n"})
+    real = safe_write._drain
+
+    def drain(path, stream, limit):
+        raw = real(path, stream, limit)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("foo\n")
+        return raw
+    with mock.patch.object(safe_write, "_drain", side_effect=drain):
+        assert pip_audit.requirement_pins(str(root / "requirements.txt"), str(root)) is None
+    assert pip_audit.requirement_pins(str(root / "requirements.txt"), str(root)) == set()
+

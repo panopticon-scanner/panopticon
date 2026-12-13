@@ -227,6 +227,39 @@ class TestNothingIsGrantedThatWasNotReadWhole(_Tree):
         self.assertEqual([], evidence_scope.identity_paths(self.root, claim))
 
 
+class TestADirectoryReplacedAfterTheCheck(_Tree):
+    """#3843: the proof's reads start at the target root and follow no link below it.
+    A directory on a confined path that is replaced by a link before the read is
+    refused, as a changed file is: nothing is proved from what it points at."""
+
+    def setUp(self):
+        super().setUp()
+        self.outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.outside, True)
+        os.makedirs(os.path.join(self.outside, "helper"))
+        with open(os.path.join(self.outside, "helper", "Cargo.toml"), "w", encoding="utf-8") as fh:
+            fh.write('[package]\nname = "helper"\nversion = "%s"\n' % VERSION)
+
+    def test_a_member_directory_swapped_for_a_link_proves_nothing(self):
+        # The member's own manifest inherits `publish = false`: not first-party. A
+        # directory that is a link when the read reaches it is refused, and proves nothing.
+        self.assertFalse(evidence.is_first_party_advisory(self._ingest(_osv(name="helper"))))
+        real_open, swapped = safe_write.os.open, []
+
+        def swapping(path, flags, *args, **kwargs):
+            if path == "crates" and not swapped:
+                member = os.path.join(self.root, "crates", "helper")
+                os.rename(member, member + ".was")
+                os.symlink(os.path.join(self.outside, "helper"), member)
+                swapped.append(member)
+            return real_open(path, flags, *args, **kwargs)
+        with mock.patch.object(safe_write.os, "open", side_effect=swapping):
+            finding = self._ingest(_osv(name="helper"))
+        self.assertTrue(swapped)
+        self.assertFalse(evidence.is_first_party_advisory(finding))
+        self.assertNotIn("package_origin", finding["tool_evidence"])
+
+
 class TestTheAdvisorIsToldWhatToAsk(unittest.TestCase):
     def test_the_prompt_has_the_first_party_rules(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

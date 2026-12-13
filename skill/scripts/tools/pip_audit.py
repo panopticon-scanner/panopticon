@@ -11,6 +11,7 @@ import tomllib
 
 from scripts.claim_scope import confined_to_root
 import scripts.redact as redact
+import scripts.safe_write as safe_write
 import scripts.safe_glob as safe_glob
 from .base import (ADVISORY_RECORD, advisory_record, cve_ids, make_finding, normalize_severity, omit_none, parse_json_bytes, scratch_cwd, target_root_cv)
 from .exec import run_tool
@@ -507,15 +508,25 @@ _MAX_CLOSURE_FILES = 64
 _INCLUDE_LIKE = re.compile(r"^(?:-[rcR]|--requirement|--constraint)")
 
 
-def _read_regular(real):
-    """`_bounded` over the regular file at `real`. Opened without following a link at
-    the name and without blocking, and read only if it IS a regular file: a FIFO a
-    target includes must not hold the reader, and a device is not a requirements file."""
-    fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", real)
-        return _bounded(fh.read(_MAX_READ_BYTES + 1))
+def _read_regular(real_root, real):
+    """`_bounded` over the regular file at `real`, below `real_root`. Opened without
+    blocking, and read only if it IS a regular file: a FIFO a target includes must not
+    hold the reader, and a device is not a requirements file.
+
+    #3843: through `safe_write.read_stable_regular_bytes_under`. Each directory from
+    the root down is opened from the one above it with no link followed, so a parent
+    replaced after the path was checked is not read through; and a file that changes
+    while it is read raises (`UnstableFileError`, an `OSError`). Either way the
+    caller cannot tell what the file says, and makes no claim. A file over the read
+    bound is cut, as before."""
+    if os.path.commonpath((real_root, real)) != real_root or real == real_root:
+        raise OSError(errno.EINVAL, "not below the root", real)
+    rel = os.path.relpath(real, real_root).replace(os.sep, "/")
+    try:
+        raw = safe_write.read_stable_regular_bytes_under(real_root, rel, _MAX_READ_BYTES + 1)
+    except safe_write.ReadLimitExceeded:
+        return "", True
+    return _bounded(raw)
 
 
 def requirement_files(path, root, cache=None):
@@ -567,7 +578,7 @@ def _requirement_closure(path, root):
         if real in walking or len(done) + len(walking) >= _MAX_CLOSURE_FILES:
             return False
         try:
-            text, cut = _read_regular(real)
+            text, cut = _read_regular(real_root, real)
         except OSError:
             return False
         if cut:
