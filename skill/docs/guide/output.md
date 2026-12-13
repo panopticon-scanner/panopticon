@@ -432,9 +432,18 @@ A failed capture loses that scanner's coverage, and the run's coverage is not ce
 that would have been PASS is INCONCLUSIVE. FAIL (a confirmed finding at or above the threshold)
 and OFF still take precedence, with coverage uncertified in each case.
 
-bundler-audit's older text report is read only from a capture that is not JSON at all. A capture
-that starts as JSON and does not parse fails and is never read as text. So does JSON that is not
-an object with a `results` array, and a text report with a `{` or `[` anywhere in it.
+bundler-audit's text report is read only from a capture that is not JSON at all, and only when it
+is a whole report as bundler-audit 0.9.3 prints one (#3862): the line `No vulnerabilities found`
+alone, or complete advisory blocks closed by `Vulnerabilities found!`. Any other text fails that
+scanner, with the reason in the report: a block with a line missing, a line that is no line of a
+report (an error message, say), a report with no last line, blank or colour-only output, an
+`Insecure Source URI found:` line, and `--verbose` output. Output nobody could read is never a
+clean scan. bundler-audit 0.7 prints a different block (an `Advisory:` line), which fails too.
+
+A capture that starts as JSON and does not parse fails and is never read as text. So does JSON
+that is not an object with a `results` array. So does a capture with a line of the text report
+before its first `{` or `[`: a text report with a bracket anywhere in it, and a text report
+followed by a JSON report. A banner before the JSON that holds no such line is left off as before.
 
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
