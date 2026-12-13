@@ -369,6 +369,52 @@ class TestAnEscapeBeforeThePayloadThatIsNoCode(_Capture):
                                  (dispositions[tool]["status"], len(findings)))
 
 
+class TestAC1ControlBeforeThePayload(TestAnEscapeBeforeThePayloadThatIsNoCode):
+    """#3865. The C1 controls that introduce a sequence (DCS, SOS, CSI, OSC, PM,
+    APC: 0x90, 0x98, 0x9B, 0x9D, 0x9E, 0x9F) were not seen at all before the
+    payload: they were left off as banner text, and the bracket after one was the
+    payload's start. CSI is `ESC[` in one byte, and to a terminal `\x9b[` is one
+    control, so `\x9b[]` read as `[]`: an empty array, a certified PASS. Each
+    refuses the capture now, as an ESC that starts no code does; none is removed.
+    Read as characters: as the byte, which is no UTF-8 character, or as U+009B."""
+
+    def captures(self):
+        array = json.dumps(self.ESLINT).encode("utf-8")
+        osv = json.dumps(_osv(CARGO, "crates.io", "/src/Cargo.lock")).encode("utf-8")
+        sarif = json.dumps({"version": "2.1.0", "runs": [
+            {"tool": {"driver": {"name": "Trivy"}}, "results": []}]}).encode("utf-8")
+        cases = {
+            "CSI []": ("eslint-security", b"\x9b[]"),
+            "U+009B []": ("eslint-security", "\u009b".encode("utf-8") + b"[]"),
+            "CSI and an array": ("eslint-security", b"\x9b" + array),
+            "a colour in CSI and an array": ("eslint-security", b"\x9b31m" + array),
+            "a banner, CSI and []": ("eslint-security", b"lint\n\x9b[]"),
+            "a code, then CSI []": ("eslint-security", b"\x1b[0m\x9b[]"),
+            "CSI and an object": ("osv-scanner", b"\x9b" + osv),
+            "CSI and SARIF": ("trivy", b"\x9b" + sarif),
+            "U+009B and SARIF": ("trivy", "\u009b".encode("utf-8") + sarif),
+        }
+        for byte in (0x90, 0x98, 0x9D, 0x9E, 0x9F):
+            cases["0x%02X []" % byte] = ("eslint-security", bytes([byte]) + b"[]")
+        return cases
+
+    def test_each_fails_the_capture(self):
+        for name, (tool, raw) in self.captures().items():
+            with self.subTest(capture=name):
+                self.assertEqual(raw, base.json_payload(raw))
+                self.assertEqual(b"", base.left_off_before_payload(raw))
+                extension = ".sarif" if tool == "trivy" else ".json"
+                self.assert_capture_failed(tool, tool + extension, raw)
+
+    def test_a_quotation_mark_that_ends_in_the_same_byte_is_read(self):
+        # U+201B is E2 80 9B: the byte 0x9B, inside a character that is no control.
+        array = json.dumps(self.ESLINT).encode("utf-8")
+        raw = "lint \u201b ok\n".encode("utf-8") + array
+        findings, dispositions, _t, _m = self.ingest("eslint-security", "eslint-security.json", raw)
+        self.assertEqual(("ok", 1), (dispositions["eslint-security"]["status"], len(findings)))
+        self.assertEqual("lint \u201b ok\n".encode("utf-8"), base.left_off_before_payload(raw))
+
+
 class TestACaptureInAnotherEncodingIsNotTouched(_Capture):
     """Gate run 2 on #3855, item 2. `json.loads` reads UTF-16, so a UTF-16 SARIF
     capture is a valid one. Its bytes were scanned as UTF-8: U+5B1B U+6D30 are
