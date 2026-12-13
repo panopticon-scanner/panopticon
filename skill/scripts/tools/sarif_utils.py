@@ -3,6 +3,7 @@
 This module exists to break the circular import between scripts.ingest_tools
 and scripts.tools.legacy_sarif. It is stdlib-only.
 """
+import functools
 import json
 import math
 import os
@@ -132,8 +133,18 @@ def is_scan_mount(base):
     path that is exactly the mount with its trailing slash -- which, since nothing is
     decoded, also means no percent sign. A ``?`` or ``#`` anywhere (so no query and
     no fragment, not even an empty one), or a control character or space (which a
-    URL parser strips before it looks), refuses it unparsed."""
-    if not isinstance(base, str) or any(ch in "?#" or ord(ch) <= 0x20 for ch in base):
+    URL parser strips before it looks), refuses it unparsed.
+
+    #3772: answered once per base text. Every result under one base asked again, and
+    each answer reads the whole base: a long base over many results was quadratic."""
+    if not isinstance(base, str):
+        return False
+    return _is_scan_mount_text(base)
+
+
+@functools.lru_cache(maxsize=256)
+def _is_scan_mount_text(base):
+    if any(ch in "?#" or ord(ch) <= 0x20 for ch in base):
         return False
     try:
         parts = urlsplit(base)
@@ -422,7 +433,14 @@ def result_rule(run, rules, result):
     rule_id = result.get("ruleId")
     if rule_id is not None and rule_id in rules:
         return rules[rule_id]
-    index = result.get("ruleIndex", _properties(result.get("rule")).get("index"))
+    # #3772: SARIF also names a rule in `rule.id` (a reportingDescriptorReference).
+    # With no `ruleId` that is the rule, when the driver lists it; it was never looked
+    # up, so the result had no rule's severity, CWEs or tags.
+    reference = _properties(result.get("rule"))
+    if (rule_id is None and "toolComponent" not in reference
+            and isinstance(reference.get("id"), str) and reference["id"] in rules):
+        return rules[reference["id"]]
+    index = result.get("ruleIndex", reference.get("index"))
     listed = _properties(_properties(run.get("tool")).get("driver")).get("rules")
     if (isinstance(index, bool) or not isinstance(index, int) or not isinstance(listed, list)
             or not 0 <= index < len(listed)):
@@ -438,7 +456,12 @@ def _names_its_rule(result, rule):
     its severity as read, and gets no kind."""
     if not rule:
         return False
-    if "toolComponent" in _properties(result.get("rule")):
+    reference = _properties(result.get("rule"))
+    if "toolComponent" in reference:
+        return False
+    # A rule named by `rule.id` alone gives its severity and tags (#3772, part 3) but
+    # no kind: such a result had none, and stays with the advisor as it did.
+    if result.get("ruleId") is None and "id" in reference:
         return False
     rule_id = result.get("ruleId")
     return rule_id is None or rule.get("id") == rule_id

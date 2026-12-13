@@ -428,6 +428,14 @@ AGENT_FORBIDDEN_FIELDS = ("source", "reinforced", "corroborated", "corroborated_
                           "severity_cap")
 
 
+#: #3772: the `tool_evidence` keys ingest derives for a scanner's finding: a Trivy
+#: record's kind, the first-party marker and its files, where the scanner located it,
+#: and its record. An agent's finding does not carry them.
+AGENT_FORBIDDEN_TOOL_EVIDENCE = ("kind", "package_origin", "advisory_package", "identity_files",
+                                 "uri_base", "path_resolution", "path_context",
+                                 "advisory_record")
+
+
 def cell_panel(domain):
     """The panel an AGENT finding is filed under: its cell's (#3254).
 
@@ -460,6 +468,17 @@ def agent_finding(raw, path="<agent payload>"):
             print("synthesize: stripped self-asserted %r from %s in %s"
                   % (key, clean.get("id", "?"), path), file=sys.stderr)
             clean.pop(key)
+    evidence_in = clean.get("tool_evidence")
+    if isinstance(evidence_in, dict):
+        # #3772: what ingest says of a SCANNER's finding. Every reader that acts on
+        # these keys asks for a tool-sourced finding first, so an agent's copy is
+        # inert today; it is not carried, so no later reader can be the first to trust it.
+        clean["tool_evidence"] = dict(evidence_in)
+        for key in AGENT_FORBIDDEN_TOOL_EVIDENCE:
+            if key in evidence_in:
+                print("synthesize: stripped self-asserted tool_evidence.%s from %s in %s"
+                      % (key, clean.get("id", "?"), path), file=sys.stderr)
+                clean["tool_evidence"].pop(key)
     prov = clean.get("provenance")
     if isinstance(prov, dict):
         clean["provenance"] = dict(prov)

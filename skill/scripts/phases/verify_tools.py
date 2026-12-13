@@ -454,6 +454,13 @@ def _tool_verify_entry(review_root, manifest, queue_id, finding, host, lift=None
         located = safe_finding["location"].get("file")
     if located == _REDACTED_CLAIM_PATH:
         located = None
+    # #3772: a finding the scanner located OUTSIDE the scan mount (`uri_base`) names a
+    # file that is not the review root's, whatever its `location.file` is spelled. The
+    # review root's file of that name, and its review cell, are not its evidence: the
+    # advisor would judge it against a lock or source the scanner never named, and a
+    # confirmed HIGH gates. It is granted nothing, and so answers NEEDS_MORE_INFO.
+    if isinstance(safe_finding, dict) and evidence.located_outside(safe_finding):
+        located = None
     abs_files = coverage.group_files_containing(review_root, located)
     # #3231 A1/A2: the cell, plus the claim's bounded closure, plus (once) what a
     # NEEDS_MORE_INFO named -- recorded in the prompt, so the advisor knows its fence.
