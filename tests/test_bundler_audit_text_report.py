@@ -235,6 +235,11 @@ class TestTextBeforeTheJson(unittest.TestCase):
         "a torn block, then an empty JSON report": TORN + EMPTY_JSON,
         "the clean line, then a JSON report": CLEAN + EMPTY_JSON,
         "one line of a block": "Solution: none\n" + EMPTY_JSON,
+        # #3904 review: two guards no test noticed the loss of.
+        "an indented line of a block": "  Solution: none\n" + EMPTY_JSON,
+        "lines ended by a bare CR": "banner\rSolution: none\r" + EMPTY_JSON,
+        "a line of a block after megabytes of blank lines":
+            "\n" * 200_000 + " \n\t\n" + "Solution: none\n" + EMPTY_JSON,
         "an insecure source": "Insecure Source URI found: http://x.test/\n" + EMPTY_JSON,
         "a title with a bracket in it": REPORT.replace("affected", "affected [upstream]"),
         "a name with a brace in it": REPORT.replace("rack", "rack{x}"),
@@ -258,6 +263,7 @@ class TestTextBeforeTheJson(unittest.TestCase):
         document = json.dumps({"version": "0.9.3", "results": []})
         for banner in ("", "Download ruby-advisory-db ...\nruby-advisory-db:\n  advisories:\t934\n",
                        "warning: something deprecated\n", "\x1b[33mwarning\x1b[0m\n",
+                       "warning\n \n\t\n\n", " \n",          # a blank line is no line of a report
                        "Names: a\nTitled: b\nVersion 3\n"):
             with self.subTest(banner=banner):
                 raw = (banner + document).encode("utf-8")

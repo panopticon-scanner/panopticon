@@ -41,11 +41,15 @@
     so a text report with advisories followed by `{"results": []}` was read as that empty
     JSON report. A capture with any line of the text report before its first bracket now
     fails. A banner that holds no such line is still left off.
-  - **If you relied on the text reading:** two things it accepted now fail. Advisory blocks
-    with no `Vulnerabilities found!` after them, and a report with an `Insecure Source URI
-    found:` line, which the text reader makes no finding of (the JSON report carries it).
+  - **If you relied on the text reading:** three things it accepted now fail. Advisory blocks
+    with no `Vulnerabilities found!` after them. A report with an `Insecure Source URI
+    found:` line, which the text reader makes no finding of (the JSON report carries it). And
+    a whole report with the download or update banner before it (`Download ruby-advisory-db
+    ...`, `Updating ruby-advisory-db ...`): the banner is no line of a report.
     `--verbose` output and bundler-audit 0.7's block (an `Advisory:` line) were never read:
     they counted as a clean scan, and now fail.
+  - **An advisory with a GHSA and no CVE is read.** The old reader needed a `CVE:` line in
+    every block, so such an advisory was dropped from a text report unsaid.
   - A zero-byte or blank capture was already refused by the ingest (`empty output file`). The
     adapter now refuses one too.
 - **What the `--severity` floor left out is shown where a reader looks (#3885).** The report
