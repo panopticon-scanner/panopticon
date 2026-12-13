@@ -139,8 +139,17 @@ class TestTheDocTreeInfoStands(_Tree):
                                              report["meta"]["coverage"]["doc_policy"]["downgraded"])
                             self.assertEqual(("PASS", 0), (report["summary"]["gate"], exit_code))
                             counters = report["meta"]["coverage"]["ocrdb"]["overrides"]
-                            self.assertEqual((0, 0, 0), (counters["missing"], counters["clamped"],
-                                                         counters["up"]))
+                            self.assertEqual((0, 0), (counters["missing"], counters["clamped"]))
+                            # #3867: a reasoned override is counted in the direction its
+                            # reviewer moved it from the code's default, as written. The
+                            # policy's INFO is not the reviewer's: it was counted `down`,
+                            # a raise included. (This pinned `up == 0` for every case.)
+                            reasoned = isinstance(override, dict) and bool(override.get("reason"))
+                            rank = WRITTEN.index
+                            moved = rank(written) - rank(DEFAULTS[code]) if reasoned else 0
+                            self.assertEqual((int(reasoned), int(moved < 0), int(moved > 0)),
+                                             (counters["count"], counters["up"],
+                                              counters["down"]))
                             self.assertNotIn("severity_ceiling", finding)
 
     def test_the_marker_is_never_published(self):
