@@ -641,6 +641,15 @@ class TestBodyDefang(unittest.TestCase):
         self.assertIn("](%s)" % trusted, body)
 
 
+def _checkout_root(test):
+    """#3849: a checkout root that exists and holds no UUID, whatever the real
+    checkout's path is: a directory `tempfile` names (a short random name), as the
+    root an explicit `root=` must be."""
+    directory = tempfile.TemporaryDirectory(prefix="checkout-")
+    test.addCleanup(directory.cleanup)
+    return os.path.realpath(directory.name) + "/"
+
+
 class TestRepoRootPortability(unittest.TestCase):
     """#602: REPO_ROOT was a hardcoded machine-specific absolute path; on any
     other machine scrub() silently no-opped and leaked local paths into public
@@ -659,9 +668,15 @@ class TestRepoRootPortability(unittest.TestCase):
                          "see skill/scripts/run_tools.py here")
 
     def test_scrub_does_not_rewrite_sibling_prefixes(self):
-        sibling = file_issues.repo_root().rstrip("/") + "-docs/guide.md"
-        self.assertEqual(file_issues.scrub("see %s here" % sibling),
+        # #3849: a fixed root, not the checkout's own: a checkout path holding a UUID
+        # (a review harness's temp clone) is masked as a secret before any prefix is
+        # compared, and the test then failed on the mask, not on the rule.
+        root = _checkout_root(self)
+        sibling = root.rstrip("/") + "-docs/guide.md"
+        self.assertEqual(file_issues.scrub("see %s here" % sibling, root=root),
                          "see %s here" % sibling)
+        self.assertEqual(file_issues.scrub("see %sguide.md here" % root, root=root),
+                         "see guide.md here")
 
     def test_repo_relative_passes_through_relative_and_foreign_paths(self):
         self.assertEqual(file_issues.repo_relative("skill/a.py"), "skill/a.py")
