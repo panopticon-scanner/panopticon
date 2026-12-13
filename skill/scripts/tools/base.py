@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from typing import Any, Protocol
 
 from scripts import redact
-from scripts.inert import INERT_ESCAPE_CODE_POINTS, spelled, surrogate_free
+from scripts.inert import INERT_ESCAPE_CODE_POINTS, escape_surrogates, spelled, surrogate_free
 from scripts.provenance import tool_provenance
 from scripts.tolerant_json import depth_checked
 
@@ -296,6 +296,32 @@ def left_off_before_payload(raw: bytes) -> bytes:
     return b""
 
 
+def unique_members(pairs):
+    """`json.loads`'s `object_pairs_hook` for scanner output (#3772): one object from
+    its members, refused (`ValueError`) when two members have one name. JSON leaves a
+    repeated name undefined, the decoder keeps the last, and another reader of the
+    same file may keep the first: a `uri` or a `tags` read either way is no reading.
+
+    Also refused: two names that become one once their lone surrogates are spelled
+    (`surrogate_free`, which every reader applies next), where the later would
+    silently replace the earlier. A name with no surrogate is not respelled."""
+    built = dict(pairs)
+    if len(built) != len(pairs):
+        raise ValueError("a JSON object in the capture names one member twice")
+    if not all(name.isascii() for name in built):
+        if len({escape_surrogates(name) for name in built}) != len(built):
+            raise ValueError("two member names of a JSON object in the capture are the "
+                             "same once spelled")
+    return built
+
+
+def loads_capture(text):
+    """`json.loads` for a scanner's capture: nesting bounded (`depth_checked`, #2959),
+    repeated member names refused (`unique_members`, #3772), and lone surrogates
+    spelled (`surrogate_free`, #2951)."""
+    return surrogate_free(json.loads(depth_checked(text), object_pairs_hook=unique_members))
+
+
 def parse_json_bytes(raw: bytes) -> Any:
     """Decode scanner output bytes tolerantly and parse as JSON — the shared
     adapter idiom (one home for the decoding policy). Reads the payload
@@ -304,7 +330,9 @@ def parse_json_bytes(raw: bytes) -> Any:
     MAX_JSON_DEPTH (#2959), still raises. A lone surrogate comes back spelled
     (#2951)."""
     cleaned = json_payload(raw)
-    return surrogate_free(json.loads(depth_checked(cleaned.decode("utf-8", errors="replace"))))
+    # #3772: strict. A byte that is not UTF-8 used to become U+FFFD, and a path
+    # spelled with one can name a real directory. Such a capture is not read.
+    return loads_capture(cleaned.decode("utf-8"))
 
 
 def not_the_report(tool: str, what: str) -> ValueError:

@@ -283,6 +283,7 @@ groups:
       - tests/test_first_party_shared_readers.py
       - tests/test_first_party_trivy_record.py
       - tests/test_first_party_identity_files.py
+      - tests/test_refused_scanner_shapes.py
       - tests/test_ansi_in_capture.py
       - tests/test_bundler_audit_text_report.py
       - tests/test_advisory_groups.py

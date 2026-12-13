@@ -191,23 +191,82 @@ def artifact_outside_mount(artifact, run):
       a bare symbol -- semgrep and CodeQL write ``%SRCROOT%`` so -- and is read as
       no base.
 
-    A non-object, or one with no string uri, locates nothing and is not outside."""
+    A non-object, or one with no string uri, locates nothing and is not outside.
+
+    #3772, two more, each read as outside rather than resolved:
+    - a path-absolute uri (``/src/x``) under a base the run DEFINES with an
+      authority or a scheme other than ``file`` (``https://host/``, ``file://host/``),
+      or one that cannot be read. A path-absolute reference keeps its base's scheme
+      and authority (RFC 3986 5.2.2), so there it names another host's path. Under
+      ``file:///anything/`` it is still this machine's path, judged for itself;
+    - an ``index`` into ``run.artifacts``: the location that entry records is the
+      artifact's too, so it is judged as well, and an entry that cannot be read is
+      outside."""
     if not isinstance(artifact, dict):
         return False
+    if "index" in artifact and _indexed_artifact_outside(artifact["index"], run):
+        return True
     uri, base_id = artifact.get("uri"), artifact.get("uriBaseId")
     if not isinstance(uri, str):
         return False
     if uri.startswith("/") or _URI_SCHEME.match(uri):
-        return path_outside_mount(uri)
+        if path_outside_mount(uri):
+            return True
+        return (uri.startswith("/") and base_id is not None
+                and _moves_a_path_elsewhere(_defined_base(run, base_id)))
     if base_id is None:
         return False
+    base = _defined_base(run, base_id)
+    if base is _UNDEFINED:
+        return False
+    return not is_scan_mount(base)
+
+
+#: A base id the run does not define: a bare symbol (`%SRCROOT%`), read as no base.
+_UNDEFINED = object()
+
+
+def _moves_a_path_elsewhere(base):
+    """#3772: whether a defined base gives a path-absolute uri another host or scheme:
+    one with an authority, a scheme other than `file`, or one that cannot be read.
+    An undefined base (`_UNDEFINED`) is no base."""
+    if base is _UNDEFINED:
+        return False
+    if not isinstance(base, str):
+        return True
+    try:
+        parts = urlsplit(base)
+    except ValueError:
+        return True
+    return bool(parts.netloc) or parts.scheme.lower() not in ("", "file")
+
+
+def _defined_base(run, base_id):
+    """The uri of the base `base_id` names in the run's `originalUriBaseIds`;
+    `_UNDEFINED` when the run defines none by that id (no table, a null table, no such
+    entry); None for one it defines and that cannot be read (a chained base, an entry
+    that is not an object, a table that is not an object, an id that is not a string)."""
     bases = run.get("originalUriBaseIds") if isinstance(run, dict) else None
     if bases is None or (isinstance(bases, dict) and isinstance(base_id, str)
                          and base_id not in bases):
-        return False
+        return _UNDEFINED
     entry = bases.get(base_id) if isinstance(bases, dict) and isinstance(base_id, str) else None
-    base = entry.get("uri") if isinstance(entry, dict) and "uriBaseId" not in entry else None
-    return not is_scan_mount(base)
+    return entry.get("uri") if isinstance(entry, dict) and "uriBaseId" not in entry else None
+
+
+def _indexed_artifact_outside(index, run):
+    """#3772: whether the `run.artifacts` entry an artifact location points to records
+    a place outside the mount, or cannot be read at all (an index that is not an
+    integer in range, an entry or a location that is not an object)."""
+    artifacts = run.get("artifacts") if isinstance(run, dict) else None
+    if (isinstance(index, bool) or not isinstance(index, int)
+            or not isinstance(artifacts, list) or not 0 <= index < len(artifacts)):
+        return True
+    entry = artifacts[index]
+    location = entry.get("location") if isinstance(entry, dict) else None
+    if not isinstance(location, dict):
+        return True
+    return artifact_outside_mount({k: v for k, v in location.items() if k != "index"}, run)
 
 
 def norm_uri(uri):
@@ -369,6 +428,35 @@ def result_rule(run, rules, result):
             or not 0 <= index < len(listed)):
         return {}
     return _properties(listed[index])
+
+
+def _names_its_rule(result, rule):
+    """#3772: whether `rule` is certainly the one `result` reports. A result whose
+    `ruleId` the run's driver does not list, or that names its rule in a tool
+    component (an extension), was matched to a driver rule by index alone, and an
+    index that disagrees with the id is no evidence of either. Such a result keeps
+    its severity as read, and gets no kind."""
+    if not rule:
+        return False
+    if "toolComponent" in _properties(result.get("rule")):
+        return False
+    rule_id = result.get("ruleId")
+    return rule_id is None or rule.get("id") == rule_id
+
+
+def _result_failed(result):
+    """#3772: SARIF's `kind`: only `fail` (the default when absent) reports a
+    problem. `pass`, `notApplicable`, `informational`, `review` and `open` do not,
+    and anything else is unknown: none is read as an advisory."""
+    return result.get("kind", "fail") == "fail"
+
+
+def _is_trivy_run(run):
+    """#3772: whether the run's driver is Trivy (its own spelling is `Trivy`). A
+    `trivy.sarif` whose driver names another tool is not Trivy's output, and none of
+    its results gets the Trivy kind."""
+    name = _properties(_properties(run.get("tool")).get("driver")).get("name")
+    return isinstance(name, str) and name.casefold() == "trivy"
 
 
 def _properties(value):
@@ -794,7 +882,13 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                 result_props = _properties(res.get("properties"))
                 rule_tags = rule_props.get("tags")
                 tags = " ".join(str(t) for t in rule_tags) if isinstance(rule_tags, list) else ""
-                finding_kind = trivy_kind(rule_tags) if tool_name == "trivy" else None
+                # #3772: the kind decides the first-party marker and the advisory record,
+                # so it is read only where the rule is certainly this result's own and the
+                # run is Trivy's, from the tags Trivy wrote; else there is none.
+                kind_tags = (rule_tags if tool_name == "trivy"
+                             and _is_trivy_run(run) and _names_its_rule(res, rule)
+                             and _result_failed(res) else None)
+                finding_kind = trivy_kind(kind_tags) if tool_name == "trivy" else None
                 blob = " ".join([res.get("ruleId", ""), tags,
                                  json.dumps(result_props, default=str)])
                 # #1578 I1: the tag scrape, UNION the rule's CWE taxonomy
@@ -836,7 +930,7 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
                     # so the report counts it where it already counts those
                     # (`meta.tools.unplaceable`). No new counter.
                     tool_evidence["path_resolution"] = PATH_UNRESOLVED
-                record = _trivy_record(run, res, rule_id, rule_tags) \
+                record = _trivy_record(run, res, rule_id, kind_tags) \
                     if tool_name == "trivy" else None
                 if record is not None:
                     tool_evidence[ADVISORY_RECORD] = record
