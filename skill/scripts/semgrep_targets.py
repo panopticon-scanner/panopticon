@@ -369,8 +369,8 @@ def _run_list(run, field):
 
 
 def _run_results(run):
-    """The run's mutable `results` list, creating one for a run that leaves the key
-    out. None for a `results` that is there and is not a list, `null` included.
+    """The run's mutable `results` list. None for a run that has no such list: the
+    key left out, or a `results` that is not a list, `null` included.
 
     #3842: the shared converter fails a capture whose `results` is present and not a
     list. `_run_list` read a `null` one as absent and wrote `[]` in its place, so the
@@ -378,10 +378,12 @@ def _run_results(run):
     Dockerfile variant and a clean scan in a tree with one. The merge repairs no
     shape. It declines this one, the primary is kept as it is, and the converter
     fails it in both trees, which is what #3713 asks of them. A second pass with
-    such a `results` is declined too, and is not read as a pass that found nothing."""
-    if "results" not in run:
-        run["results"] = []
-    value = run["results"]
+    such a `results` is declined too, and is not read as a pass that found nothing.
+
+    #3906: the same for a run that leaves the key out. The converter now fails it,
+    and this used to write `[]` there, which would have made the merged capture a
+    clean scan again in a tree with a Dockerfile variant."""
+    value = run.get("results")
     return value if isinstance(value, list) else None
 
 

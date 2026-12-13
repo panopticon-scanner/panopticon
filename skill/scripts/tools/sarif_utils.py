@@ -638,6 +638,10 @@ def _failed_invocation(run):
     return None
 
 
+#: #3906: the refusal of a SARIF log whose list of runs is empty.
+NO_RUN = "expected at least one run"
+
+
 def _runs(sarif, tool_name):
     """The runs of a SARIF log; ValueError when the document has no list of them.
 
@@ -646,12 +650,24 @@ def _runs(sarif, tool_name):
     scanner whose output nobody could read certified a clean scan. Such a
     capture is malformed, as torn JSON is, and raising here is what makes the
     ingest record the adapter `failed`. This is the envelope rule #2105 gave
-    the osv-scanner and roslyn-secguard adapters. An empty list of runs is
-    still a list, and a run with an empty `results` list is a clean scan.
+    the osv-scanner and roslyn-secguard adapters.
+
+    #3906: and a log with NO run is not a clean scan. A scanner that was started
+    writes one run, and one that finished with nothing to report writes it an empty
+    `results` list. That is what each scanner on this converter writes at its pinned
+    version, read from its own source: bandit 1.9.4 (`formatters/sarif.py` sets
+    `run.results = []`), gitleaks 8.18.4 (`report/sarif.go`, `results :=
+    []Results{}`), gosec 2.29.0 (`report/sarif/formatter.go`, `results :=
+    []*Result{}`), trivy 0.76.2 (go-sarif 2.3.3, `NewRunWithInformationURI`) and
+    semgrep 1.186.0 (`Sarif_output.ml`, `create_run ~results`). None leaves an
+    empty list out, so none is excepted. A log with no run, like a run with no
+    `results` (`sarif_to_findings`), does not say that a scan finished.
     """
     runs = sarif.get("runs") if isinstance(sarif, dict) else None
     if not isinstance(runs, list):
         raise _unusable(tool_name, "expected an object with a runs array")
+    if not runs:
+        raise _unusable(tool_name, NO_RUN)
     return runs
 
 
@@ -715,7 +731,9 @@ def sarif_to_findings(sarif, tool_name, group, prefix, start=1,
         if failed is not None:
             raise _unusable(tool_name, "the scanner reported a failed execution at "
                                        "%s.invocations[%d]" % (at, failed))
-        results = run.get("results", [])
+        # #3906: a run with no `results` key was read as one with none: a clean
+        # scan. Left out, the list is no more there than when it is null.
+        results = run.get("results")
         if not isinstance(results, list):
             raise _unusable(tool_name, "expected an array at %s.results" % at)
         try:

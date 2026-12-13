@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **SARIF: a log with no run, or a run with no results, is no longer a clean scan (#3906).**
+  For the scanners on the shared SARIF converter (bandit, gitleaks, gosec, semgrep, trivy),
+  `{"runs": []}` and a run with no `results` key read as a scan that found nothing: `empty`,
+  PASS, certified. Neither says that a scan finished.
+  - Both now fail the scanner, with `expected at least one run` or `expected an array at
+    runs[0].results`. The run is INCONCLUSIVE, coverage is not certified and `security_gate`
+    exits 2.
+  - A clean scan is one run with an empty `results` list. Each of the five writes exactly
+    that for a clean target at its pinned version (bandit 1.9.4, gitleaks 8.18.4, gosec
+    2.29.0, semgrep 1.186.0, trivy 0.76.2), read from its source. None leaves the list out,
+    so none is excepted.
+  - Semgrep's Dockerfile-only pass is no longer merged into a run that leaves `results` out.
+    The merge used to write an empty list there, which would have made the same capture fail
+    in a tree with no Dockerfile variant and pass in a tree with one.
+  - roslyn-secguard has its own adapter and is not changed.
 - **A capture that is not a regular file fails at once and no longer stalls ingestion
   (#3854).** The ingest opened a capture before its byte cap applied, and `open()` on a FIFO
   with no writer never returns. With one such capture in the tools directory, standalone

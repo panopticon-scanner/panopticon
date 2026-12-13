@@ -164,10 +164,11 @@ class TestLegacySarifAdapter(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError):
             adapter.parse(b"{not valid sarif", "g1")
 
-    def test_parse_empty_runs_returns_empty(self):
+    def test_parse_a_log_with_no_run_is_refused(self):
+        # #3906: it read as a scan that found nothing. A scanner that ran writes a run.
         adapter = legacy.LegacySarifAdapter("semgrep")
-        findings = adapter.parse(json.dumps({"runs": []}).encode(), "g1")
-        self.assertEqual(findings, [])
+        with self.assertRaisesRegex(ValueError, "^semgrep: expected at least one run$"):
+            adapter.parse(json.dumps({"runs": []}).encode(), "g1")
 
     def test_parse_empty_results_returns_empty(self):
         adapter = legacy.LegacySarifAdapter("semgrep")
