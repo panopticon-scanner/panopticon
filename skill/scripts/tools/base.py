@@ -113,6 +113,8 @@ SEV_MAP = {
 
 # Each distinct unmapped value is reported once, not once per finding.
 _warned_severities: set[str] = set()
+#: How much of an unmapped severity word the warning shows, after redaction.
+SEVERITY_WORD_SHOWN = 200
 
 ID_RE = re.compile(r"^[A-Z]{2,4}-\d{3,}$")
 
@@ -136,8 +138,12 @@ def normalize_severity(value: str | None) -> str:
         return SEV_MAP[key]
     if key not in _warned_severities:
         _warned_severities.add(key)
-        print("unmapped tool severity %r; grading it INFO. Add it to "
-              "tools.base.SEV_MAP if it means something higher." % value,
+        # #3905: the word is the scanner's, and a target can shape it: in a text
+        # report it is whatever stood after `Criticality:`. It was printed as
+        # written. Redacted and bounded first, as Brakeman's unmapped warning type is.
+        print("unmapped tool severity %s; grading it INFO. Add it to "
+              "tools.base.SEV_MAP if it means something higher."
+              % redact.redact_repr(value, SEVERITY_WORD_SHOWN),
               file=sys.stderr, flush=True)
     return "INFO"
 

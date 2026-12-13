@@ -20,6 +20,10 @@
     It was read as a dependency with no advisory.
   - **SpotBugs:** a capture that holds only colour codes fails. It read as a report with no
     bug.
+  - **The unmapped-severity warning no longer prints the scanner's word as written.** A
+    severity word with no place in the map is graded INFO with a warning on stderr that
+    quoted it. The word is the scanner's, and a target can shape it, so it is redacted and
+    cut to 200 characters first.
   - **What does not change:** the scanner's own report of a target with nothing to report is
     `empty` and certified, and a report with findings keeps them. A dependency-check
     dependency with no `vulnerabilities` key is one with none.
