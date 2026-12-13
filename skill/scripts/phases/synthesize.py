@@ -16,6 +16,7 @@ import scripts.x0x_report as x0x_report
 from . import child
 from . import engine
 from . import runio
+from . import tools as tools_phase
 from . import requests
 from . import verify_tools
 
@@ -483,7 +484,16 @@ def synthesize_execute(review_root, manifest):
         cmd += ["--tools-exclude", glob]
     tool_marker = (runio._load_json(
         runio._pano(review_root, "tools-ran.json")) or {})
-    if tool_marker.get("ran") or "outputs" in tool_marker:
+    # #3785: a marker the tools phase wrote for a scan it attempted -- one that ran,
+    # crashed, or names its outputs -- hands synthesis the tools directory, so a
+    # selected scanner with no usable capture is lost coverage. An older or edited
+    # marker with no `outputs` key (`{"ran": false, "crashed": true}`) used to drop
+    # the flag, and a torn capture certified. Only the `--no-tools` marker is not a
+    # scan, and it takes the branch below.
+    attempted = isinstance(tool_marker, dict) and bool(tool_marker) and (
+        tool_marker.get("ran") or "outputs" in tool_marker or tool_marker.get("crashed")
+        or tool_marker.get("note") != tools_phase.NO_TOOLS_NOTE)
+    if attempted:
         cmd += ["--tools-dir", runio._pano(review_root, "tools")]
         # Pin synthesize's fixture posture to the tool-verify queue's
         # (#5.0-03): both must ingest the SAME tool findings or synthesize

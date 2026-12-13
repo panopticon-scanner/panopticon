@@ -289,6 +289,29 @@ def _mark_unverified(path):
         fh.write(json.dumps(report, indent=2))
 
 
+#: #3785: why a replay that could not ingest the archive's tool output does not certify.
+TOOLS_NOT_INGESTED = ("replay: the archive records no target exclusion policy, so its tool "
+                      "output was not ingested and tool coverage is not certified")
+
+
+def _mark_tools_not_ingested(path):
+    """#3785: the replayed report of an archive whose exclusion policy is unknown.
+    `--tools-dir` is dropped (#3388), so no selected scanner's capture was read, and a
+    torn one could not lose the run its coverage: it read PASS, certified. Any doubt
+    reads as not certified, with the reason named; a PASS becomes INCONCLUSIVE."""
+    with open(path, encoding="utf-8") as fh:
+        report = json.load(fh)
+    summary = report.setdefault("summary", {})
+    summary["coverage_certified"] = False
+    if summary.get("gate") == "PASS":
+        summary["gate"] = "INCONCLUSIVE"
+    summary["coverage_note"] = "; ".join(
+        filter(None, (summary.get("coverage_note"), TOOLS_NOT_INGESTED)))
+    report.setdefault("meta", {})["replay_tools_not_ingested"] = True
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(report, indent=2))
+
+
 def replay(args):
     repo = os.path.abspath(args.repo or os.path.dirname(HERE))
     import runpy
@@ -369,6 +392,8 @@ def replay(args):
                 _scrub_scratch(os.path.join(out_dir, name), root, out_dir)
         if trust and os.path.isfile(out_path):
             _mark_unverified(out_path)
+        if not exclude_policy_available and os.path.isfile(out_path):
+            _mark_tools_not_ingested(out_path)
     with open(os.path.join(out_dir, "replay.json"), "w", encoding="utf-8") as fh:
         json.dump({"repo": repo, "review_root": review_root, "run_folder": run_folder,
                    "argv": [a.replace(root, "<scratch>") for a in cmd],

@@ -823,6 +823,28 @@ class ArchivedToolReceiptTest(unittest.TestCase):
         self.assertIsNone(record["target_exclude_globs"])
         self.assertNotIn("--tools-dir", record["argv"])
         self.assertIn("target exclude policy unavailable", err)
+        # #3785: with the tool output not read, the replay does not certify, and says
+        # why. A selected scanner's torn capture certified here before.
+        summary = report["summary"]
+        self.assertIs(False, summary["coverage_certified"])
+        self.assertNotEqual("PASS", summary.get("gate"))
+        self.assertIn(replay_report.TOOLS_NOT_INGESTED, summary["coverage_note"])
+        self.assertIs(True, report["meta"]["replay_tools_not_ingested"])
+
+    def test_a_pass_with_no_tool_output_read_is_inconclusive(self):
+        out = os.path.join(self.base, "marked.json")
+        for gate, expected in (("PASS", "INCONCLUSIVE"), ("FAIL", "FAIL"),
+                               ("INCONCLUSIVE", "INCONCLUSIVE")):
+            with self.subTest(gate=gate):
+                with open(out, "w", encoding="utf-8") as fh:
+                    json.dump({"summary": {"gate": gate, "coverage_certified": True,
+                                           "coverage_note": "earlier note"}}, fh)
+                replay_report._mark_tools_not_ingested(out)
+                with open(out, encoding="utf-8") as fh:
+                    summary = json.load(fh)["summary"]
+                self.assertEqual((expected, False), (summary["gate"], summary["coverage_certified"]))
+                self.assertEqual("earlier note; " + replay_report.TOOLS_NOT_INGESTED,
+                                 summary["coverage_note"])
 
     def test_an_explicit_empty_policy_is_available_and_keeps_the_tool_axis(self):
         self._manifest(outputs=["semgrep.sarif"], exclude_globs=[])

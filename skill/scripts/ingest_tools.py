@@ -99,11 +99,28 @@ class ToolsListing(NamedTuple):
     # that is there, or may be, and could not be read -- including a "no such file"
     # met while the entries were read, which is a directory that was there.
     missing: bool = False
+    # #3785: names that are not read but would be a known adapter's capture with a
+    # leading dot or another case of suffix (`.bandit.sarif`, `bandit.SARIF`). They
+    # used to be skipped without a word; they are disclosed as unbound.
+    misnamed: tuple = ()
+
+
+def _misnamed_capture(name):
+    """Whether `name`, which is not read as a capture, would be a known adapter's
+    capture but for a leading dot or the case of its suffix. An ordinary dotfile
+    (`.DS_Store`) or any other name is not."""
+    bare = name.lstrip(".")
+    lower = bare.lower()
+    for suffix in _OUTPUT_SUFFIXES:
+        if lower.endswith(suffix) and bare[:-len(suffix)] in ADAPTERS:
+            return True
+    return False
 
 
 def list_tools_dir(tools_dir):
     """The capture-shaped basenames in `tools_dir`, sorted: not hidden, `.sarif` or `.json`."""
     names = []
+    misnamed = []
     try:
         scan = os.scandir(tools_dir)
     except OSError as exc:
@@ -113,9 +130,11 @@ def list_tools_dir(tools_dir):
             for entry in scan:
                 if not entry.name.startswith(".") and entry.name.endswith(_OUTPUT_SUFFIXES):
                     names.append(entry.name)
+                elif _misnamed_capture(entry.name):
+                    misnamed.append(entry.name)
     except OSError as exc:
         return ToolsListing((), exc)
-    return ToolsListing(tuple(sorted(names)))
+    return ToolsListing(tuple(sorted(names)), misnamed=tuple(sorted(misnamed)))
 
 
 #: #3854: the reason for a capture that is a FIFO, a directory, a device, a socket
@@ -146,12 +165,20 @@ def _output_files(tools_dir, allowed_outputs=None, unbound_out=None, listing=Non
     caller's or this one's, yields nothing.
     """
     allowed = None if allowed_outputs is None else frozenset(allowed_outputs)
-    names = (listing if listing is not None else list_tools_dir(tools_dir)).names
+    looked = listing if listing is not None else list_tools_dir(tools_dir)
+    names = looked.names
     kept = [os.path.join(tools_dir, name) for name in names
             if allowed is None or name in allowed]
-    if unbound_out is not None and allowed is not None:
-        unbound_out.extend([name for name in names
-                            if name not in allowed][:MAX_UNBOUND_OUTPUT_NAMES])
+    for name in looked.misnamed:
+        # #3785: not read, and said so. A name that looks like a capture and is not
+        # one could hold a selected scanner's output under a name nobody reads.
+        print("ingest skip %s: not read as a capture (a leading dot, or the case of "
+              "its suffix); named as unbound output"
+              % inert_text(os.path.join(tools_dir, name), limit=240, mode="path"),
+              file=sys.stderr)
+    if unbound_out is not None:
+        unbound = [name for name in names if allowed is not None and name not in allowed]
+        unbound_out.extend((unbound + list(looked.misnamed))[:MAX_UNBOUND_OUTPUT_NAMES])
     return kept
 # Top-level dirs that are never project source: a nested checkout, the git dir,
 # and panopticon's OWN artifact tree.
