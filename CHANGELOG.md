@@ -19,6 +19,13 @@
   - **A tie between a claim and a scanner finding at one line goes to the claim, in any order.**
     It went to the one loaded first: the claim in the driver's order, the scanner finding in
     another. Ties between two claims are unchanged.
+- **#3734 D: a scanner rule's hits under a claim of another category are named.** A rule that
+  fires several times in a file is one finding, with its other hits in `additional_loci`. A claim
+  at its line absorbs it, and those hits were carried onto the claim's row only when the two shared
+  a category: otherwise they were on no row, and the report said the rule fired once. They are now
+  named on the row in `merged_scanner_hits` (the scanner, rule, category, count and each hit), apart
+  from the row's own lines, and go with the scanner finding when it comes back as its own row. A
+  reviewer cannot write the field.
 - **#3734 C: a confirmed finding counts in its own group's panel grade, whichever row the merge
   kept.** When findings merged at one line, the surviving row's group and panel decided which
   group's panel grade counted them. A claim of another cell that won the merge took a confirmed

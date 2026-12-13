@@ -419,6 +419,8 @@ AGENT_FORBIDDEN_FIELDS = ("source", "reinforced", "corroborated", "corroborated_
                           # #3731, #3732: what the controller says of a merge group's
                           # weight and of an aggregated finding's severity.
                           "weight_from", "weight_with", "severity_from",
+                          # #3734: the hits of a scanner finding merged under a row.
+                          "merged_scanner_hits",
                           # #3755: what the controller says of a row its gate left out.
                           "gate",
                           # #3754: what the controller and the advisor say of a severity.

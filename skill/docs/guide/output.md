@@ -212,6 +212,11 @@ scanner finding is one line, because no scanner adapter reports a span: no hit c
 weighs as its widest hit, and a hit in `additional_loci` keeps its `line_end`) would apply only
 if an adapter reported a span. The ranges that weigh in 5.4 are agent findings' own. A range that
 ends before it starts is read as one line at load.
+**A scanner rule's hits under a claim (#3734).** When a claim absorbs such a finding, the claim's
+row shows its other hits in `additional_loci` only if the two are one issue: the same category,
+and a row with no aggregation of its own. Otherwise those hits are not the claim's lines, and the
+row names them apart, in `merged_scanner_hits`: the scanner, its rule, its category, how many hits
+and each one. A scanner finding that comes back as its own row takes its entry with it.
 **A verdict on a scanner rule's hits (#3756).** The advisor is given every hit: the shown line and
 each entry of `additional_loci` are one claim. CONFIRMED needs one real hit. REJECTED means every
 hit is safe, and it takes effect only when the advisor's `judged_loci` (line numbers) names every

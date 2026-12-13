@@ -60,6 +60,13 @@ ABSORBED_FIELD = evidence_mod.ABSORBED_FIELD
 # `discarded_claims` as a claim about every line the scanner flagged. Underscore-prefixed
 # and stripped before the report, like the carrier above.
 CARRIED_FIELD = "_carried_aggregation"
+#: #3734 item 3: on a row, the hits of each scanner finding merged under it whose other
+#: lines it does not show as its own (`additional_loci`): one of another category is
+#: another issue, and a row with an aggregation of its own keeps it. Published.
+MERGED_HITS = "merged_scanner_hits"
+#: ...and, never published, which member each entry is for, so that one that comes back
+#: takes its entry with it (`return_aggregation`).
+_MERGED_HITS_FROM = "_merged_hits_from"
 
 
 LOAD = ocrdb.LOAD      # `bundle=LOAD`: read the vendored catalog (None is "no catalog")
@@ -117,6 +124,11 @@ def _absorb(best, other):
     carried = best.setdefault(ABSORBED_FIELD, [])
     carried.append(other)
     carried.extend(other.pop(ABSORBED_FIELD, []))
+    # #3734 item 3: what `other` disclosed of the members it absorbed travels on too.
+    for entry in other.pop(MERGED_HITS, []):
+        best.setdefault(MERGED_HITS, []).append(entry)
+    for pair in other.pop(_MERGED_HITS_FROM, []):
+        best.setdefault(_MERGED_HITS_FROM, []).append(pair)
 
 
 def _reinforce_merge(best, other):
@@ -161,22 +173,33 @@ def _carry_aggregation(best, other):
     issues (#2225, distinct artifacts), never one sum."""
     if not _is_tool_sourced(other):
         return
-    if str(best.get("category")) != str(other.get("category")):
-        return
     loci = other.get("additional_loci")
     count = other.get("occurrences")
     if not (isinstance(loci, list) and loci and isinstance(count, int) and count > 1):
         return
-    if best.get("additional_loci") or (
-        isinstance(best.get("occurrences"), int) and best["occurrences"] > 1
-    ):
-        return
     carried = [dict(locus) for locus in loci if isinstance(locus, dict)]
     if not carried:
         return  # a list with no locus dicts is no aggregation: the count stays with it
+    if str(best.get("category")) != str(other.get("category")) or best.get("additional_loci") or (
+        isinstance(best.get("occurrences"), int) and best["occurrences"] > 1
+    ):
+        _disclose_hits(best, other, carried, count)
+        return
     best[CARRIED_FIELD] = {"member": other, "occurrences": best.get("occurrences")}
     best["additional_loci"] = carried
     best["occurrences"] = count
+
+
+def _disclose_hits(best, other, others, count):
+    """#3734 item 3: `other`'s lines are not this row's own, and it leaves the report.
+    Name them on the row apart from its own lines: the scanner, its rule, its category,
+    and every hit, the one at this line first. They were on no row."""
+    location = other.get("location")
+    entry = {"tool": evidence_mod.tool_name(other), "rule_id": evidence_mod.tool_rule_id(other),
+             "category": other.get("category"), "occurrences": count,
+             "loci": ([dict(location)] if isinstance(location, dict) else []) + others}
+    best.setdefault(MERGED_HITS, []).append(entry)
+    best.setdefault(_MERGED_HITS_FROM, []).append((other, entry))
 
 
 def return_aggregation(finding, returned):
@@ -189,6 +212,14 @@ def return_aggregation(finding, returned):
     agent claim has none; a rule-carrying tool finding that aggregated nothing has 1).
     A carry whose member stays merged is left as it is: there the survivor's row is the
     only place those lines are shown."""
+    disclosed = finding.pop(_MERGED_HITS_FROM, ())
+    kept = [entry for member, entry in disclosed
+            if not any(member is back for back in returned)]
+    if disclosed:
+        if kept:
+            finding[MERGED_HITS] = kept
+        else:
+            finding.pop(MERGED_HITS, None)
     carried = finding.pop(CARRIED_FIELD, None)
     if carried is None:
         return
