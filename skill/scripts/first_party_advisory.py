@@ -148,8 +148,10 @@ def _cargo_lock_path(target_root, finding):
 # (`inert_text` spells a control character as backslash-x-NN, and that text names a
 # different, real directory; a lone surrogate, U+D800 to U+DFFF, is spelled `U+XXXX`
 # with no backslash, `inert.spelled`, and only that range is). All of these stay with
-# the advisor.
-_NOT_PLAIN = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*:|[\x00-\x1f\x7f%?#\\]|"
+# the advisor. So does U+FFFD (#3772): a scanner writing a path that was not UTF-8
+# writes the replacement character for each bad byte (Go's JSON encoder does), and a
+# directory spelled with one is not the one the scanner read.
+_NOT_PLAIN = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*:|[\x00-\x1f\x7f%?#\\\ufffd]|"
                         r"U\+D[89A-F][0-9A-F]{2}|"
                         + re.escape(INERT_CUT))
 
@@ -1195,6 +1197,15 @@ def _mark_finding(finding, target_root, cache):
         cache.unstable_denials += _unstable_decided(cache, lock_path, origins)
         _record_identity_files(finding, tool_evidence, lock_path, package, origins,
                                target_root, cache)
+        return
+    # #3772: the lock was resolved (links followed) before the stable read, which
+    # checks the file it opened and not the path the scanner reported. A link on that
+    # path retargeted during the read, and left so, named another file by the end:
+    # resolved again, the path must still be the file that was read.
+    if _lock_path(target_root, finding, FIRST_PARTY_LOCKS) != lock_path:
+        if lock_path not in cache.unstable_reads:
+            cache.unstable_reads.append(lock_path)
+        cache.unstable_denials += 1
         return
     name, version = package
     marked = dict(tool_evidence)

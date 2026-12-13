@@ -1,6 +1,5 @@
 """Adapter that preserves the existing SARIF ingestion for semgrep/bandit/etc."""
 from __future__ import annotations
-import json
 import re
 import sys
 from pathlib import Path
@@ -8,10 +7,8 @@ from pathlib import Path
 from scripts import plan_contract
 from scripts import native_unparsed
 from scripts import semgrep_targets
-from scripts.inert import surrogate_free
-from scripts.tolerant_json import depth_checked
 from . import sarif_utils as su
-from .base import (COVERAGE_LOST, REDTEAM, STANDARD, inert_text, ingest_policy_cv,
+from .base import (COVERAGE_LOST, REDTEAM, STANDARD, inert_text, ingest_policy_cv, loads_capture,
                    scratch_cwd, target_root_cv)
 from .exec import run_tool
 
@@ -629,7 +626,7 @@ class LegacySarifAdapter:
         """The findings, plus Semgrep's file gaps (#2957 timeouts, #3193 size
         skips, #3229 syntax errors, #3610 notifications); None for other tools
         and gapless Semgrep."""
-        sarif = surrogate_free(json.loads(depth_checked(raw)))    # #2951, #2959: as `parse_json_bytes`
+        sarif = loads_capture(raw)    # #2951, #2959: as `parse_json_bytes`
         # #1839: the INGEST decides whether an inline suppression comment in
         # the scanned tree's own source stands, because the pinned scanners
         # report a suppressed result either way (semgrep marks it

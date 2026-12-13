@@ -65,7 +65,13 @@ disclosed caps below) and **evidence.status** (how hard the claim was verified):
   ends in `…` or is over the limit) is refused whatever the record holds, because an alias can be
   written as exactly that text. And a record that says it dropped any field (`dropped`, #3846) is
   refused: an alias is no part of the rule id or the pair, so a dropped one, and a mask in it,
-  would otherwise go unseen. Gate-eligible.
+  would otherwise go unseen. The readers under the proof refuse too (#3772): a Trivy result has a
+  kind only when its rule is certainly its own, it reports a problem (SARIF `kind` absent or
+  `fail`) and the run's driver is Trivy; a location pointing to a `run.artifacts` entry that is
+  outside or unreadable, or a path-absolute uri under a base with an authority, is outside the
+  mount; a capture with a repeated JSON member name, or that is not UTF-8, is not read; a lock
+  path holding U+FFFD is not the project's lock; and a lock whose path names another file once
+  the read is done is not confirmed. Gate-eligible.
 - `advisor_confirmed` / `rejected` / `needs_more_info` — advisor verdicts from the verify phase.
   Rejected claims keep their severity and move to `discarded_claims`. A scanner finding that holds
   several hits of one rule is rejected only when the verdict's `judged_loci` names every hit;
