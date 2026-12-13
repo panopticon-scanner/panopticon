@@ -286,8 +286,10 @@ def counts_reconcile(control, outcome):
     if axis["queued"] != len(tool_claims()):
         wrong.append((COUNTS, None, "tool_axis.queued is %d; the scanners reported %d"
                       % (axis["queued"], len(tool_claims()))))
-    never = len(outcome.unanswered_in(fh.TOOL)) + (
-        fh.MERGED_ADVISOR in outcome.unanswered_in(fh.ADVISOR))
+    # #3734: the tool finding merged into the app/SEC claim is asked about in the tool
+    # round, under its own id, like every other: its claim's advisor no longer answers
+    # for it.
+    never = len(outcome.unanswered_in(fh.TOOL))
     if axis["unanswered"] != never:
         wrong.append((COUNTS, None, "tool_axis.unanswered is %d; %d tool claim(s) had an advisor "
                       "that never answered" % (axis["unanswered"], never)))
