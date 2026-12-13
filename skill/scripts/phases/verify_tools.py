@@ -385,6 +385,10 @@ def _lift_owed(review_root, queue_id, finding):
     lift = _tool_lift(review_root, queue_id)
     if not lift or not isinstance(finding, dict):
         return None
+    # #3772 (C6): a finding located outside the scan mount is granted no files in any
+    # round (`_tool_verify_entry`), so a second launch could see no more than the first.
+    if evidence.located_outside(finding):
+        return None
     located = (finding.get("location") or {}).get("file") if isinstance(
         finding.get("location"), dict) else None
     loc = _confine_claim_location(review_root, finding["location"]) if located else None
