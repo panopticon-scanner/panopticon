@@ -896,7 +896,10 @@ on Claude hooks, and always uses the return-persist path.
   clean run's status is unchanged for everything that already parses it. When EVERY review cell is
   exhausted the status also carries `review_axis_empty: true` and the run exits 1 (#3220): it is
   still `complete`, and the report is written, but no review cell answered, so its health and
-  risk read unknown (risk keeps only the worst tool finding, a lower bound). Before that point, a
+  risk read unknown (risk keeps only the worst tool finding, a lower bound). A dispatch closed for
+  good before an answer (a prompt too large to launch, #3861), a review cell's or a verify cell's,
+  is named the same way: `dispatch_final: <n>`, each budget's name in the message, and its reason
+  in `.panopticon/dispatch-final.json`. Absent when none was (#3870). Before that point, a
   batch whose every self-writing entry came back with a permission denial naming its own `out_file`
   stops the loop with an `error` after that attempt, rather than spending the other two rounds on
   the same denial. Only Claude reports a Write denial by path, so on Codex and Kimi that rule

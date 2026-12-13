@@ -999,6 +999,39 @@ class TestDriverCLIAndEndToEnd(unittest.TestCase):
             driver.main(["run", d])
         self.assertNotIn(host_disclosure.GENERIC_FALLBACK_NOTICE, err.getvalue())
 
+    def _complete_with_finals(self, finals):
+        d = self._repo()
+        complete = {"status": "complete", "phase": None, "checkpoint": None,
+                    "group": None, "dispatch_request": None, "advanced": [],
+                    "message": "all phases complete"}
+        with mock.patch("scripts.phases.engine.run_engine", return_value=complete), \
+                mock.patch("scripts.phases.review.exhausted_cells", return_value=[]), \
+                mock.patch("scripts.phases.budget.finals", return_value=finals):
+            return driver.run(self._args(d))
+
+    def test_a_dispatch_closed_for_good_is_named_in_the_complete_status(self):
+        # #3870: a verify cell closed as prompt-too-large was in no status: its claims
+        # read as unanswered, and only the ledger said why.
+        status = self._complete_with_finals(
+            {"verify:app/SEC/primary": "verify-app-SEC-primary: prompt-too-large: y",
+             "review:app/COD": "review-app-COD: prompt-too-large: x"})
+        self.assertEqual(("complete", 2), (status["status"], status["dispatch_final"]))
+        self.assertIn("dispatch_final: 2 (review:app/COD, verify:app/SEC/primary)",
+                      status["message"])
+        self.assertIn("dispatch-final.json", status["message"])
+
+    def test_a_run_with_none_closed_has_the_status_it_had(self):
+        status = self._complete_with_finals({})
+        self.assertNotIn("dispatch_final", status)
+        self.assertEqual("all phases complete", status["message"])
+
+    def test_the_closed_dispatch_list_is_bounded(self):
+        finals = {"verify:g%02d/SEC/primary" % i: "why" for i in range(12)}
+        status = self._complete_with_finals(finals)
+        self.assertEqual(12, status["dispatch_final"])
+        self.assertIn("2 more", status["message"])
+        self.assertNotIn("verify:g11/SEC/primary", status["message"])
+
     def test_the_exhausted_cell_list_in_the_message_is_bounded(self):
         # Fix round 1, N2: the COUNT is exact and always has been; the named
         # list was joined uncapped, so a run that lost 100 cells put 100

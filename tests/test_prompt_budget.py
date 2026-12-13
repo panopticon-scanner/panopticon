@@ -30,6 +30,7 @@ import scripts.ocrdb as ocrdb
 import scripts.orchestrate as orchestrate
 import scripts.loop_batch as loop_batch
 import scripts.phases.budget as budget
+import scripts.phases.coverage as coverage
 import scripts.phases.rejected_replies as rejected_replies
 import scripts.phases.persist as persist
 import scripts.phases.review as review
@@ -1668,3 +1669,46 @@ class TestTheBackupRoundIsBuiltWithTheGuide(_Cell):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAFinalBudgetEverywhere(unittest.TestCase):
+    """#3870: what else reads a budget closed for good (`budget.make_final`)."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(runio._pano(self.root, ""), exist_ok=True)
+        self.review = {"id": "review-app-COD", "group": "app", "domain": "COD"}
+        self.verify = {"id": "verify-app-SEC-primary", "group": "app", "domain": "SEC",
+                       "stage": "primary"}
+
+    def test_its_dispatch_budget_has_nothing_left(self):
+        # Session mode's status said `left: 3` for a cell the phase will never emit.
+        for checkpoint, entry in (("review", self.review), ("verify", self.verify)):
+            with self.subTest(checkpoint=checkpoint):
+                self.assertEqual(3, persist.dispatch_budget(
+                    self.root, checkpoint, [entry])[entry["id"]]["left"])
+                persist.end_retries(self.root, checkpoint, [entry],
+                                    {entry["id"]: "prompt-too-large: x"})
+                self.assertEqual({"left": 0, "reemitted": 0}, persist.dispatch_budget(
+                    self.root, checkpoint, [entry])[entry["id"]])
+
+    def test_one_pass_over_the_cells_reads_the_record_once(self):
+        persist.end_retries(self.root, "review", [self.review], {"review-app-COD": "x"})
+        real, reads = runio._load_state_json, []
+
+        def counting(path, what):
+            if path.endswith(budget.FINAL_FILE):
+                reads.append(path)
+            return real(path, what)
+        with mock.patch.object(coverage, "_discovered_groups", return_value=[("app", None)]), \
+                mock.patch.object(coverage, "_effective_domains",
+                                  return_value=["COD", "SEC", "INJ", "AUTH"]), \
+                mock.patch.object(review, "_cell_done", return_value=False), \
+                mock.patch.object(runio, "_load_state_json", side_effect=counting):
+            self.assertEqual(["app/COD"], review.exhausted_cells(self.root, None))
+        self.assertEqual(1, len(reads))
+
+    def test_the_writer_says_it_relies_on_one_writer(self):
+        self.assertIn("#3779", budget.make_final.__doc__)
+

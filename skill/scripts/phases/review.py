@@ -140,7 +140,7 @@ def _record_test_inventory(review_root, entries):
     runio._write_json(path, {"schema_version": 1, "groups": groups})
 
 
-def _cell_exhausted(review_root, group, domain):
+def _cell_exhausted(review_root, group, domain, closed=None):
     """True when this cell has used its retry budget without ever completing.
 
     #1767: a value that is not a count used to read as "not exhausted", which
@@ -148,7 +148,7 @@ def _cell_exhausted(review_root, group, domain):
     an exhausted cell dispatchable again, silently. It refuses now."""
     # #3861: closed for good (a prompt too large to launch), whatever the count and
     # whatever is still marked as handed out.
-    if budget.is_final(review_root, _BUDGET + _cell_key(group, domain)):
+    if budget.is_final(review_root, _BUDGET + _cell_key(group, domain), closed):
         return True
     return (budget.count(_attempts_path(review_root), _cell_key(group, domain),
                          _ATTEMPTS_WHAT)
@@ -677,10 +677,11 @@ def exhausted_cells(review_root, manifest):
     its last attempt and still come back with an acceptable file, and that one
     completed -- counting it here would report a gap the report does not have.
     """
+    closed = budget.finals(review_root)      # #3870: read once for the whole pass
     return sorted(_cell_key(group, domain)
                   for group, _ in coverage._discovered_groups(review_root)
                   for domain in coverage._effective_domains(review_root, group)
-                  if _cell_exhausted(review_root, group, domain)
+                  if _cell_exhausted(review_root, group, domain, closed)
                   and not _cell_done(review_root, manifest, group, domain))
 
 

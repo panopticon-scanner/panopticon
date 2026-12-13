@@ -518,18 +518,25 @@ def dispatch_budget(review_root, checkpoint, entries):
     For the `dispatch` status. `left` counts the dispatch being handed out as spent.
     A stuck session agent that never writes is not charged (`budget`), so its
     `reemitted` is the only place it shows."""
+    # #3870: a budget closed for good (`budget.make_final`) has nothing left, whatever
+    # its count says.
     if checkpoint == "review":
         def left(entry):
             if not (entry.get("group") and entry.get("domain")):
                 return None
+            if budget.is_final(review_root, review._budget_key(entry)):
+                return 0
             return review.MAX_CELL_ATTEMPTS - budget.count(
                 runio._pano(review_root, review._ATTEMPTS_FILE),
                 review._cell_key(entry["group"], entry["domain"]), review._ATTEMPTS_WHAT)
     elif checkpoint == "verify":
         def left(entry):
             key = verify._dispatch_key(entry)
-            return (None if key is None else
-                    verify._MAX_VERIFY_ATTEMPTS - verify._verify_attempts_key(review_root, key))
+            if key is None:
+                return None
+            if budget.is_final(review_root, verify._budget_key(entry)):
+                return 0
+            return verify._MAX_VERIFY_ATTEMPTS - verify._verify_attempts_key(review_root, key)
     else:
         return {}
     again = budget.handouts_reemitted(review_root, entries)

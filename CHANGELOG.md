@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The terminal `complete` status names every dispatch closed for good (#3870).** A verify
+  cell closed because its prompt was too large to launch (#3861) was in no status: its claims read
+  as unanswered, and only the ledger said why. The status now carries `dispatch_final: <n>` with
+  each budget's name in the message (bounded, as `cells_exhausted` is), absent when there is none;
+  the reasons are in `.panopticon/dispatch-final.json`. Session mode's dispatch status also gives
+  such a budget nothing left.
 - **A C1 control before a capture's payload refuses the capture (#3865).** A C1 control that
   introduces a sequence (its 8-bit CSI, 0x9B, and DCS, SOS, OSC, PM and APC), as a byte or as the
   character, was left off before a JSON capture's payload as banner text, and the bracket after
