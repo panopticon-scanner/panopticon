@@ -591,6 +591,17 @@ NESTED = (
      "expected an array at runs[0].results"),
     ("results a string in the second run", {"runs": [{"results": []}, {"results": "x"}]},
      "expected an array at runs[1].results"),
+    # #3906: a log with no run, and a run with no `results` key. Each read as a scan
+    # that found nothing, and was certified.
+    ("no run at all", {"runs": []}, "expected at least one run"),
+    ("no run at all, in a whole log", {"version": "2.1.0", "$schema": "x", "runs": []},
+     "expected at least one run"),
+    ("a run with no results key", {"runs": [{}]}, "expected an array at runs[0].results"),
+    ("a run with a tool and no results key",
+     {"runs": [{"tool": {"driver": {"name": "private capture", "rules": []}}}]},
+     "expected an array at runs[0].results"),
+    ("a second run with no results key", {"runs": [{"results": []}, {"tool": {}}]},
+     "expected an array at runs[1].results"),
     ("a result that is null", _one_run(None), "expected an object at " + _result_at(0, 0)),
     ("a result that is a number", _one_run(123), "expected an object at " + _result_at(0, 0)),
     ("a result that is a string", _one_run("private capture"),
@@ -731,7 +742,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                           {"runs": "private capture"}])
         labels = [label for label, _document, _message in REFUSED]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 26, 5))
+        self.assertEqual((len(NO_RUNS), len(NESTED), len(FAILED_RUNS)), (15, 31, 5))
 
     def test_the_converter_refuses_the_capture_and_names_the_place(self):
         for tool in SARIF_TOOLS:
@@ -798,9 +809,10 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
                     self.assertNotIn("private capture", said)
 
     def test_a_log_with_no_results_is_still_a_clean_scan(self):
-        # A list of runs is all the envelope rule asks for, and an empty one stays the
-        # valid empty capture #2105 made it for roslyn-secguard. A run may leave
-        # `results` out, as that adapter reads it too.
+        # #3906: the clean scan is one run with an empty list of results, which is
+        # what each scanner on this converter writes for a clean target. A log with no
+        # run, and a run that leaves `results` out, used to be read here as clean too;
+        # they are in `NESTED` now.
         # A run that says it succeeded, or says nothing, is read as it always was. So is
         # a flag that is not the boolean `false`: only the scanner's own word counts. So
         # is an `invocations` that is no list, a number included: nothing is iterated.
@@ -809,8 +821,7 @@ class TestSarifCaptureThatCannotBeRead(unittest.TestCase):
             [{"executionSuccessful": "false"}], [{"executionSuccessful": 0}], [None], "none",
             7)]
         for label, document in (("a run with no results", TRIVY_CLEAN),
-                                ("no runs", {"version": "2.1.0", "runs": []}),
-                                ("a run that leaves results out", {"runs": [{}]}),
+                                ("two runs with no results", {"runs": [{"results": []}] * 2}),
                                 ("runs that do not say they failed", {"runs": said_nothing})):
             with self.subTest(document=label):
                 findings, dispositions, diagnostic = self._ingest(
@@ -994,6 +1005,71 @@ class TestAWrongTypedValueInALocation(unittest.TestCase):
         findings, dispositions, _said = self._ingest("trivy", json.dumps(clean).encode())
         self.assertEqual(self._report("trivy", findings, dispositions)["meta"]["tools"]["unplaceable"],
                          {})
+
+
+class TestEachScannersOwnCleanReport(unittest.TestCase):
+    """#3906: what stays a clean scan. Each scanner on the shared converter writes
+    one run with an empty `results` list for a clean target (read from its source at
+    the pinned version; the table is in `sarif_utils._runs`). The capture here is the
+    scanner's own golden, as captured, with its results taken out."""
+
+    _ingest = TestSarifCaptureThatCannotBeRead._ingest
+    _report = TestSarifCaptureThatCannotBeRead._report
+    _ci_gate = TestSarifCaptureThatCannotBeRead._ci_gate
+
+    @staticmethod
+    def _golden(tool):
+        path = Path(__file__).resolve().parents[1] / "goldens" / "tool-raw" / (tool + ".raw")
+        return json.loads(path.read_bytes())
+
+    def test_every_golden_is_one_run_with_a_results_list(self):
+        for tool in SARIF_TOOLS:
+            with self.subTest(tool=tool):
+                run = only(self._golden(tool)["runs"])
+                self.assertIsInstance(run["results"], list)
+                self.assertTrue(run["results"])
+
+    def test_the_golden_with_its_results_taken_out_is_an_empty_scan(self):
+        for tool in SARIF_TOOLS:
+            with self.subTest(tool=tool):
+                document = self._golden(tool)
+                only(document["runs"])["results"] = []
+                raw = json.dumps(document).encode()
+                findings, dispositions, _said = self._ingest(tool, raw)
+                self.assertEqual(findings, [])
+                self.assertEqual((dispositions[tool]["status"], dispositions[tool]["findings"]),
+                                 ("empty", 0))
+                self.assertNotIn("reason", dispositions[tool])
+                published = self._report(tool, findings, dispositions)
+                self.assertEqual(published["summary"]["gate"], "PASS")
+                self.assertEqual(published["meta"]["coverage"]["divergence"]["tools"], {})
+                code, said = self._ci_gate(tool, raw)
+                self.assertEqual(code, 0, said)
+
+    def test_the_same_golden_with_no_run_or_no_results_key_is_not(self):
+        """The two captures of the issue, made from each scanner's own log."""
+        for tool in SARIF_TOOLS:
+            no_run = self._golden(tool)
+            no_run["runs"] = []
+            no_results = self._golden(tool)
+            del only(no_results["runs"])["results"]
+            for label, document, message in (
+                    ("no run", no_run, su.NO_RUN),
+                    ("no results key", no_results, "expected an array at runs[0].results")):
+                with self.subTest(tool=tool, capture=label):
+                    raw = json.dumps(document).encode()
+                    findings, dispositions, _said = self._ingest(tool, raw)
+                    self.assertEqual(findings, [])
+                    self.assertEqual(dispositions[tool], {"status": "failed", "findings": 0,
+                                                          "reason": _reason(tool, message)})
+                    published = self._report(tool, findings, dispositions)
+                    self.assertEqual((published["summary"]["gate"],
+                                      published["summary"]["coverage_certified"],
+                                      published["meta"]["coverage"]["divergence"]["tools"]),
+                                     ("INCONCLUSIVE", False, {tool: "produced_unusable"}))
+                    code, said = self._ci_gate(tool, raw)
+                    self.assertEqual(code, 2, said)
+                    self.assertIn("  - %s: %s" % (tool, _reason(tool, message)), said)
 
 
 class TestACaptureFromAScannerThatWasNotSelected(unittest.TestCase):

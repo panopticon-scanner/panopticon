@@ -801,17 +801,16 @@ class TestAMalformedResultNeverLeavesTheMerge(unittest.TestCase):
                 two["runs"].append(json.loads(bad)["runs"][0])
                 self.assertEqual(declined, st.merge_sarif_detailed(
                     json.dumps(two).encode(), docker))
-        # A run that leaves `results` out has no results, as the converter reads it,
-        # and still folds.
+        # #3906: a run that leaves `results` out has no such list either. The merge
+        # wrote `[]` there, and the converter now fails that run as it fails a null
+        # one, so the same capture would have read two ways by whether its tree has
+        # a Dockerfile variant.
         absent = _dockerfile_capture(False)
         del absent["runs"][0]["results"]
         for where, pair in (("primary", (json.dumps(absent).encode(), docker)),
                             ("second pass", (docker, json.dumps(absent).encode()))):
             with self.subTest("results left out", where=where):
-                merged = json.loads(st.merge_sarif(*pair))
-                self.assertEqual(
-                    ["dockerfile.security.last-user-is-root.last-user-is-root"],
-                    [result["ruleId"] for result in merged["runs"][0]["results"]])
+                self.assertEqual(declined, st.merge_sarif_detailed(*pair))
 
 
 class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
@@ -837,7 +836,9 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         def runner(cmd, **_kwargs):
             seen.append(list(cmd))
             if "--config" not in cmd:                       # the scanner after Semgrep
-                return _FakeResult(returncode=0, stdout=b'{"runs": []}', stderr=b"")
+                # A clean scan as bandit writes it: one run, an empty list (#3906).
+                return _FakeResult(returncode=0, stdout=b'{"runs": [{"results": []}]}',
+                                   stderr=b"")
             docker_only = cmd[cmd.index("--config") + 1] == st.DOCKERFILE_RULES_CONFIG
             doc = _dockerfile_capture(docker_only)
             doc["runs"][0]["results"] += [r for r in [
@@ -1227,8 +1228,14 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
         FAIL. The same capture as the primary is INCONCLUSIVE with an exit code of 2."""
         finding = _dockerfile_capture(True)["runs"][0]["results"]
         lost = st.DECLINED_LOST % st.DECLINED_NOT_MERGEABLE
+        # #3906: a run that leaves `results` out is declined as the null one is. It
+        # used to fold as a run with none, and the converter now fails it.
         for label, second in (("the finding, then the null", (finding, None)),
-                              ("the null, then the finding", (None, finding))):
+                              ("the null, then the finding", (None, finding)),
+                              ("the finding, then `results` left out", (finding, ...)),
+                              ("`results` left out, then the finding", (..., finding)),
+                              ("no results, then `results` left out", ([], ...)),
+                              ("`results` left out, then no results", (..., []))):
             with self.subTest(label):
                 run = self._run(primary_doc=self._pass([]), docker_doc=self._pass(*second))
                 self._assert_the_run_went_on(run)
@@ -1237,13 +1244,12 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                 self.assertEqual(("failed", lost, 0), tuple(
                     run["disposition"][key] for key in ("status", "reason", "findings")))
                 self.assertIn("  - semgrep: %s\n" % lost, run["gate_said"])
-        # What still folds, in both orders: a run with no results, and one that leaves
-        # `results` out. The finding beside them is reported and fails the gate.
+        # What still folds, in both orders: a run with an empty list of results. The
+        # finding beside it is reported and fails the gate.
         for label, second, said, found in (
-                ("no results, then `results` left out", ([], ...), ("PASS", True, {}, 0), 0),
-                ("`results` left out, then no results", (..., []), ("PASS", True, {}, 0), 0),
-                ("the finding, then `results` left out", (finding, ...), ("FAIL", True, {}, 1), 1),
-                ("`results` left out, then the finding", (..., finding), ("FAIL", True, {}, 1), 1)):
+                ("no results in either run", ([], []), ("PASS", True, {}, 0), 0),
+                ("the finding, then no results", (finding, []), ("FAIL", True, {}, 1), 1),
+                ("no results, then the finding", ([], finding), ("FAIL", True, {}, 1), 1)):
             with self.subTest(label):
                 run = self._run(primary_doc=self._pass([]), docker_doc=self._pass(*second))
                 self.assertEqual(said, run["said"], run["gate_said"])
@@ -1347,12 +1353,14 @@ class TestAMalformedResultNeverLeavesTheCapture(unittest.TestCase):
                       run["stderr"])
         self.assertIn(self.NOT_PUBLISHED, run["stderr"])
         # Where Semgrep runs once there is no pass to drop, and the log is published
-        # as it was: a scan with no runs, whose missing stamps leave it uncertified.
+        # as it was. #3906: a log with no run does not say that a scan finished, and
+        # the converter fails it. It was `empty`, a PASS that only went uncertified.
         with tempfile.TemporaryDirectory() as plain:
             run = self._run(primary_doc=dict(no_runs), tree=plain)
         self.assertEqual(no_runs, run["capture"])
-        self.assertEqual("empty", run["disposition"]["status"])
-        self.assertEqual(("PASS", False, {}, 0), run["said"], run["gate_said"])
+        self.assertEqual(("failed", "unparseable: semgrep: expected at least one run"),
+                         (run["disposition"]["status"], run["disposition"]["reason"]))
+        self.assertEqual(self.LOST, run["said"], run["gate_said"])
 
     #: What the runner prints when the kept primary cannot carry the word.
     NOT_PUBLISHED = ("semgrep primary capture cannot be marked as such, so it is not "

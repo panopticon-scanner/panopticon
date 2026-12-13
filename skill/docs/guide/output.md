@@ -471,6 +471,12 @@ number. The finding keeps its severity and gates as any other; its `location.fil
 `meta.tools.unplaceable`, beside the SpotBugs findings no file could be found for. A location that
 is not an object at all still fails the capture (`could not read runs[0].results[3]`).
 
+**A SARIF log with no run, or a run with no results (#3906).** For bandit, gitleaks, gosec, semgrep
+and trivy, a clean scan is one run with an empty `results` list. That is what each writes for a
+clean target at the pinned version. A log whose `runs` is an empty list, and a run that leaves
+`results` out, do not say that a scan finished. Each fails that scanner (`expected at least one
+run`, `expected an array at runs[0].results`), where it used to be `empty` and certified.
+
 **Malformed OSV and Roslyn captures (#2105).** Invalid top-level containers fail ingestion.
 Malformed child containers or records retain usable sibling findings and disclose partial coverage
 in the adapter's `file_coverage` facts and `meta.coverage.tools_file_partial`. The report sets
