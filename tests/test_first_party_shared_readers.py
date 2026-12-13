@@ -685,9 +685,11 @@ class TestAFileThatChangesWhileItIsRead(_Case):
             self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[1], 1000, cache))
             self.assertEqual(0, cache.manifest_bytes_remaining)
             self.assertTrue(cache.manifest_budget_exhausted)
-            self.assertEqual(1, cache.budget_exhaustion_count)
+            # #3772: that read was refused as unstable, and is disclosed so, once. The
+            # next read is the first refused for the budget.
+            self.assertEqual(0, cache.budget_exhaustion_count)
             self.assertIsNone(first_party_advisory._read_budgeted_bytes(paths[2], 1000, cache))
-            self.assertEqual(2, cache.budget_exhaustion_count)
+            self.assertEqual(1, cache.budget_exhaustion_count)
         self.assertEqual(paths[:2], cache.unstable_reads)
         # A read that lands exactly on the budget exhausts it without a refusal.
         cache = first_party_advisory.IngestCache()
@@ -924,9 +926,76 @@ class TestAFileThatChangesWhileItIsRead(_Case):
                 self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
             self.assertEqual(0, cache.manifest_bytes_remaining)
             self.assertTrue(cache.manifest_budget_exhausted)
-            self.assertEqual(1, cache.budget_exhaustion_count)
+            self.assertEqual(0, cache.budget_exhaustion_count)          # #3772: once, as unstable
             self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
-            self.assertEqual(2, cache.budget_exhaustion_count)
+            self.assertEqual(1, cache.budget_exhaustion_count)
+
+    def test_an_error_closing_the_stream_keeps_the_unstable_read(self):
+        # #3772: the second look failed and the stream then failed to close. The
+        # close error replaced the pending refusal, so the bytes read were not charged.
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(os.path.realpath(d.name), "lock")
+        with open(path, "wb") as fh:
+            fh.write(b"x" * 40)
+        real_fstat, seen = os.fstat, []
+
+        def fstat(fd):
+            seen.append(fd)
+            if len(seen) == 1:
+                return real_fstat(fd)
+            raise OSError(5, "i/o")
+        real_fdopen = os.fdopen
+
+        class Closing:
+            """The real stream, whose close fails after closing it."""
+
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def close(self):
+                self.stream.close()
+                raise OSError(5, "close")
+
+        def fdopen(fd, *args, **kwargs):
+            return Closing(real_fdopen(fd, *args, **kwargs))
+        with mock.patch.object(safe_write.os, "fstat", side_effect=fstat), \
+                mock.patch.object(safe_write.os, "fdopen", side_effect=fdopen):
+            with self.assertRaises(safe_write.UnstableFileError) as caught:
+                safe_write.read_stable_regular_bytes(path, 100)
+        self.assertEqual(40, caught.exception.bytes_read)
+        seen.clear()
+        cache = first_party_advisory.IngestCache()
+        cache.manifest_bytes_remaining = 100
+        with mock.patch.object(safe_write.os, "fstat", side_effect=fstat), \
+                mock.patch.object(safe_write.os, "fdopen", side_effect=fdopen):
+            self.assertIsNone(first_party_advisory._read_budgeted_bytes(path, 1000, cache))
+        self.assertEqual((60, [path]), (cache.manifest_bytes_remaining, cache.unstable_reads))
+
+    def test_a_read_that_ends_before_the_files_size_is_unstable(self):
+        # #3772: size and times did not move, and the read stopped early. The bytes
+        # are a prefix, not the file.
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(os.path.realpath(d.name), "lock")
+        with open(path, "wb") as fh:
+            fh.write(b"x" * 100)
+        real = safe_write._drain
+        with mock.patch.object(safe_write, "_drain",
+                               side_effect=lambda p, stream, limit: real(p, stream, limit)[:40]):
+            with self.assertRaises(safe_write.UnstableFileError) as caught:
+                safe_write.read_stable_regular_bytes(path, 1000)
+        self.assertEqual(40, caught.exception.bytes_read)
+        # The whole file, and a file over the limit (refused for its size), read as before.
+        self.assertEqual(b"x" * 100, safe_write.read_stable_regular_bytes(path, 1000))
+        with self.assertRaises(safe_write.ReadLimitExceeded):
+            safe_write.read_stable_regular_bytes(path, 50)
+        empty = os.path.join(os.path.realpath(d.name), "empty")
+        open(empty, "wb").close()
+        self.assertEqual(b"", safe_write.read_stable_regular_bytes(empty, 10))
 
     def test_an_earlier_unstable_read_does_not_colour_a_later_identity(self):
         # Gates item 9 (M034-M036). The count asks what was touched WHILE this identity

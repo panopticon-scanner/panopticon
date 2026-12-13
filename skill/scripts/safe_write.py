@@ -171,16 +171,28 @@ def read_stable_regular_bytes(path, limit):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
             raise NonRegularFileError(errno.EINVAL, "not a regular file")
-        with os.fdopen(fd, "rb") as stream:
-            fd = -1
+        stream = os.fdopen(fd, "rb")
+        fd = -1
+        pending = None
+        try:
             raw = _drain(path, stream, limit)
             try:
                 after = os.fstat(stream.fileno())
             except OSError as exc:
                 # The bytes were read; a caller that budgets its reads is told so.
-                failed = UnstableFileError(errno.ESTALE, "the file changed while it was read")
-                failed.bytes_read = len(raw)
-                raise failed from exc
+                pending = UnstableFileError(errno.ESTALE, "the file changed while it was read")
+                pending.bytes_read = len(raw)
+                pending.__cause__ = exc
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                # #3772: an error closing the stream must not replace the unstable read
+                # already pending: the caller charges the bytes it says were read.
+                if pending is None:
+                    raise
+        if pending is not None:
+            raise pending
     finally:
         if fd >= 0:
             os.close(fd)
@@ -191,6 +203,10 @@ def read_stable_regular_bytes(path, limit):
     except OSError as exc:
         raise unstable from exc
     if not _file_state(before) == _file_state(after) == _file_state(named):
+        raise unstable
+    # #3772: and every byte of it. A file whose size and times did not move, read to
+    # an end before its size, ended early: the bytes are a prefix, not the file.
+    if len(raw) <= limit and len(raw) != before.st_size:
         raise unstable
     if len(raw) > limit:
         raise ReadLimitExceeded("over the %d-byte read limit; skipped unparsed" % limit)
