@@ -9,6 +9,24 @@
   unstable-read error is kept, so the bytes it read are still charged to the ingest's budget.
   An unstable read that spends exactly what was left of that budget is disclosed once, as
   unstable, and not also as a budget refusal.
+- **Scanner readers refuse what they cannot read for certain (#3772, part 1).** An advisory
+  against the project's own package is confirmed with no advisor only on what the SARIF and
+  advisory readers say about it. These rules now decide when they say nothing, and the finding
+  stays with the advisor or the capture is not read:
+  - A Trivy result's kind is read only from a rule the result certainly names, only for a
+    result that reports a problem (SARIF `kind` absent or `fail`), and only in a run whose
+    driver is Trivy.
+  - A location is outside the scan mount when it points to a `run.artifacts` entry that is
+    outside or cannot be read, and when a path-absolute uri sits under a base with an
+    authority or another scheme.
+  - A JSON object with a repeated member name, or two names that are the same once their lone
+    surrogates are spelled, fails the capture for every scanner. Parsing a 40 MB capture costs
+    up to 0.45 s more.
+  - A capture that is not UTF-8 is not read: a byte that is not UTF-8 is no longer replaced.
+    A lock path holding U+FFFD is not the project's own lock.
+  - A lock whose reported path no longer resolves to the file that was read, once the read is
+    done, is not confirmed.
+  No pinned scanner writes any of these: real output reads as before.
 - **Tool coverage: seven leftovers that could certify, or crash, on damaged state
   (#3785).** Each needs a hand-edited or older manifest or marker, an I/O fault, or an
   archive from before the exclusion policy. Any doubt now reads as not certified, with the

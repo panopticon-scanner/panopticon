@@ -390,8 +390,9 @@ class TestACaptureInAnotherEncodingIsNotTouched(_Capture):
                    VERSION + (self.DISGUISE if where == "version" else ""))
         text = "Package: %s\nInstalled Version: %s\nVulnerability CVE-2099-12345\n" % package
         document = _trivy(CARGO, "Cargo.lock", text=text, **tags)
-        # Before the name, ONE escaped quote, in `driver.name`.
-        document["runs"][0]["tool"]["driver"]["name"] = self.QUOTE
+        # Before the name, ONE escaped quote, in a driver string. #3772: not in
+        # `driver.name`, which must say Trivy for its results to be Trivy's.
+        document["runs"][0]["tool"]["driver"]["fullName"] = self.QUOTE
         return document
 
     def encodings(self):
