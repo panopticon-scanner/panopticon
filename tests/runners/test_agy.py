@@ -147,6 +147,28 @@ class TestAgyModelCatalogue(unittest.TestCase):
         self.assertTrue({"claude-sonnet-4-6", "claude-opus-4-6-thinking",
                          "gpt-oss-120b-medium"}.issubset(agy_runner.KNOWN_MODELS))
 
+    def test_the_signin_routes_gemini_4_tiers_are_known(self):
+        # #3944: the sign-in route's list (2026-12-13) offers Hydrogen and Neon at Low,
+        # Medium, High and XHigh. No other level, and no other Gemini 4 name, is added.
+        for tier in ("gemini-4-hydrogen", "gemini-4-neon"):
+            for slug in (tier, *("%s-%s" % (tier, level)
+                                 for level in ("low", "medium", "high", "xhigh"))):
+                with self.subTest(slug=slug):
+                    self.assertIn(slug, agy_runner.KNOWN_MODELS)
+        for slug in ("gemini-4-hydrogen-max", "gemini-4-neon-max", "gemini-4-helium",
+                     "gemini-4-hydrogen-flash"):
+            with self.subTest(slug=slug):
+                self.assertNotIn(slug, agy_runner.KNOWN_MODELS)
+
+    def test_every_agy_role_resolves_to_a_known_model_and_level(self):
+        # #3944: a profile model off the catalogue refuses every launch of its role.
+        for role in ("scout", "advisor", "domain_panel", "domain_advisor", "setup_scan"):
+            with self.subTest(role=role):
+                cfg = model_resolver.resolve_model("agy", role)
+                if cfg["model"] is not None:
+                    self.assertIn(cfg["model"], agy_runner.KNOWN_MODELS)
+                self.assertIn(cfg.get("effort"), (None, *agy_runner.AGY_EFFORTS))
+
 
 class TestAgyHomeIsolationAndGitCeiling(unittest.TestCase):
     """Changes 1, 2, and 3: minimal auth link, Git ceiling in <run_home>/workspace,
@@ -960,7 +982,7 @@ class TestTheKeyRoute(unittest.TestCase):
         # key-route default must stay the rung the Carbon roles would bind.
         for role in ("domain_panel", "domain_advisor"):
             with self.subTest(role=role):
-                self.assertEqual(agy_runner.KEY_ROUTE_DEFAULT,
+                self.assertEqual(agy_home.KEY_ROUTE_DEFAULT,
                                  model_resolver.registration_config("agy", role)
                                  ["fallbacks"]["key"][0])
 
@@ -1097,7 +1119,7 @@ class TestTheKeyRoute(unittest.TestCase):
             self._key_runner(d, [], turns=turns)
         self.assertEqual(1, len(turns))
         self.assertEqual(["--output-format", "json", "--disable-slash-commands",
-                          "--model", agy_runner.KEY_ROUTE_DEFAULT,
+                          "--model", agy_home.KEY_ROUTE_DEFAULT,
                           "-p", agy_runner.PREFLIGHT_PROMPT], _args(turns[0]))
 
     def test_a_key_route_without_its_default_is_refused_and_leaves_no_run(self):
@@ -1148,6 +1170,135 @@ class TestTheKeyRoute(unittest.TestCase):
         self.assertEqual({"requested": "gemini-4-carbon-high", "bound": "gemini-4-argon-high",
                           "route": "key", "rung": 1, "reason": "not listed on route key"},
                          row["model_substitution"])
+
+
+class TestARetiredModelName(unittest.TestCase):
+    """#3895: Google retired Gemini 4 Argon on 2026-12-15 and documents that Carbon answers
+    requests for it. A retired name the route still lists is launched and the record says
+    so; one the route no longer lists is refused, and the refusal says why."""
+    ALIAS = {"bound": "gemini-4-argon-high", "answered_by": "gemini-4-carbon",
+             "since": "2026-12-15", "source": "https://aistudio.google.com/docs/pricing"}
+    LADDER = TestTheKeyRoute.LADDER
+    _homes = TestTheKeyRoute._homes
+    _key_runner = TestTheKeyRoute._key_runner
+    _env = TestTheKeyRoute._env
+
+    def _run(self, entry, on_key=True):
+        seen = []
+        with tempfile.TemporaryDirectory() as d:
+            r = self._key_runner(d, seen)
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                res = r.run_entry(entry, self._env())
+        return res, seen, err.getvalue()
+
+    def test_a_retired_ladder_rung_the_route_lists_is_launched_and_recorded(self):
+        res, seen, err = self._run(_entry(True, model="gemini-4-carbon", effort="high",
+                                          fallbacks=self.LADDER))
+        self.assertTrue(res.ok)
+        self.assertEqual("gemini-4-argon-high", seen[-1][0][seen[-1][0].index("--model") + 1])
+        self.assertEqual(self.ALIAS, res.provider_alias)
+        self.assertEqual(1, res.model_substitution["rung"])     # the fallback is still said
+        self.assertIn("agy: entry review-app-SEC: gemini-4-argon-high was retired on 2026-12-15; "
+                      "its provider documents that gemini-4-carbon answers this name "
+                      "(https://aistudio.google.com/docs/pricing) (#3895)", err)
+
+    def test_an_operator_named_retired_model_is_launched_and_recorded_too(self):
+        res, seen, _err = self._run(_entry(True, model="gemini-4-argon", effort="high",
+                                           model_override=True))
+        self.assertTrue(res.ok)
+        self.assertEqual("gemini-4-argon-high", seen[-1][0][seen[-1][0].index("--model") + 1])
+        self.assertEqual(self.ALIAS, res.provider_alias)
+        self.assertIsNone(res.model_substitution)
+
+    def test_a_current_model_carries_no_alias(self):
+        res, _seen, err = self._run(_entry(True, model="gemini-3.8-flash", effort="medium"))
+        self.assertTrue(res.ok)
+        self.assertIsNone(res.provider_alias)
+        self.assertNotIn("retired", err)
+
+    def test_the_signin_route_records_a_retired_name_as_it_was_sent(self):
+        seen = []
+
+        def fake(cmd, **kw):
+            seen.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout=ENVELOPE, stderr="")
+        with tempfile.TemporaryDirectory() as d:
+            user_home, agents_dir = _fixture_user_home(d)
+            with mock.patch.dict(os.environ, {"HOME": user_home}):
+                r = agy_runner.Runner("agy", runner=_answers_preflight(fake))
+                r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
+                self.addCleanup(r.teardown, "complete")
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    res = r.run_entry(_entry(True, model="gemini-4-argon", effort="high"),
+                                      self._env())
+        self.assertEqual(["--model", "gemini-4-argon", "--effort", "high"],
+                         seen[-1][seen[-1].index("--model"):seen[-1].index("--model") + 4])
+        self.assertEqual(dict(self.ALIAS, bound="gemini-4-argon"), res.provider_alias)
+
+    def test_the_ledger_row_says_who_the_provider_documents_as_answering(self):
+        import scripts.ledger as ledger
+        seen = []
+        with tempfile.TemporaryDirectory() as d:
+            r = self._key_runner(d, seen)
+            entry = _entry(False, model="gemini-4-carbon", effort="high", fallbacks=self.LADDER)
+            flash = _entry(False, model="gemini-3.8-flash", effort="medium")
+            with mock.patch("sys.stderr", new_callable=io.StringIO):
+                results = [r.run_entry(e, self._env()) for e in (entry, flash)]
+            led = ledger.Ledger(os.path.join(d, "ledger"))
+            for e, res in zip((entry, flash), results):
+                led.record(e, "review", res, "headless", "agy")
+            with open(led.path, encoding="utf-8") as fh:
+                rows = [json.loads(line) for line in fh]
+        self.assertEqual(self.ALIAS, rows[0]["provider_alias"])
+        self.assertEqual("gemini-4-argon-high", rows[0]["bound_model"])   # what was sent
+        self.assertIsNone(rows[0]["model"])                    # documented, never measured
+        self.assertNotIn("provider_alias", rows[1])
+
+    RETIRED = ("gemini-4-argon-high was retired on 2026-12-15; its provider documents that "
+               "gemini-4-carbon answers this name (https://aistudio.google.com/docs/pricing): "
+               "name a current model (#3895).")
+
+    def test_a_retired_name_the_route_no_longer_lists_is_refused_and_says_why(self):
+        listed = frozenset({"gemini-3.8-flash-medium"})
+        for kw, said in (({"ladder": ("gemini-4-argon-high",)}, "nor any fallback"),
+                         ({"explicit": True}, "never substituted")):
+            model = "gemini-4-argon" if kw.get("explicit") else "gemini-4-carbon"
+            with self.subTest(said=said), self.assertRaises(ValueError) as caught:
+                agy_runner.key_route_model(model, "high", listed, **kw)
+            self.assertIn(said, str(caught.exception))
+            self.assertTrue(str(caught.exception).endswith(" " + self.RETIRED),
+                            str(caught.exception))
+            self.assertEqual(1, str(caught.exception).count("was retired"))
+
+    def test_a_refusal_with_no_retired_name_does_not_mention_retirement(self):
+        with self.assertRaises(ValueError) as caught:
+            agy_runner.key_route_model("gemini-4-carbon", "high",
+                                       frozenset({"gemini-3.8-flash-medium"}),
+                                       ladder=("gemini-3.8-flash-high",))
+        self.assertNotIn("retired", str(caught.exception))
+        self.assertTrue(str(caught.exception).endswith("(#3576, #3582)."))
+
+    def test_the_preflight_refusal_says_the_default_is_retired_and_names_its_step(self):
+        listed = "Available models:\ngemini-3.8-flash-medium\tFlash\n"
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(agy_runner.AgyPreflightRefused) as caught:
+                self._key_runner(d, [], models_out=listed)
+        message = str(caught.exception)
+        self.assertEqual("gemini-4-argon-high", agy_home.KEY_ROUTE_DEFAULT)
+        self.assertIn(self.RETIRED + " [preflight step: turn: key-route default]", message)
+
+    def test_the_default_is_named_once_and_the_message_and_guide_follow_it(self):
+        self.assertFalse(hasattr(agy_runner, "KEY_ROUTE_DEFAULT"))
+        with open(agy_home.__file__, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(1, text.count('"%s"' % agy_home.KEY_ROUTE_DEFAULT), "named once")
+        self.assertIn("API-key runs use %s in place of Carbon" % agy_home.KEY_ROUTE_DEFAULT,
+                      agy_home.AUTH_UNREACHABLE)
+        guide = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "skill", "docs", "guide", "host-capabilities.md")
+        with open(guide, encoding="utf-8") as fh:
+            self.assertIn("`--model %s` (`agy_home.KEY_ROUTE_DEFAULT`)" % agy_home.KEY_ROUTE_DEFAULT,
+                          fh.read())
 
 
 class TestRunEntry(unittest.TestCase):
@@ -1233,6 +1384,22 @@ class TestRunEntry(unittest.TestCase):
         launcher.assert_not_called()
         self.assertIs(False, res.launched)             # #3764: refused, never launched
 
+    def test_the_quick_roles_launch_hydrogen_at_medium(self):
+        # #3944: the scout and advisor default, sent as a base ID with `--effort`.
+        for model in ("gemini-4-hydrogen", "gemini-4-neon"):
+            seen = {}
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as d:
+                user_home, agents_dir = _fixture_user_home(d)
+                with mock.patch.dict(os.environ, {"HOME": user_home}):
+                    r = agy_runner.Runner("agy", runner=self._fake_run(seen))
+                    r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
+                    self.addCleanup(r.teardown, "complete")
+                    res = r.run_entry(_entry(False, model=model, effort="medium"), self._env())
+                self.assertTrue(res.ok, res.error)
+                cmd = seen["cmd"]
+                self.assertEqual(["--model", model, "--effort", "medium"],
+                                 cmd[cmd.index("--model"):cmd.index("--model") + 4])
+
     def test_unresolvable_model_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             user_home, agents_dir = _fixture_user_home(d)
@@ -1241,6 +1408,9 @@ class TestRunEntry(unittest.TestCase):
                 r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
                 self.addCleanup(r.teardown, "complete")
                 res = r.run_entry(_entry(False, model="bogus-model"), self._env())
+                helium = r.run_entry(_entry(False, model="gemini-4-helium"), self._env())
+        self.assertFalse(helium.ok)
+        self.assertIn("not in agy's known model catalogue", helium.error)
         self.assertFalse(res.ok)
         self.assertIn("not in agy's known model catalogue", res.error)
         self.assertIs(False, res.launched)             # #3764: refused, never launched

@@ -866,6 +866,28 @@ class TestModelDisclosure(Workspace):
                             for line in lines), lines)
         self.assertFalse(any("none ran on a fallback" in line for line in lines))
 
+    def test_a_retired_model_name_is_said_per_run_and_made_inert(self):
+        # #3895
+        alias = {"entry": "review-g-SEC", "role": "domain_panel", "bound": "gemini-4-argon-high",
+                 "answered_by": "gemini-4-carbon", "since": "2026-12-15",
+                 "source": "https://aistudio.google.com/docs/pricing"}
+        doc, lines = self._summary(
+            {"model_strict": False},
+            {"model_strict": False, "provider_aliases": [
+                alias, dict(alias, entry="review-g-COD"),
+                dict(alias, entry="x", answered_by="y\x1b[31m\u202ez")]})
+        self.assertEqual(1, doc["agreement"]["all"])                    # not altered
+        self.assertIn("  run2: 2 dispatch(es) sent as gemini-4-argon-high, a retired name: the "
+                      "provider documents that gemini-4-carbon answers it since 2026-12-15 "
+                      "(https://aistudio.google.com/docs/pricing)", lines)
+        self.assertFalse(any(line.startswith("  run1: ") and "dispatch(es) sent as" in line
+                             for line in lines), lines)
+        self.assertNotIn("\x1b", "\n".join(lines))
+        self.assertNotIn("\u202e", "\n".join(lines))
+        # With no strict state recorded, the retired name is still said.
+        _doc, lines = self._summary({}, {"provider_aliases": [alias]})
+        self.assertTrue(any("sent as gemini-4-argon-high" in line for line in lines), lines)
+
     def test_the_document_carries_the_models_block(self):
         doc, _lines = self._summary({"model_strict": False, "model_substitutions": [self.SUB]},
                                     {"model_strict": True})

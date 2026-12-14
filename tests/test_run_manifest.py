@@ -73,6 +73,21 @@ class TestRunManifest(unittest.TestCase):
         self.assertEqual([dict(sub, entry="review-g-SEC"), dict(sub, entry="review-g-COD")],
                          rm.load_manifest(self.root)["model_substitutions"])
 
+    def test_a_retired_model_name_is_recorded_once_per_entry_on_disk(self):
+        # #3895
+        alias = {"bound": "gemini-4-argon-high", "answered_by": "gemini-4-carbon",
+                 "since": "2026-12-15", "source": "https://aistudio.google.com/docs/pricing"}
+        self.assertIsNone(rm.record_provider_alias(self.root, None, "review-g-SEC", alias))
+        rm.write_manifest(self.root, rm.build_manifest(**self._params()))
+        self.assertNotIn("provider_aliases", rm.load_manifest(self.root))
+        rm.record_provider_alias(self.root, None, "review-g-SEC", alias)
+        rm.record_provider_alias(self.root, None, "review-g-SEC", dict(alias, since="x"))
+        rm.record_provider_alias(self.root, None, "review-g-COD", alias)
+        manifest = rm.load_manifest(self.root)
+        self.assertEqual([dict(alias, entry="review-g-SEC"), dict(alias, entry="review-g-COD")],
+                         manifest["provider_aliases"])
+        self.assertEqual([], manifest["model_substitutions"])       # its own list
+
     def test_a_new_manifest_carries_no_delta_keys(self):
         """#3736: `base`, `pr`, `pr_base` and `worktree` were the delta review's. A
         manifest written now has none of them, and the builder takes none."""

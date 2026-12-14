@@ -716,6 +716,7 @@ def _render_header(report):
     parts.append(_render_sec_carve_out(meta))   # #1757: ABOVE, as the md ranks it
     parts.append(_render_excluded_tools(meta))
     parts.append(_render_model_fallbacks(meta))   # #3582
+    parts.append(_render_provider_aliases(meta))  # #3895
     return "\n".join(parts)
 
 
@@ -1117,6 +1118,23 @@ def _render_sec_carve_out(meta):
                                          for f in kept[:20]) or "none", more))
 
 
+def _render_provider_aliases(meta):
+    """#3895: one line per dispatch sent under a model name its provider has retired,
+    with the model the provider documents as answering it. Nothing when there is none."""
+    aliases = meta.get("provider_aliases")
+    aliases = [a for a in aliases if isinstance(a, dict)] if isinstance(aliases, list) else []
+    if not aliases:
+        return ""
+    lines = ["<div class='coverage'>Retired model names: %d dispatch(es) were sent under a "
+             "retired name</div>" % len(aliases)]
+    for alias in aliases:
+        lines.append("<div class='coverage'>%s: sent as <code>%s</code>; the provider documents "
+                     "that <code>%s</code> answers this name since %s (%s)</div>"
+                     % tuple(_escape(alias.get(k)) for k in
+                             ("entry", "bound", "answered_by", "since", "source")))
+    return "\n".join(lines)
+
+
 def _render_model_fallbacks(meta):
     """#3582: never silent -- the run's strict state and one line per dispatch that ran
     on a fallback rung, as the markdown summary says it. Shown when there is a
@@ -1224,6 +1242,10 @@ def _render_compare_models(base, head):
         if value:
             lines.append("<div class='coverage'>%s: %s</div>"
                          % (label, _escape(model_disclosure.unreadable_word(value))))
+    for label, aliases in zip(labels, models["aliases"]):
+        for alias in aliases:                                   # #3895
+            lines.append("<div class='coverage'>%s: %s</div>"
+                         % (label, _escape(model_disclosure.alias_word(alias))))
     for row in models["entries"]:
         shared = row["requested"]
         runs = " &middot; ".join("%s %s" % (label, _escape(model_disclosure.ran_word(

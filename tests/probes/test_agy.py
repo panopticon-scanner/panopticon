@@ -252,13 +252,14 @@ class TestTheModelProbeOnTheKeyRoute(unittest.TestCase):
     LISTED = "\n".join(["Available models:", "gemini-4-argon-high\tGemini 4 Argon (High)",
                         "gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)"]) + "\n"
 
-    def _run(self, models_rc=0, extra_env=None):
+    def _run(self, models_rc=0, extra_env=None, listed=None):
         seen = []
 
         def fake(cmd, **kw):
             seen.append(list(cmd))
             if cmd[3:] == ["models"]:
-                return subprocess.CompletedProcess(cmd, models_rc, stdout=self.LISTED, stderr="")
+                return subprocess.CompletedProcess(cmd, models_rc, stdout=listed or self.LISTED,
+                                                   stderr="")
             slug = cmd[cmd.index("--model") + 1]
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
                 {"command": {"name": "model", "data": {"id": slug}}}), stderr="")
@@ -280,12 +281,29 @@ class TestTheModelProbeOnTheKeyRoute(unittest.TestCase):
         for role in ("domain_advisor", "domain_panel"):
             self.assertIn("%s: requested gemini-4-carbon-high -> bound gemini-4-argon-high "
                           "(fallback rung 1: not listed on route key)" % role, detail)
-        self.assertFalse(any(c[c.index("--model") + 1].startswith("gemini-4-carbon")
+        # #3944: the 11-12 key-route list has no Hydrogen, so the quick roles keep 3.8 Flash,
+        # and say so.
+        for role in ("advisor", "scout"):
+            self.assertIn("%s: requested gemini-4-hydrogen-medium -> bound gemini-3.8-flash-medium "
+                          "(fallback rung 1: not listed on route key)" % role, detail)
+        self.assertFalse(any(c[c.index("--model") + 1].startswith(("gemini-4-carbon",
+                                                                  "gemini-4-hydrogen"))
                              for c in seen if "--model" in c))
         self.assertEqual(["models"], seen[0][3:])
         self.assertEqual("--gemini_dir", seen[0][1])
         self.assertFalse(any("--effort" in c for c in seen))
         self.assertFalse(any(c[-1] == "/effort" for c in seen))
+
+    def test_hydrogen_listed_on_the_key_route_is_bound_with_no_substitution(self):
+        # #3944: the rung is a no-op once a key-route list names Hydrogen at medium.
+        listed = self.LISTED + "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+        (state, _by, detail), seen = self._run(listed=listed)
+        self.assertEqual(hosts.PROVEN, state, detail)
+        self.assertIn("(gemini-4-argon-high, gemini-4-hydrogen-medium) on the API-key route",
+                      detail)
+        self.assertNotIn("requested gemini-4-hydrogen-medium", detail)
+        bound = {c[c.index("--model") + 1] for c in seen if "--model" in c}
+        self.assertEqual({"gemini-4-argon-high", "gemini-4-hydrogen-medium"}, bound)
 
     def test_a_strict_run_refutes_carbon_on_the_key_route(self):
         (state, _by, detail), _seen = self._run(extra_env={"PANOPTICON_MODEL_STRICT": "1"})
@@ -378,6 +396,23 @@ class TestAgyReadAndWriteGuardProbes(unittest.TestCase):
         self.assertIn("18/18 payloads", detail)
         self.assertIn("PreToolUse (*)", detail)
         self.assertIn("live canary", detail)
+
+    def test_the_canary_launches_hydrogen_at_medium(self):
+        # #3944: the sign-in route no longer lists gemini-3.8-flash-medium.
+        seen = []
+        inner = self._hooks_and_canary_runner()
+
+        def fake(cmd, **kw):
+            seen.append(list(cmd))
+            return inner(cmd, **kw)
+        state, _by, detail = agy_probes.probe_agy_read_guard("agy", hooks_runner=fake)
+        self.assertEqual(hosts.PROVEN, state, detail)
+        canary = [c for c in seen if "panopticon-read-canary" in c]
+        self.assertEqual(1, len(canary))
+        cmd = canary[0]
+        self.assertEqual(["--model", "gemini-4-hydrogen", "--effort", "medium"],
+                         cmd[cmd.index("--model"):cmd.index("--model") + 4])
+        self.assertFalse(any("gemini-3.8" in part for part in cmd))
 
     def test_read_guard_refutes_when_matcher_narrowed_from_wildcard(self):
         # Change 3: narrowing the PreToolUse matcher from "*" to a tool list must refute.
@@ -693,24 +728,30 @@ class TestAgyModelBoundProbe(unittest.TestCase):
         self.assertEqual(hosts.PROVEN, state, detail)
         self.assertEqual(agy_probes.AGY_MODEL_BOUND, by)
         self.assertIn("gemini-4-carbon high", detail)
-        self.assertIn("gemini-3.8-flash-medium", detail)
+        self.assertIn("gemini-4-hydrogen medium", detail)          # #3944: the quick roles
         model_calls = [c for c in seen if c[-1] == "/model"]
         effort_calls = [c for c in seen if c[-1] == "/effort"]
-        carbon = [c for c in model_calls if "gemini-4-carbon" in c]
-        flash = [c for c in model_calls if "gemini-3.8-flash-medium" in c]
-        self.assertTrue(carbon and flash)
-        for call in carbon + effort_calls:
-            self.assertEqual(["--model", "gemini-4-carbon", "--effort", "high"],
-                             call[call.index("--model"):call.index("--model") + 4])
-        for call in flash:
-            self.assertNotIn("--effort", call)
-        self.assertEqual(len(carbon), len(effort_calls))
+        for slug, level in (("gemini-4-carbon", "high"), ("gemini-4-hydrogen", "medium")):
+            with self.subTest(slug=slug):
+                calls = [c for c in model_calls if slug in c]
+                reads = [c for c in effort_calls if slug in c]
+                self.assertTrue(calls)
+                for call in calls + reads:
+                    self.assertEqual(["--model", slug, "--effort", level],
+                                     call[call.index("--model"):call.index("--model") + 4])
+                self.assertEqual(len(calls), len(reads))
+        self.assertEqual(len(model_calls), len(effort_calls))
 
     def test_the_captured_payloads_verbatim_prove_the_carbon_roles(self):
         def fake(cmd, **kw):
-            if "--effort" not in cmd:
+            if "gemini-4-carbon" not in cmd:
+                # #3944: no capture of Hydrogen's read-back yet; the bare-id shape.
                 slug = cmd[cmd.index("--model") + 1]
-                out = {"command": {"name": "model", "data": {"id": slug}}}
+                level = cmd[cmd.index("--effort") + 1]
+                out = ({"command": {"name": "effort", "data": dict(
+                           self.CAPTURED_EFFORT["command"]["data"], current=level)}}
+                       if cmd[-1] == "/effort" else
+                       {"command": {"name": "model", "data": {"id": slug}}})
             else:
                 out = self.CAPTURED_EFFORT if cmd[-1] == "/effort" else self.CAPTURED_MODEL
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(out), stderr="")
@@ -738,8 +779,10 @@ class TestAgyModelBoundProbe(unittest.TestCase):
     def test_the_bare_model_id_still_matches_with_an_effort(self):
         def bare(cmd, **kw):
             if cmd[-1] == "/effort":
+                level = cmd[cmd.index("--effort") + 1]    # #3944: Carbon high, Hydrogen medium
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
-                    self.CAPTURED_EFFORT), stderr="")
+                    {"command": {"name": "effort", "data": dict(
+                        self.CAPTURED_EFFORT["command"]["data"], current=level)}}), stderr="")
             slug = cmd[cmd.index("--model") + 1]
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
                 {"command": {"name": "model", "data": {"id": slug}}}), stderr="")
@@ -791,7 +834,7 @@ class TestAgyModelBoundProbe(unittest.TestCase):
                 "agy", registration_dir=d, runner=self._model_runner(seen=seen))
         self.assertEqual(hosts.PROVEN, state, detail)
         self.assertIn("gemini-4-carbon", detail)
-        self.assertIn("gemini-3.8-flash-medium", detail)
+        self.assertIn("gemini-4-hydrogen", detail)                  # #3944
         self.assertIn(agy_runner.NO_ANSWERING_MODEL, detail)        # #3550
         self.assertFalse(any(c[-1] == "/effort" or "--effort" in c for c in seen))
 

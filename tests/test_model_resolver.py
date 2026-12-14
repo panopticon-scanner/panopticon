@@ -85,7 +85,9 @@ class TestModelResolver(unittest.TestCase):
     def test_agy_defaults(self):
         for role in ("scout", "advisor"):
             cfg = mr.resolve_model("agy", role)
-            self.assertEqual(cfg["model"], "gemini-3.8-flash-medium")
+            # #3944: the sign-in route retired Gemini 3.8 Flash; the lowest Gemini 4 tier.
+            self.assertEqual(cfg["model"], "gemini-4-hydrogen")
+            self.assertEqual(cfg["effort"], "medium")
             self.assertEqual(cfg["tier"], "flash")
         for role in ("domain_panel", "domain_advisor"):
             cfg = mr.resolve_model("agy", role)
@@ -188,7 +190,10 @@ class TestModelResolver(unittest.TestCase):
                               "fallbacks": {"key": ["gemini-4-argon-high"]}},
                              mr.entry_policy("agy", role))
         for role in ("scout", "advisor"):
-            self.assertEqual({"model": "gemini-3.8-flash-medium"}, mr.entry_policy("agy", role))
+            # #3944: the key route keeps 3.8 Flash as a recorded rung.
+            self.assertEqual({"model": "gemini-4-hydrogen", "effort": "medium",
+                              "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
+                             mr.entry_policy("agy", role))
         self.assertNotIn("effort", mr.entry_policy("gemini", "domain_panel"))
         self.assertNotIn("effort", mr.entry_policy("codex", "domain_panel"))
         # #3576: an operator-named agy model is marked, so the runner never substitutes it.
@@ -767,3 +772,42 @@ class TestUnknownHostsAreRefused(unittest.TestCase):
                 with self.subTest(host=name, role=role):
                     self.assertIsInstance(
                         mr._hardcoded_fallback(name, role), dict)
+
+class TestRetiredModels(unittest.TestCase):
+    """#3895: a name its provider has retired, and the model the provider documents as
+    answering it."""
+    ARGON = {"answered_by": "gemini-4-carbon", "since": "2026-12-15",
+             "source": "https://aistudio.google.com/docs/pricing"}
+
+    def test_a_retired_name_reads_its_row_bare_or_with_an_effort(self):
+        for name in ("gemini-4-argon", "gemini-4-argon-low", "gemini-4-argon-medium",
+                     "gemini-4-argon-high"):
+            with self.subTest(name=name):
+                self.assertEqual(dict(self.ARGON, bound=name), mr.provider_alias(name))
+        self.assertEqual(set(mr.PROVIDER_ALIAS_KEYS), set(mr.provider_alias("gemini-4-argon")))
+
+    def test_a_current_or_unreadable_name_has_none(self):
+        for name in ("gemini-4-carbon", "gemini-4-carbon-high", "gemini-3.8-flash-medium",
+                     "gemini-4-argon-high-high", "gemini-4-argonaut", "xgemini-4-argon",
+                     "", None, 5, ["gemini-4-argon"]):
+            with self.subTest(name=name):
+                self.assertIsNone(mr.provider_alias(name))
+
+    def test_the_record_is_a_copy(self):
+        mr.provider_alias("gemini-4-argon")["answered_by"] = "x"
+        self.assertEqual("gemini-4-carbon", mr.provider_alias("gemini-4-argon")["answered_by"])
+
+    def test_the_text_says_documented_and_never_that_it_was_measured(self):
+        text = mr.alias_text(mr.provider_alias("gemini-4-argon-high"))
+        self.assertEqual("gemini-4-argon-high was retired on 2026-12-15; its provider documents "
+                         "that gemini-4-carbon answers this name "
+                         "(https://aistudio.google.com/docs/pricing)", text)
+
+    def test_a_refusal_names_each_retired_model_once_and_no_current_one(self):
+        self.assertEqual("", mr.retired_text(("gemini-4-carbon-high", "gemini-3.8-flash")))
+        text = mr.retired_text(("gemini-4-argon-high", "gemini-4-carbon", "gemini-4-argon-high",
+                                "gemini-4-argon-low"))
+        self.assertEqual(2, text.count("was retired on"))
+        self.assertLess(text.index("gemini-4-argon-high was"), text.index("gemini-4-argon-low was"))
+        self.assertTrue(text.startswith(" ") and text.endswith("name a current model (#3895)."))
+

@@ -640,6 +640,7 @@ DISCARDED_BATCHES = "discarded_batches"
 COMPLETED_AT = "completed_at"            # #3367: see `record_completed_at`
 MODEL_STRICT = "model_strict"            # #3582: fallbacks off for this run (strict_models)
 MODEL_SUBSTITUTIONS = "model_substitutions"  # #3582: see `record_model_substitution`
+PROVIDER_ALIASES = "provider_aliases"        # #3895: see `record_provider_alias`
 
 
 def _rewrite(review_root, manifest, *, namespace=None):
@@ -851,16 +852,30 @@ def record_model_substitution(review_root, manifest, entry_id, substitution):
     does not repeat it. A tree with no manifest on disk records nothing, as
     `record_artifact_stamp` explains.
     """
+    return _record_entry_row(review_root, manifest, MODEL_SUBSTITUTIONS, entry_id, substitution)
+
+
+def record_provider_alias(review_root, manifest, entry_id, alias):
+    """Record that entry `entry_id` was launched under a retired model name (#3895).
+
+    `alias` is `{bound, answered_by, since, source}`: what the provider documents, not
+    a measurement of which model replied. Written as `record_model_substitution`
+    writes its rows, and not an anti-drift key either.
+    """
+    return _record_entry_row(review_root, manifest, PROVIDER_ALIASES, entry_id, alias)
+
+
+def _record_entry_row(review_root, manifest, key, entry_id, record):
     if manifest is None:
         manifest = load_manifest(review_root)
     if manifest is None or not os.path.isfile(manifest_path(review_root)):
         return None
-    rows = manifest.get(MODEL_SUBSTITUTIONS)
+    rows = manifest.get(key)
     rows = list(rows) if isinstance(rows, list) else []
     if any(isinstance(r, dict) and r.get("entry") == entry_id for r in rows):
         return manifest
-    rows.append(dict(substitution, entry=entry_id))
-    manifest[MODEL_SUBSTITUTIONS] = rows
+    rows.append(dict(record, entry=entry_id))
+    manifest[key] = rows
     return _rewrite(review_root, manifest)
 
 

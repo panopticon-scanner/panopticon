@@ -177,5 +177,46 @@ class TestAcrossRuns(unittest.TestCase):
                          [md.unreadable_word(v) for v in (0, 1, 2, "all")])
 
 
+
+class TestRetiredModelNames(unittest.TestCase):
+    """#3895"""
+    ALIAS = {"entry": "review-g-SEC", "role": "domain_panel", "bound": "gemini-4-argon-high",
+             "answered_by": "gemini-4-carbon", "since": "2026-12-15",
+             "source": "https://aistudio.google.com/docs/pricing"}
+    ROW = {"bound": "gemini-4-argon-high", "answered_by": "gemini-4-carbon",
+           "since": "2026-12-15", "source": "https://aistudio.google.com/docs/pricing"}
+
+    def test_a_run_counts_its_dispatches_per_retired_name(self):
+        meta = {"provider_aliases": [self.ALIAS, dict(self.ALIAS, entry="review-g-COD"),
+                                     dict(self.ALIAS, bound="gemini-4-argon-low"),
+                                     "junk", dict(self.ALIAS, since=None), {"bound": 5}]}
+        self.assertEqual([dict(self.ROW, dispatches=2),
+                          dict(self.ROW, bound="gemini-4-argon-low", dispatches=1)],
+                         md.run_aliases(meta))
+        for empty in ({}, None, {"provider_aliases": "x"}, {"provider_aliases": []}):
+            self.assertEqual([], md.run_aliases(empty))
+
+    def test_a_retired_name_in_one_run_is_disclosed_with_nothing_else_differing(self):
+        models = md.compare_models([{"model_strict": False},
+                                    {"model_strict": False, "provider_aliases": [self.ALIAS]}])
+        self.assertEqual([[], [dict(self.ROW, dispatches=1)]], models["aliases"])
+        self.assertTrue(models["disclose"])
+        self.assertEqual([], models["entries"])
+        self.assertFalse(models["strict_differs"])
+
+    def test_a_retired_name_alone_counts_as_recorded(self):
+        models = md.compare_models([{}, {"provider_aliases": [self.ALIAS]}])
+        self.assertTrue(models["recorded"])
+        self.assertTrue(models["disclose"])
+        self.assertFalse(md.compare_models([{}, {"provider_aliases": ["junk"]}])["recorded"])
+
+    def test_the_words_say_documented(self):
+        self.assertEqual(
+            "2 dispatch(es) sent as gemini-4-argon-high, a retired name: the provider documents "
+            "that gemini-4-carbon answers it since 2026-12-15 "
+            "(https://aistudio.google.com/docs/pricing)",
+            md.alias_word(dict(self.ROW, dispatches=2)))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,7 @@ class CostInputs:
     run_usage: dict | None = None
     ledger_models: tuple = ()
     ledger_substitutions: tuple = ()     # #3582: entries that ran on a fallback rung
+    ledger_aliases: tuple = ()           # #3895: entries launched under a retired model name
     verify_ledger: VerifyLedger = VerifyLedger()
 
     @classmethod
@@ -52,6 +53,7 @@ class CostInputs:
                    run_usage=load_run_usage(run_dir),
                    ledger_models=_ledger_models(ledger_rows),
                    ledger_substitutions=_ledger_substitutions(ledger_rows),
+                   ledger_aliases=_ledger_aliases(ledger_rows),
                    verify_ledger=_verify_ledger(ledger_rows, ledger_unreadable))
 
 
@@ -229,6 +231,31 @@ def _ledger_substitutions(rows):
         seen.add(entry)
         out.append(dict(entry=entry, role=_role_of_entry(entry), rung=rung, **fields))
     return tuple(out)
+
+
+_ALIAS_TEXT = ("bound", "answered_by", "since", "source")
+
+
+def _ledger_aliases(rows):
+    out, seen = [], set()
+    for row in rows:
+        alias = row.get("provider_alias")
+        entry = _model_name(row.get("entry_id"))
+        if not isinstance(alias, dict) or not entry or entry in seen:
+            continue
+        fields = {k: _model_name(alias.get(k)) for k in _ALIAS_TEXT}
+        if not all(fields.values()):
+            continue
+        seen.add(entry)
+        out.append(dict(entry=entry, role=_role_of_entry(entry), **fields))
+    return tuple(out)
+
+
+def provider_aliases(cost):
+    """`meta.provider_aliases` (#3895): every dispatch launched under a model name its
+    provider has retired and documents as answered by another model. The ledger sits in
+    the reviewed tree, so every string is made inert and a malformed record is skipped."""
+    return [dict(alias) for alias in cost.ledger_aliases]
 
 
 def load_ledger_substitutions(run_dir):
