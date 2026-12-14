@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A Claude plan limit named after a model pauses the run (#3924).** When one model's
+  allowance runs out, the Claude CLI prints `You've hit your Fable limit · resets Dec 19 at 12pm
+  (America/Chicago). Switch to another model, ...`, with the model's name where the older line
+  said "session" or "weekly". This was read as the review's own failure, so on a real run all
+  30 review cells spent their three tries in eight minutes and the run could not be resumed.
+  It is now a host failure, in both the classifier and the check on Claude's own error
+  wording (`cli_error`): the run pauses, shows the reset time, and resumes without any cell
+  charged. Any name of one to three words is recognised, with no list of model names. Unlike
+  the session and weekly forms, this form must be followed at once by `· resets`, because
+  "you've hit your retry limit" is ordinary English.
 - **The risk score weighs a finding's severity, not its lines; an advisory once, plus a tenth per
   location; healthy code is its own number (#3839, owner's ruling 2026-12-13, option 3; 5.6).**
   - A finding weighs its severity alone (CRITICAL 875, HIGH 175, MEDIUM 35, LOW 7, INFO 0): a 2-line

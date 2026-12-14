@@ -124,6 +124,17 @@ _KINDS = (
     r"(?:(?!\s*[a-z'])|.{{0,40}}?\u00b7\s*resets\b)",
     r"(?:session|usage|weekly|daily|monthly|plan|\d+-hour)\s+limit\s+"
     r"(?:reached|exceeded|hit)(?:(?!\s*[a-z'])|.{{0,40}}?\u00b7\s*resets\b)",
+    # #3924: the same line for ONE model's allowance ("You've hit your Fable limit
+    # \u00b7 resets Dec 19 at 12pm ..."), named by the model, so no list of limit
+    # words can hold it and none of model names is kept. Any one to three words
+    # stand where the limit word stood -- which is why this form, unlike the two
+    # above, REQUIRES the `\u00b7 resets` delimiter, and right after `limit`: "hit
+    # your retry limit" is ordinary English. Each word is `[^\s\u00b7]+`, disjoint
+    # from its `\s+` separator and from the delimiter, and there are at most three,
+    # so no input can be split two ways (Critical 1); every separator is a literal
+    # `\s`, so an identifier never reads as the sentence (Critical 2).
+    r"(?:hit|reached|exceeded)\s+(?:your|the)\s+(?:[^\s\u00b7]+\s+){{0,2}}[^\s\u00b7]+\s+"
+    r"limit\s*\u00b7\s*resets\b",
     # The older API form of the same class: a bare phrase followed by a pipe
     # and an epoch integer (`Claude AI usage limit reached|1758400000`), or
     # end of line. Same guard as the two above -- a continuation into an
@@ -232,6 +243,10 @@ _CLI_ERROR = re.compile(
     r"|you['\u2019]?ve\s+(?:hit|reached)\s+(?:your|the)\s+(?:\S+\s+){0,3}?"
     r"(?:session|usage|weekly|daily|monthly|plan|\d+-hour)\s+limit"
     r"(?=\s*(?:$|.{0,40}?\u00b7\s*(?:resets\b|$)))"
+    # #3924: one model's limit, named by the model; see `_KINDS` for why the
+    # delimiter is required here and nowhere else.
+    r"|you['\u2019]?ve\s+(?:hit|reached)\s+(?:your|the)\s+(?:[^\s\u00b7]+\s+){0,2}"
+    r"[^\s\u00b7]+\s+limit(?=\s*\u00b7\s*resets\b)"
     r"|claude\s+ai\s+usage\s+limit\s+reached(?=$|\|\d+)"
     r"|\d+-hour\s+limit\s+reached(?=\s*(?:$|\u00b7\s*resets\b)))", re.I)
 

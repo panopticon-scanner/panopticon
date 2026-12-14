@@ -30,9 +30,14 @@ import scripts.runners.outage as outage
 #   I3     a name between "limit" and the `· resets` delimiter
 #   I4     a curly apostrophe
 #   I5     the older `|<epoch>` form and the N-hour form, and their negatives
+#   #3924  a limit named after a MODEL, which needs its `· resets` delimiter
 # C1 (the ReDoS filler) is a time bound, not a row: `test_a_50kb_pathological_...`.
 H, E = outage.HOST_FAILURE, outage.ENTRY_FAILURE
 _RUN14 = "You've hit your session limit · resets 10:10am (America/Chicago)"
+# #3924: verbatim from a real run (Claude Code 2.1.346); only the URL is elided, as
+# the issue elides it.
+FABLE_LIMIT = ("You've hit your Fable limit · resets Dec 19 at 12pm (America/Chicago). Switch "
+               "to another model, or manage usage credits at <url>, to continue.")
 CLASSIFIER_CASES = (
     # #1623: the shapes the issue names, across four families, and the rest of the shipped surfaces
     *(("#1623", s, H, None) for s in (
@@ -132,6 +137,38 @@ CLASSIFIER_CASES = (
     ("I5", "5-hour limit reached · resets 3pm", H, "pass"),
     ("I5", "The 5-hour limit reached counter is reset nightly (src/quota.py)", E, "block"),
     ("I5", "Claude AI usage limit reached is shown as a toast", E, "block"),
+    # #3924: any one-to-three-word model name, with no list of today's names; the
+    # delimiter is what makes it the CLI and not a sentence about a limit.
+    *(("#3924", s, H, "pass") for s in (
+        FABLE_LIMIT, FABLE_LIMIT + "\n",
+        FABLE_LIMIT.replace("Fable", "Opus"), FABLE_LIMIT.replace("Fable", "Sonnet"),
+        FABLE_LIMIT.replace("Fable", "Claude Opus 4.5"),
+        FABLE_LIMIT.replace("You've", "You\u2019ve"),
+        FABLE_LIMIT.replace("hit your", "reached your"),
+        "You've hit your Fable limit · resets 4pm",
+        "You've hit your Fable limit·resets 4pm")),
+    *(("#3924", s, E, "block") for s in (
+        "you've hit your retry limit in src/client.py",
+        "You've hit your Fable limit handling is wrong in src/quota.py",
+        "You've hit your Fable limit",
+        "You've hit your Fable limit. Switch to another model",
+        "You've hit your one two three four limit · resets 4pm",
+        "ruff: `hit_your_fable_limit()` is unused",
+        "pytest: FAILED tests/test_limits.py::test_hit_your_opus_limit_resets",
+        "You've hit your Fable_limit · resets 4pm",
+        "hit_your_fable limit · resets 4pm",
+        "You've hit your fable_limit_resets · resets 4pm",
+        # The delimiter must follow `limit` at once: prose before a later middot is not it.
+        "You've hit your retry limit in src/client.py · resets the counter",
+        # A middot is never part of the name, so a name cannot swallow a delimiter.
+        "You've hit your Fable · resets limit · resets 4pm",
+        '{"findings": [{"title": "You\'ve hit your Fable limit · resets 4pm is shown '
+        'verbatim"}]}')),
+    # The gate only: the classifier reads the HOST's surface, where the #1729 form
+    # quoted mid-sentence classifies as `host` too; the gate keeps an agent's reply
+    # that quotes it from ever reaching the classifier.
+    ("#3924", "the CLI prints You've hit your Fable limit · resets 4pm when a plan runs out",
+     None, "block"),
     # C2: identifiers and tool output are never a KIND
     *(("C2", s, E, "block") for s in (
         "pytest: FAILED tests/test_quota.py::test_usage_limit_reached",
@@ -269,6 +306,25 @@ class TestNoCatastrophicBacktrackingInTheFiller(unittest.TestCase):
         elapsed_cli_error = time.monotonic() - start
         self.assertLess(elapsed_classify, 1.0, elapsed_classify)
         self.assertLess(elapsed_cli_error, 1.0, elapsed_cli_error)
+
+
+class TestNoBacktrackingInTheModelName(unittest.TestCase):
+    """#3924: the model-name form's words are `[^\\s\u00b7]+`, disjoint from their own
+    `\\s+` separator and from the delimiter, and bounded at three. Hostile shapes that
+    would make an overlapping class split two ways must stay linear."""
+
+    @pytest.mark.serial
+    def test_long_hostile_names_stay_well_under_a_second(self):
+        for payload in ("You've hit your " + "a" * 50000,
+                        "You've hit your " + "a " * 25000 + "limit",
+                        "You've hit your " + "a·" * 25000,
+                        "You've hit your " + "a limit " * 6000 + "· resets",
+                        "API Error: 500 hit your " + "a-" * 25000):
+            with self.subTest(payload=payload[:40]):
+                start = time.monotonic()
+                outage.classify_failure(payload)
+                outage.cli_error(payload)
+                self.assertLess(time.monotonic() - start, 1.0)
 
 
 class TestTheFailureTally(unittest.TestCase):
