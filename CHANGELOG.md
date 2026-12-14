@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A Claude plan limit named after a model pauses the run (#3924).** When one model's
+  allowance runs out, the Claude CLI prints `You've hit your Fable limit · resets Dec 19 at 12pm
+  (America/Chicago). Switch to another model, ...`, with the model's name where the older line
+  said "session" or "weekly". This was read as the review's own failure, so on a real run all
+  30 review cells spent their three tries in eight minutes and the run could not be resumed.
+  It is now a host failure, in both the classifier and the check on Claude's own error
+  wording (`cli_error`): the run pauses, shows the reset time, and resumes without any cell
+  charged. Any name of one to three words is recognised, with no list of model names. Unlike
+  the session and weekly forms, this form must be followed at once by `· resets`, because
+  "you've hit your retry limit" is ordinary English.
+
 - **An advisory on a dev-only package in the root npm lock is marked dev-only (#3788).** #3755
   marked an advisory dev-only by its manifest's path, so one on a `"dev": true` package in a
   shared `package-lock.json` was not marked, and its advisor's verdict decided the gate. The root
