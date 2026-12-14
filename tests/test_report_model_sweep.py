@@ -224,7 +224,10 @@ def test_a_body_that_fails_validation_is_refused():
 
 
 def test_the_real_inventory_renders_a_valid_body():
-    assert rms._body_ok(rms.body(mi.inventory(today=TODAY), TODAY))
+    # #3944: the real tree's markers are checked against the real date. The pinned TODAY
+    # refused any marker verified after it as "in the future".
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    assert rms._body_ok(rms.body(mi.inventory(today=today), today))
 
 
 # --- main ---------------------------------------------------------------------------------------

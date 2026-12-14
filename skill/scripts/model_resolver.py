@@ -101,8 +101,12 @@ _CODEX_FALLBACK = {
     "setup_scan": {"model": None},
 }
 _AGY_FALLBACK: dict[str, dict[str, Any]] = {
-    "scout": {"model": "gemini-3.8-flash-medium", "tier": "flash"},
-    "advisor": {"model": "gemini-3.8-flash-medium", "tier": "flash"},
+    # #3944: the lowest Gemini 4 tier, as Claude's quick roles use Haiku. The key route
+    # keeps 3.8 Flash as a recorded rung until a capture lists Hydrogen there.
+    "scout": {"model": "gemini-4-hydrogen", "effort": "medium", "tier": "flash",
+              "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
+    "advisor": {"model": "gemini-4-hydrogen", "effort": "medium", "tier": "flash",
+                "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
     # #3564: Carbon takes its effort as `--effort`, never as a `-high` slug.
     "domain_panel": {"model": "gemini-4-carbon", "effort": "high", "tier": "pro",
                      "fallbacks": {"key": ["gemini-4-argon-high"]}},

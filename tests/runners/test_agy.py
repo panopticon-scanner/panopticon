@@ -147,6 +147,28 @@ class TestAgyModelCatalogue(unittest.TestCase):
         self.assertTrue({"claude-sonnet-4-6", "claude-opus-4-6-thinking",
                          "gpt-oss-120b-medium"}.issubset(agy_runner.KNOWN_MODELS))
 
+    def test_the_signin_routes_gemini_4_tiers_are_known(self):
+        # #3944: the sign-in route's list (2026-12-13) offers Hydrogen and Neon at Low,
+        # Medium, High and XHigh. No other level, and no other Gemini 4 name, is added.
+        for tier in ("gemini-4-hydrogen", "gemini-4-neon"):
+            for slug in (tier, *("%s-%s" % (tier, level)
+                                 for level in ("low", "medium", "high", "xhigh"))):
+                with self.subTest(slug=slug):
+                    self.assertIn(slug, agy_runner.KNOWN_MODELS)
+        for slug in ("gemini-4-hydrogen-max", "gemini-4-neon-max", "gemini-4-helium",
+                     "gemini-4-hydrogen-flash"):
+            with self.subTest(slug=slug):
+                self.assertNotIn(slug, agy_runner.KNOWN_MODELS)
+
+    def test_every_agy_role_resolves_to_a_known_model_and_level(self):
+        # #3944: a profile model off the catalogue refuses every launch of its role.
+        for role in ("scout", "advisor", "domain_panel", "domain_advisor", "setup_scan"):
+            with self.subTest(role=role):
+                cfg = model_resolver.resolve_model("agy", role)
+                if cfg["model"] is not None:
+                    self.assertIn(cfg["model"], agy_runner.KNOWN_MODELS)
+                self.assertIn(cfg.get("effort"), (None, *agy_runner.AGY_EFFORTS))
+
 
 class TestAgyHomeIsolationAndGitCeiling(unittest.TestCase):
     """Changes 1, 2, and 3: minimal auth link, Git ceiling in <run_home>/workspace,
@@ -1233,6 +1255,22 @@ class TestRunEntry(unittest.TestCase):
         launcher.assert_not_called()
         self.assertIs(False, res.launched)             # #3764: refused, never launched
 
+    def test_the_quick_roles_launch_hydrogen_at_medium(self):
+        # #3944: the scout and advisor default, sent as a base ID with `--effort`.
+        for model in ("gemini-4-hydrogen", "gemini-4-neon"):
+            seen = {}
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as d:
+                user_home, agents_dir = _fixture_user_home(d)
+                with mock.patch.dict(os.environ, {"HOME": user_home}):
+                    r = agy_runner.Runner("agy", runner=self._fake_run(seen))
+                    r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
+                    self.addCleanup(r.teardown, "complete")
+                    res = r.run_entry(_entry(False, model=model, effort="medium"), self._env())
+                self.assertTrue(res.ok, res.error)
+                cmd = seen["cmd"]
+                self.assertEqual(["--model", model, "--effort", "medium"],
+                                 cmd[cmd.index("--model"):cmd.index("--model") + 4])
+
     def test_unresolvable_model_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             user_home, agents_dir = _fixture_user_home(d)
@@ -1241,6 +1279,9 @@ class TestRunEntry(unittest.TestCase):
                 r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
                 self.addCleanup(r.teardown, "complete")
                 res = r.run_entry(_entry(False, model="bogus-model"), self._env())
+                helium = r.run_entry(_entry(False, model="gemini-4-helium"), self._env())
+        self.assertFalse(helium.ok)
+        self.assertIn("not in agy's known model catalogue", helium.error)
         self.assertFalse(res.ok)
         self.assertIn("not in agy's known model catalogue", res.error)
         self.assertIs(False, res.launched)             # #3764: refused, never launched

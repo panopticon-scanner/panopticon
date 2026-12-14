@@ -362,9 +362,13 @@ Sources:
   it, because the catalogue is asked about the model and the route about the full name.
 
 agy never switches models on its own: its documented quota behaviour is "AI Credit Overages" (wait
-for the refresh, or spend credits). The shipped ladder is the Carbon domain roles' `key:
-[gemini-4-argon-high]`, the owner's choice (#3576). A sign-in-route ladder waits on a captured `agy
-models` list for that route.
+for the refresh, or spend credits). The shipped ladders are key-route rungs: the Carbon domain
+roles' `[gemini-4-argon-high]`, the owner's choice (#3576), and the scout and advisor's
+`[gemini-3.8-flash-medium]` (#3944). The sign-in route's list of 2026-12-13 offers Gemini 4
+Hydrogen and Neon (Low, Medium, High, XHigh), Carbon (Low, Medium, High), Claude Opus 5.5 and
+Sonnet 5.5, and no Gemini 3.8 Flash, so the scout and advisor run Hydrogen at medium. No key-route
+capture shows Hydrogen yet, so that route keeps its 3.8 Flash binding, recorded as a fallback,
+until one does. A sign-in-route ladder waits on a captured `agy models` list for that route.
 
 Every agy
 child that loads the run's configuration, entry or probe, is ended as soon as its stderr shows the
