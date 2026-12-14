@@ -85,7 +85,9 @@ class TestModelResolver(unittest.TestCase):
     def test_agy_defaults(self):
         for role in ("scout", "advisor"):
             cfg = mr.resolve_model("agy", role)
-            self.assertEqual(cfg["model"], "gemini-3.8-flash-medium")
+            # #3944: the sign-in route retired Gemini 3.8 Flash; the lowest Gemini 4 tier.
+            self.assertEqual(cfg["model"], "gemini-4-hydrogen")
+            self.assertEqual(cfg["effort"], "medium")
             self.assertEqual(cfg["tier"], "flash")
         for role in ("domain_panel", "domain_advisor"):
             cfg = mr.resolve_model("agy", role)
@@ -188,7 +190,10 @@ class TestModelResolver(unittest.TestCase):
                               "fallbacks": {"key": ["gemini-4-argon-high"]}},
                              mr.entry_policy("agy", role))
         for role in ("scout", "advisor"):
-            self.assertEqual({"model": "gemini-3.8-flash-medium"}, mr.entry_policy("agy", role))
+            # #3944: the key route keeps 3.8 Flash as a recorded rung.
+            self.assertEqual({"model": "gemini-4-hydrogen", "effort": "medium",
+                              "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
+                             mr.entry_policy("agy", role))
         self.assertNotIn("effort", mr.entry_policy("gemini", "domain_panel"))
         self.assertNotIn("effort", mr.entry_policy("codex", "domain_panel"))
         # #3576: an operator-named agy model is marked, so the runner never substitutes it.

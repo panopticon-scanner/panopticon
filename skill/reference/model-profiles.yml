@@ -72,12 +72,22 @@ hosts:
   # runner passes as `--effort <level>` (#3564).
   # models-verified: 2026-11-11 https://antigravity.google/docs/models https://antigravity.google/docs/enterprise https://antigravity.google/docs/cli/commands/effort/ https://antigravity.google/docs/cli/reference/
   agy:
+    # #3944: the sign-in route retired Gemini 3.8 Flash (list of 2026-12-13). The quick
+    # roles take the lowest Gemini 4 tier (Hydrogen, then Neon, then Carbon), as Claude's
+    # take Haiku. That list is the sign-in route's; no key-route capture shows Hydrogen,
+    # so the key route keeps its 3.8 Flash binding as a recorded fallback until one does.
     scout:
-      model: gemini-3.8-flash-medium
+      model: gemini-4-hydrogen
+      effort: medium
       tier: flash
+      fallbacks:
+        key: [gemini-3.8-flash-medium]
     advisor:
-      model: gemini-3.8-flash-medium
+      model: gemini-4-hydrogen
+      effort: medium
       tier: flash
+      fallbacks:
+        key: [gemini-3.8-flash-medium]
     # #3564: Carbon is a base ID with its effort passed as `--effort`, never a `-high` slug.
     # #3582: `fallbacks` is an ordered ladder per route, tried only when the route's live
     # model list lacks the requested model, and recorded wherever the run is reported.

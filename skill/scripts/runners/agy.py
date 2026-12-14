@@ -37,8 +37,20 @@ _NESTED_MARKERS = ("ANTIGRAVITY_CLI", "ANTIGRAVITY_CLI_ALIAS")
 # The 4.6 and GPT-OSS rows retire on 2026-11-18; keep them until that date so
 # currently supported Free/Plus runs do not fail closed a week early. The Carbon
 # effort slugs are listed by `agy models` on the Headless page (#3550); never a default.
-# models-verified: 2026-11-11 https://antigravity.google/docs/models https://antigravity.google/docs/enterprise https://antigravity.google/docs/cli/headless/
+# #3944: the sign-in route's list (2026-12-13) adds Gemini 4 Hydrogen and Neon, each at
+# Low, Medium, High and XHigh; the tiers run Hydrogen, Neon, Carbon.
+# models-verified: 2026-12-13 https://antigravity.google/docs/models https://antigravity.google/docs/enterprise https://antigravity.google/docs/cli/headless/
 KNOWN_MODELS = frozenset({
+    "gemini-4-hydrogen",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-neon",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
     "gemini-4-carbon",
     "gemini-4-carbon-low",
     "gemini-4-carbon-medium",

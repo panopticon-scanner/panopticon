@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **agy's scout and advisor run Gemini 4 Hydrogen (#3944).** agy's sign-in route no longer
+  offers Gemini 3.8 Flash, so every agy run failed at its first scout launch (`model
+  gemini-3.8-flash-medium is not recognized`). The quick roles now run `gemini-4-hydrogen` at
+  effort `medium`, the lowest Gemini 4 tier, as Claude's quick roles run Haiku. The read-guard
+  probe's canary launches the same model. `gemini-4-hydrogen` and `gemini-4-neon`, with their
+  `-low`, `-medium`, `-high` and `-xhigh` slugs, join the runner's model catalogue. The domain
+  roles stay on Carbon at high. On the API-key route, where no capture lists Hydrogen yet, the
+  quick roles keep `gemini-3.8-flash-medium` as a recorded fallback rung.
 - **A Claude plan limit named after a model pauses the run (#3924).** When one model's
   allowance runs out, the Claude CLI prints `You've hit your Fable limit · resets Dec 19 at 12pm
   (America/Chicago). Switch to another model, ...`, with the model's name where the older line

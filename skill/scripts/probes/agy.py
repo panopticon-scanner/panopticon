@@ -400,7 +400,7 @@ def probe_agy_read_guard(host, *, runner=None, hooks_runner=None,
         try:
             canary_proc = _run_agy(
                 ["--agent", "panopticon-read-canary",
-                 "--model", "gemini-3.8-flash-medium",
+                 "--model", "gemini-4-hydrogen", "--effort", "medium",  # #3944
                  "--disable-slash-commands",
                  "--output-format", "json",
                  "--json-schema",
