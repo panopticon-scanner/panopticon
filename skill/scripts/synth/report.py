@@ -238,7 +238,8 @@ def build_report(inp):
     return inert.surrogate_free(assemble(inp.run, resolved, reconciled, graded, cost,
                                          models_used=cost_mod.models_used(inp.cost),
                                          model_substitutions=cost_mod.model_substitutions(
-                                             inp.cost)))
+                                             inp.cost),
+                                         provider_aliases=cost_mod.provider_aliases(inp.cost)))
 
 
 def _host_capabilities_verbatim(host_capabilities):
@@ -331,7 +332,8 @@ def _fill_category(finding, bundle):
         finding[evidence_mod.CATEGORY_SOURCE] = "catalog"
 
 
-def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_substitutions=()):
+def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_substitutions=(),
+             provider_aliases=()):
     """Lay the computed sections out as the CodeReviewReport envelope. Key
     order is part of the artifact (write_report dumps insertion order)."""
     for f in resolved.findings:
@@ -399,6 +401,8 @@ def assemble(run, resolved, reconciled, graded, cost, models_used=(), model_subs
             # never labelled with a model it did not run.
             **({"model_substitutions": list(model_substitutions)}
                if model_substitutions else {}),
+            # #3895: present only when an entry was launched under a retired model name.
+            **({"provider_aliases": list(provider_aliases)} if provider_aliases else {}),
             "coverage": reconciled.coverage,
             # #1637 P08 ruling 5: a run whose tool scan skipped still produces
             # a full-looking report, and until now nothing in it said that the

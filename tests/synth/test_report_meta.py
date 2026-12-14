@@ -294,6 +294,66 @@ class ModelFallbacksTest(_Case):
                       "model (gemini-4-carbon-high -> gemini-4-argon-high (not listed on route "
                       "key))", render.render_summary(report))
 
+    ALIAS = {"bound": "gemini-4-argon-high", "answered_by": "gemini-4-carbon",
+             "since": "2026-12-15", "source": "https://aistudio.google.com/docs/pricing"}
+
+    def _alias_ledger(self, *rows):
+        ledger = ledger_mod.Ledger(self.dir)
+        for entry_id, alias in rows:
+            result = runners_base.RunResult(
+                entry_id=entry_id, ok=True, text="", usage={}, cost_usd=None, model=None,
+                session_id=None, denials=[], error=None)
+            result.provider_alias = dict(alias) if alias else None
+            ledger.record({"id": entry_id, "model": "gemini-4-argon", "effort": "high"},
+                          "review", result, "headless", "agy")
+
+    def test_a_retired_name_is_in_meta_and_the_summary_and_matches_the_schema(self):
+        # #3895
+        import jsonschema
+        import scripts.synth.render as render
+        self._alias_ledger(("review-g-SEC", self.ALIAS), ("review-g-COD", self.ALIAS),
+                           ("scout-g", None))
+        report = self._with_subs()
+        self.assertEqual([dict(self.ALIAS, entry="review-g-SEC", role="domain_panel"),
+                          dict(self.ALIAS, entry="review-g-COD", role="domain_panel")],
+                         report["meta"]["provider_aliases"])
+        self.assertEqual([], report["meta"]["models_used"])      # documented, not measured
+        schema_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "skill", "reference", "report-schema.json")
+        with open(schema_path, encoding="utf-8") as fh:
+            meta = json.load(fh)["properties"]["meta"]["properties"]["provider_aliases"]
+        jsonschema.validate(report["meta"]["provider_aliases"], meta)
+        self.assertIn("**Retired model names:** 2 dispatch(es) were sent under a retired name "
+                      "(gemini-4-argon-high: the provider documents that gemini-4-carbon answers "
+                      "this name since 2026-12-15, https://aistudio.google.com/docs/pricing)",
+                      render.render_summary(report))
+
+    def test_no_retired_name_leaves_no_key_and_no_line(self):
+        import scripts.synth.render as render
+        self._alias_ledger(("review-g-SEC", None))
+        report = self._with_subs()
+        self.assertNotIn("provider_aliases", report["meta"])
+        self.assertNotIn("Retired model names", render.render_summary(report))
+
+    def test_malformed_or_repeated_alias_records_are_skipped_and_text_made_inert(self):
+        rows = [{"entry_id": "review-g-SEC", "provider_alias": dict(self.ALIAS, since=None)},
+                {"entry_id": "review-g-SEC", "provider_alias": "x"},
+                {"entry_id": "review-g-SEC", "provider_alias": {"bound": "gemini-4-argon-high"}},
+                {"entry_id": "review-g-SEC", "provider_alias": dict(
+                    self.ALIAS, source="https://x\u0000 \x1b[31mred")},
+                {"entry_id": "review-g-SEC", "provider_alias": dict(self.ALIAS)},
+                {"entry_id": 7, "provider_alias": dict(self.ALIAS)}]
+        with open(os.path.join(self.dir, runners_base.LEDGER_FILE), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        loaded = cost_mod.CostInputs.load(self.dir, self.dir, 0)
+        aliases = cost_mod.provider_aliases(loaded)
+        self.assertEqual(1, len(aliases))                     # first good one per entry
+        self.assertEqual({"entry", "role", "bound", "answered_by", "since", "source"},
+                         set(aliases[0]))
+        self.assertTrue(aliases[0]["source"].startswith("https://x"))
+        self.assertNotIn("\x1b", aliases[0]["source"])
+        self.assertNotIn("\x00", aliases[0]["source"])
+
     def test_no_fallback_leaves_no_key_and_no_line(self):
         import scripts.synth.render as render
         self._agy_ledger(("review-g-SEC", None))

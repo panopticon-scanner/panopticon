@@ -264,7 +264,7 @@ undocumented flag took effect, and a change in either refuses with `AgyPreflight
 minimal real turn (`-p "Reply with the single word OK."`, no effort and no agent shell, so agy runs
 its default agent and any tool call meets the guard hook) must return a success envelope. On the
 sign-in route the turn names no model, so agy uses its default. On the API-key route it names
-`--model gemini-4-argon-high` (`KEY_ROUTE_DEFAULT`), and the run is refused with
+`--model gemini-4-argon-high` (`agy_home.KEY_ROUTE_DEFAULT`), and the run is refused with
 `AgyPreflightRefused` when `agy models` does not list that name, even when every role is overridden
 to another listed model. An interactive-auth line, a stopped child, or `You are not logged into
 Antigravity` on the turn's own output raises `AgyAuthUnreachable`, and so does an `agy models` that
@@ -332,6 +332,21 @@ refused, as it is with no ladder.
   - the `agy-model-bound` proof, which names each fallback and proves the bound model.
 
   A run on a fallback is never labelled with the requested model.
+- **A retired model name is recorded, or refused with the reason (#3895).** Google retired Gemini
+  4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers requests for it
+  (https://aistudio.google.com/docs/pricing, read 2026-12-12). The retired names are listed in
+  `model_resolver.RETIRED_MODELS`.
+  - A retired name the route still takes is launched, whether a ladder rung or
+    `PANOPTICON_MODEL_<ROLE>` named it. The launch prints one line to stderr, and a
+    `provider_alias` record (`bound`, `answered_by`, `since`, `source`) goes on the ledger row,
+    the run manifest (`provider_aliases`) and the report (`meta.provider_aliases`, a "Retired
+    model names" summary line, the HTML report and both cross-run views).
+  - The record states what the provider documents. It is not a measurement: agy's envelope
+    reports no answering model, so the row's `model` stays null and `bound_model` stays the name
+    that was sent.
+  - A retired name the key route does not list is refused as any unlisted name is, and the
+    refusal adds when it was retired and which model answers it. The preflight's refusal of an
+    unlisted `KEY_ROUTE_DEFAULT` adds the same sentence.
 - **Strict mode.** `PANOPTICON_MODEL_STRICT=1` turns every ladder off (refuse-on-unlisted); `=0`
   keeps them on. When it is unset, CI runs (`CI` or `GITHUB_ACTIONS` set) are strict. Set
   `PANOPTICON_MODEL_STRICT=1` for calibration and comparison runs, so a measurement never mixes

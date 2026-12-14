@@ -517,6 +517,10 @@ def model_lines(models):
     for i, value in enumerate(models["unreadable"]):
         if value:
             lines.append("  run%d: %s" % (i + 1, model_disclosure.unreadable_word(value)))
+    for i, aliases in enumerate(models["aliases"]):
+        for alias in aliases:                                   # #3895
+            lines.append("  run%d: %s" % (i + 1, inert_text(model_disclosure.alias_word(alias),
+                                                            limit=MODEL_LIMIT)))
     for row in models["entries"]:
         shared = row["requested"]
         lines.append("  %s%s: %s%s%s" % (

@@ -45,6 +45,32 @@ def _record(value):
     return {k: value[k] for k in _TEXT + ("rung",)}
 
 
+_ALIAS_TEXT = ("bound", "answered_by", "since", "source")
+
+
+def run_aliases(meta):
+    """One run's retired model names (#3895): the distinct `(bound, answered_by, since,
+    source)` its `meta.provider_aliases` records, each with how many dispatches were sent
+    under it, in name order. Only well-formed records are read; a run that recorded none,
+    or a report from before #3895, has none."""
+    raw = meta.get("provider_aliases") if isinstance(meta, dict) else None
+    counts: dict = {}
+    for record in raw if isinstance(raw, list) else ():
+        if isinstance(record, dict) and all(
+                isinstance(record.get(k), str) and record.get(k) for k in _ALIAS_TEXT):
+            key = tuple(record[k] for k in _ALIAS_TEXT)
+            counts[key] = counts.get(key, 0) + 1
+    return [dict(zip(_ALIAS_TEXT, key), dispatches=counts[key]) for key in sorted(counts)]
+
+
+def alias_word(alias):
+    """How one of a run's retired model names reads to an operator."""
+    return ("%d dispatch(es) sent as %s, a retired name: the provider documents that %s "
+            "answers it since %s (%s)" % (alias["dispatches"], alias["bound"],
+                                         alias["answered_by"], alias["since"],
+                                         alias["source"]))
+
+
 def run_models(meta):
     """One run's model facts.
 
@@ -90,8 +116,10 @@ def compare_models(metas):
     different routes.
     `unreadable`: per run, how many fallback records could not be read, or "all"
     when its list is malformed.
+    `aliases`: per run, its retired model names (`run_aliases`, #3895).
     `disclose`: the strict states differ (not recorded counts as its own state),
-    any run fell back, or any run had unreadable records. `recorded`: whether any
+    any run fell back, any run had unreadable records, or any run sent a dispatch
+    under a retired model name. `recorded`: whether any
     run recorded anything. `partial`: some run's fallbacks are unknown, wholly or
     because it dropped unreadable records."""
     runs = [run_models(m) for m in metas]
@@ -122,14 +150,17 @@ def compare_models(metas):
         row["same"] = None not in row["runs"] and len(did) == 1
         entries.append(row)
     unreadable = ["all" if r["malformed"] else r["dropped"] for r in runs]
+    aliases = [run_aliases(m) for m in metas]
     return {"strict": strict,
+            "aliases": aliases,
             "strict_differs": len(set(strict)) > 1,
             "entries": entries,
             "unreadable": unreadable,
-            "disclose": len(set(strict)) > 1 or bool(entries) or any(unreadable),
+            "disclose": (len(set(strict)) > 1 or bool(entries) or any(unreadable)
+                         or any(aliases)),
             "recorded": any(s is not NOT_RECORDED for s in strict)
                         or any(r["substitutions"] or r["malformed"] or r["dropped"]
-                               for r in runs),
+                               for r in runs) or any(aliases),
             "partial": any(r["substitutions"] is NOT_RECORDED or r["dropped"] for r in runs)}
 
 
