@@ -32,6 +32,8 @@ REQUIREMENTS_POLICIES = {
     ".github/requirements-gate.txt": ("x86_64",),
     "requirements-fixtures.txt": LINUX_ARCHES,
     "requirements-tools.txt": LINUX_ARCHES,
+    # #3791: Panopticon's own lockfile, what CI installs and the self-scan audits.
+    "requirements.txt": LINUX_ARCHES,
 }
 REQUIREMENTS_FILES = tuple(REQUIREMENTS_POLICIES)
 _SHA256_OPTION = re.compile(r"--hash(?:=|\s+)sha256:([0-9a-f]{64})\Z")

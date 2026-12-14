@@ -881,12 +881,13 @@ The versions are the input and yours to choose; the digests are not. After chang
 `name==version` line (or adding a package), run:
 
 ```bash
-python3 devtools/bump_pins.py requirements --write      # all three files
+python3 devtools/bump_pins.py requirements --write      # all four files
 python3 devtools/bump_pins.py requirements --file .github/requirements-gate.txt --write
 ```
 
-Dependabot proposes version bumps: the root `pip` entry sees `requirements-fixtures.txt`,
-`requirements-tools.txt`, and `pyproject.toml`; the `/.github` entry sees the gate file. The root
+Dependabot proposes version bumps: the root `pip` entry sees `requirements.txt`,
+`requirements-fixtures.txt`, `requirements-tools.txt`, and `pyproject.toml`; the `/.github` entry
+sees the gate file. The root
 entry groups routine Python version updates and filters proposals that would break the current
 pinned tools graph: all version updates for `mcp`, `opentelemetry-*`, and `pydantic-core` (Pydantic
 2.14.4 requires exactly pydantic-core 2.50.5); major updates for `peewee`, `boltons`, `protobuf`,
@@ -918,6 +919,14 @@ The differences between the files are deliberate:
 
 - `.github/requirements-gate.txt` is installed with `--no-deps`, so it must list the COMPLETE
   closure (hence jsonschema's four runtime dependencies). A missing one fails loudly at import.
+- `requirements.txt` (#3791) is Panopticon's own lockfile: the closure of `.[dev]` for linux and
+  Python 3.11 to 3.14, without markers, which CI installs with `--require-hashes --no-deps` before
+  `pip install --no-deps -e .`, and which the self-scan's offline osv-scanner audits. Resolve it
+  with `uv pip compile pyproject.toml --extra dev --universal --python-version 3.11`, drop the
+  Windows-only `colorama` and `actionlint-py` (an sdist only; the lint job installs it by its
+  pyproject pin), and re-run `bump_pins.py requirements --file requirements.txt --write`.
+  `tests/test_lockfile.py` fails when a declared requirement is unpinned or outside its specifier,
+  and, in CI, when anything installed differs from it.
 - `requirements-tools.txt` is also installed with `--no-deps`, and its closure is 92 packages, so
   it is not written by hand. Bandit's native SARIF formatter depends on `jschema-to-python` and
   `sarif-om`; both remain explicit in the closure because `--no-deps` will not install them. A normal

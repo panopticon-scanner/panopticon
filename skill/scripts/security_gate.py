@@ -13,10 +13,19 @@ if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
 import scripts.ingest_tools as ingest_tools
 from scripts import evidence
 from scripts import redact, tools_manifest
+from scripts.synth import repair as repair_mod
 from scripts.tools.base import scanner_errors_said
 
 
 GATE_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
+
+# #3791: what this gate says when the receipt's whole-tree rule (#3269) fails, and
+# the prefix of each per-ecosystem sentence (#3700). The sentences themselves are
+# `tools_manifest.unaudited_sentence`'s, the report's own.
+DEPENDENCY_AUDIT_PREFIX = "dependency audit: "
+DEPENDENCY_AUDIT_GAP = (DEPENDENCY_AUDIT_PREFIX
+                        + "no SCA tool produced output on an applicable tree")
+DEPENDENCY_AUDIT_DISCLOSED = "dependency audit, disclosed only: "
 
 # #1578 (SEC-G2B): the modes this gate distinguishes, and the only thing the
 # distinction changes. `redteam` says the target is untrusted, so a controlled
@@ -155,6 +164,8 @@ def evaluate(tools_dir, manifest_path, exclude_globs=None, security_mode="standa
     unknown = set(dispositions) - known
     if unknown:
         failures.append("unexpected scanner output: %s" % ", ".join(sorted(unknown)))
+    failures.extend(dependency_audit(
+        manifest, ingest_tools.lost_required_coverage(manifest, dispositions))[0])
     kept = [finding for finding in findings
             if finding.get("severity") in GATE_SEVERITIES]
     # #1578 fix round 1, ruling 2: the policy-admitted suppressed set does NOT
@@ -188,6 +199,44 @@ def evaluate(tools_dir, manifest_path, exclude_globs=None, security_mode="standa
     # tests/synth/test_plan.py.
     high = kept + (gate_counted(suppressed) if security_mode == REDTEAM else [])
     return findings, dispositions, failures, high, suppressed
+
+
+def dependency_audit(manifest, lost):
+    """#3791 (owner's ruling, 2026-12-14): (failures, disclosures) from the manifest's
+    dependency-audit receipt, read as the report reads it.
+
+    - No `dependency_audit` key: a manifest written before the receipt existed.
+      Nothing, as in the report.
+    - The receipt is read through the report's repair (`repair_dependency_audit`):
+      a malformed one becomes the whole-tree fallback, applicable and audited by
+      nobody, so corrupting it can only fail the gate.
+    - Its `selected` and `produced` are bound to the manifest's own, as the report's
+      tool axis binds them, and a scanner whose coverage was lost (`lost`, the
+      gate's own `lost_required_coverage`) earns no audit: a receipt cannot claim an
+      auditor the run did not deliver.
+    - #3269: an applicable tree with no auditor's output left is a failure.
+    - #3700: each ecosystem `tools_manifest.unaudited_uncertified` names is a
+      failure, in `unaudited_sentence`'s words.
+    - Every other recorded reason (`no_auditable_file`) is a disclosure only."""
+    if not isinstance(manifest, dict) or "dependency_audit" not in manifest:
+        return [], []
+    receipt = repair_mod.repair_dependency_audit(manifest.get("dependency_audit"))
+    if receipt is None:
+        return [], []
+    selected = set(receipt["selected"]) & set(manifest.get("selected") or [])
+    produced = ((set(receipt["produced"]) & set(manifest.get("produced") or []) & selected)
+                - set(lost or {}))
+    failures = []
+    if receipt["applicable"] and not produced:
+        failures.append(DEPENDENCY_AUDIT_GAP)
+    rows = receipt.get("unaudited") or {}
+    stopping = tools_manifest.unaudited_uncertified(rows)
+    failures.extend(DEPENDENCY_AUDIT_PREFIX + tools_manifest.unaudited_sentence(ecosystem, rows[ecosystem])
+                    for ecosystem in stopping)
+    disclosures = [sentence for sentence in (
+        tools_manifest.unaudited_sentence(ecosystem, rows[ecosystem])
+        for ecosystem in sorted(rows) if ecosystem not in stopping) if sentence]
+    return failures, disclosures
 
 
 def honoured_in_source(dispositions):
@@ -573,6 +622,10 @@ def main(argv=None):
     ignore_posture = manifest.get("ignore_files", {}).get("gitleaks")
     if ignore_posture:
         note += "; gitleaks .gitleaksignore: %s" % ignore_posture
+    # #3791: an ecosystem no auditor can read is said beside the verdict; it gates
+    # nothing, as in the report. Fixed sentences from closed enums.
+    for sentence in dependency_audit(manifest, {})[1]:
+        note += "; %s%s" % (DEPENDENCY_AUDIT_DISCLOSED, sentence)
     tally = ("%d HIGH/CRITICAL new; %d HIGH/CRITICAL pre-existing"
              % (len(new), len(pre_existing)) if delta
              else "%d HIGH/CRITICAL" % len(high))

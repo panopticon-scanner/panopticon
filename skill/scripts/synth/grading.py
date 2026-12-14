@@ -122,11 +122,8 @@ def unaudited_gap(dependency_audit):
     its own). Owner's ruling, 2026-11-20: an applicable ecosystem whose auditor did not
     run, or needed `--online`, is a tree nobody audited in part."""
     rows = (dependency_audit or {}).get("unaudited") if isinstance(dependency_audit, dict) else None
-    if not isinstance(rows, dict):
-        return []
-    return [ecosystem for ecosystem in sorted(key for key in rows if isinstance(key, str))
-            if rows[ecosystem] in tools_manifest.UNAUDITED_UNCERTIFIED
-            and tools_manifest.unaudited_sentence(ecosystem, rows[ecosystem])]
+    # #3791: the CI gate reads the same rule (`tools_manifest.unaudited_uncertified`).
+    return tools_manifest.unaudited_uncertified(rows)
 
 
 # What NOT CERTIFIED says when a gate-relevant gap names no reason of its own.

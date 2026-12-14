@@ -2051,3 +2051,146 @@ class TestTheGatesModeReachesTheParse(unittest.TestCase):
         self.assertIn("--security redteam", out["standard"])
         # Nothing is dropped under redteam, so there is nothing to disclose.
         self.assertNotIn("in-source comment", out["redteam"])
+
+
+class TestTheGateReadsTheDependencyAuditReceipt(unittest.TestCase):
+    """#3791 (owner's ruling, 2026-12-14, option (b)): the CI gate reads the runner's
+    dependency-audit receipt as the report does. An applicable tree on which no auditor
+    produced output (#3269), or an ecosystem recorded as `needs_online` or `not_run`
+    (#3700), fails the gate with the report's own words; `no_auditable_file` is
+    disclosed only; a manifest written before the receipt fails nothing."""
+
+    GAP = "dependency audit: no SCA tool produced output on an applicable tree"
+
+    def _gate(self, receipt=None, selected=("osv-scanner", "semgrep"), produced=None,
+              osv=None, legacy=False):
+        produced = list(selected if produced is None else produced)
+        manifest = {"selected": list(selected), "produced": produced,
+                    "missing": sorted(set(selected) - set(produced))}
+        if not legacy:
+            manifest["dependency_audit"] = receipt
+        with tempfile.TemporaryDirectory() as root:
+            tools = os.path.join(root, "tools")
+            os.makedirs(tools)
+            if "semgrep" in produced:
+                with open(os.path.join(tools, "semgrep.sarif"), "w") as fh:
+                    json.dump(_sarif(), fh)
+            if "osv-scanner" in produced:
+                with open(os.path.join(tools, "osv-scanner.json"), "w") as fh:
+                    fh.write(json.dumps({"results": []}) if osv is None else osv)
+            path = os.path.join(root, "manifest.json")
+            with open(path, "w") as fh:
+                json.dump(manifest, fh)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stderr(io.StringIO()):
+                failures = gate.evaluate(tools, path)[2]
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = gate.main(["--tools-dir", tools, "--manifest", path])
+        return failures, rc, stdout.getvalue(), stderr.getvalue()
+
+    @staticmethod
+    def _receipt(applicable=("python",), selected=("osv-scanner",), produced=("osv-scanner",),
+                 unaudited=None):
+        receipt = {"applicable": list(applicable), "selected": list(selected),
+                   "produced": list(produced)}
+        if unaudited is not None:
+            receipt["unaudited"] = dict(unaudited)
+        return receipt
+
+    def test_the_audited_tree_passes(self):
+        failures, rc, out, err = self._gate(self._receipt(unaudited={}))
+        self.assertEqual(([], 0), (failures, rc), err)
+        self.assertNotIn("dependency audit", out + err)
+
+    def test_an_applicable_tree_no_auditor_answered_for_fails(self):
+        # #3269: no SCA tool selected at all (a run without --deps), and one selected
+        # that produced nothing: neither is a dependency audit.
+        for name, receipt, selected in (
+                ("none selected", self._receipt(selected=(), produced=()), ("semgrep",)),
+                ("selected, no output", self._receipt(produced=()), ("osv-scanner", "semgrep"))):
+            with self.subTest(name):
+                produced = [tool for tool in selected if tool != "osv-scanner"]
+                failures, rc, _, err = self._gate(receipt, selected=selected, produced=produced)
+                self.assertIn(self.GAP, failures)
+                self.assertEqual(2, rc)
+                self.assertIn("  - " + self.GAP, err)
+
+    def test_an_ecosystem_that_needed_online_or_did_not_run_fails(self):
+        # #3700: osv-scanner answered for the JavaScript lockfile; Python was read by
+        # nobody offline. The sentence is `tools_manifest.unaudited_sentence`'s.
+        for reason in tools_manifest.UNAUDITED_UNCERTIFIED:
+            with self.subTest(reason):
+                failures, rc, _, err = self._gate(self._receipt(
+                    applicable=("javascript", "python"), unaudited={"python": reason}))
+                sentence = tools_manifest.unaudited_sentence("python", reason)
+                self.assertEqual(["dependency audit: " + sentence], failures)
+                self.assertEqual(2, rc)
+                self.assertIn(sentence, err)
+        self.assertEqual("python not audited: pip-audit needs --online",
+                         tools_manifest.unaudited_sentence("python", "needs_online"))
+
+    def test_no_auditable_file_is_disclosed_and_fails_nothing(self):
+        failures, rc, out, _ = self._gate(self._receipt(
+            applicable=("javascript", "python"), unaudited={"javascript": "no_auditable_file"}))
+        self.assertEqual(([], 0), (failures, rc))
+        self.assertIn("dependency audit, disclosed only: "
+                      + tools_manifest.unaudited_sentence("javascript", "no_auditable_file"), out)
+
+    def test_a_manifest_from_before_the_receipt_fails_nothing(self):
+        failures, rc, out, err = self._gate(legacy=True)
+        self.assertEqual(([], 0), (failures, rc), err)
+        self.assertNotIn("dependency audit", out + err)
+
+    def test_a_receipt_from_before_the_unaudited_record_is_read_as_the_report_reads_it(self):
+        # #3648 made `unaudited` optional: an older receipt still has the #3269 rule.
+        self.assertEqual(([], 0), self._gate(self._receipt())[:2])
+        failures, rc = self._gate(self._receipt(produced=()))[:2]
+        self.assertEqual(([self.GAP], 2), (
+            [f for f in failures if f.startswith("dependency audit")], rc))
+
+    def test_a_malformed_receipt_cannot_buy_a_pass(self):
+        # Each is repaired to the whole-tree fallback (`repair_dependency_audit`), which
+        # is applicable and audited by nobody.
+        for name, receipt in (
+                ("not an object", "audited"),
+                ("an unknown key", dict(self._receipt(unaudited={}), clean=True)),
+                ("an ecosystem outside the enum", self._receipt(applicable=("cobol",))),
+                ("a tool outside the enum", self._receipt(selected=("osv-scanner", "trust-me"),
+                                                          produced=("trust-me",))),
+                ("produced but not selected", self._receipt(selected=())),
+                ("a reason outside the enum", self._receipt(unaudited={"python": "audited"})),
+                ("an unaudited ecosystem not applicable",
+                 self._receipt(unaudited={"rust": "needs_online"})),
+                ("a list of rows", self._receipt(unaudited=None) | {"unaudited": ["python"]})):
+            with self.subTest(name):
+                failures, rc, _, _ = self._gate(receipt)
+                self.assertIn(self.GAP, failures)
+                self.assertEqual(2, rc)
+
+    def test_a_receipt_that_claims_more_than_the_manifest_earns_nothing(self):
+        # Bound to the manifest's own selection and output, as the report binds it.
+        cases = (
+            # the receipt says osv-scanner answered; the manifest never selected it
+            ("not selected", ("semgrep",), ("semgrep",), None),
+            # selected, and the runner recorded it missing
+            ("missing", ("osv-scanner", "semgrep"), ("semgrep",), None),
+            # its capture cannot be read: lost coverage earns no audit credit
+            ("unusable", ("osv-scanner", "semgrep"), ("osv-scanner", "semgrep"), "{not json"),
+        )
+        for name, selected, produced, osv in cases:
+            with self.subTest(name):
+                failures, rc, _, _ = self._gate(self._receipt(unaudited={}), selected=selected,
+                                                produced=produced, osv=osv)
+                self.assertIn(self.GAP, failures)
+                self.assertEqual(2, rc)
+
+    def test_the_two_gates_name_the_same_ecosystems(self):
+        # One list decides, for the report (`grading.unaudited_gap`) and for this gate.
+        import scripts.synth.grading as grading
+        rows = {"go": "no_auditable_file", "javascript": "not_run", "python": "needs_online"}
+        receipt = self._receipt(applicable=("go", "javascript", "python", "ruby"),
+                                unaudited=rows)
+        failures = self._gate(receipt)[0]
+        self.assertEqual(["javascript", "python"], grading.unaudited_gap(receipt))
+        self.assertEqual(["dependency audit: " + tools_manifest.unaudited_sentence(e, rows[e])
+                          for e in grading.unaudited_gap(receipt)], failures)

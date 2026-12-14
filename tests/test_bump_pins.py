@@ -1020,15 +1020,17 @@ class TestRequirementsMain(unittest.TestCase):
         # --file is named, which is how an operator refreshes them all beside a
         # version bump. A hashed file missing from it is one nobody re-reads:
         # its digests go stale silently and the next build fails on a pin
-        # nothing was watching. #1734 added the tools image's closure.
+        # nothing was watching. #1734 added the tools image's closure; #3791 the
+        # lockfile CI installs, which the lint job's `--check` now verifies too.
         self.assertEqual(
             (".github/requirements-gate.txt", "requirements-fixtures.txt",
-             "requirements-tools.txt"),
+             "requirements-tools.txt", "requirements.txt"),
             bp.REQUIREMENTS_FILES)
         self.assertEqual({
             ".github/requirements-gate.txt": ("x86_64",),
             "requirements-fixtures.txt": bp.LINUX_ARCHES,
             "requirements-tools.txt": bp.LINUX_ARCHES,
+            "requirements.txt": bp.LINUX_ARCHES,
         }, rp.REQUIREMENTS_POLICIES)
 
 

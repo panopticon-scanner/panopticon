@@ -19,6 +19,17 @@
   `-low`, `-medium`, `-high` and `-xhigh` slugs, join the runner's model catalogue. The domain
   roles stay on Carbon at high. On the API-key route, where no capture lists Hydrogen yet, the
   quick roles keep `gemini-3.8-flash-medium` as a recorded fallback rung.
+- **The CI gate reads the dependency-audit receipt (#3791, owner's ruling 2026-12-14, option (b)).**
+  `security_gate.py` now fails (exit 2) where the report is not certified: an applicable tree on
+  which no dependency auditor produced output (#3269), and an ecosystem recorded `needs_online` or
+  `not_run` (#3700). The reasons and sentences are the report's own (`UNAUDITED_UNCERTIFIED`,
+  `unaudited_sentence`); `no_auditable_file` is disclosed only; a manifest from before the receipt
+  fails nothing; a malformed receipt fails. **A CI job that scans offline and passed before can
+  fail now**: commit a lockfile an offline auditor reads, or scan with `--online`.
+  - Panopticon commits its own: the root `requirements.txt`, the hash-pinned closure of `.[dev]`
+    that CI installs, so its self-scan audits Python offline. `tests/test_lockfile.py` fails when
+    it drifts from `pyproject.toml` or, in CI, from what was installed.
+
 - **A Claude plan limit named after a model pauses the run (#3924).** When one model's
   allowance runs out, the Claude CLI prints `You've hit your Fable limit · resets Dec 19 at 12pm
   (America/Chicago). Switch to another model, ...`, with the model's name where the older line

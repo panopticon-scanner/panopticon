@@ -266,8 +266,14 @@ it runs with `--online`, where it used to PASS with a note only the JSON showed.
 the target gives no auditor anything to read. When the tree otherwise certifies, that sentence is
 the only sign, and since #3672 a person sees it: a certified run prints its `coverage_note` as a
 `**Coverage note:**` line in the terminal summary and a `Coverage note:` line in the HTML.
-`security_gate.py`, the CI gate over raw scanner output, does not read this receipt: neither this
-rule nor the whole-tree one applies there (#3791).
+`security_gate.py`, the CI gate over raw scanner output, reads this receipt too (#3791): it repairs
+it as the report does, and exits 2 on the whole-tree gap and on each `needs_online` or `not_run`
+ecosystem, saying the report's sentence after `dependency audit:`. `no_auditable_file` is printed
+beside its verdict and fails nothing; a manifest written before the receipt fails nothing. A CI job
+that scans offline and passed before can fail now: commit a lockfile an offline auditor reads (for
+Python, osv-scanner reads `requirements.txt`, `Pipfile.lock`, `poetry.lock` or `pdm.lock`), or
+scan with `--online`. Panopticon's own CI does the first: its root `requirements.txt` is the
+hash-pinned closure CI installs.
 `meta.coverage.scanner_config_excluded` (#3708) names the scanner's own root config file, which a
 full scan does not hand to any review group: the one file it loaded as its config
 (`panopticon.yml`, or `.panopticon.yml` when that is the only one). It is disclosure only too,
