@@ -28,7 +28,7 @@ LETTER_WORD = re.compile(r"(?i)\bletters?\b")
 SHORTFALL = "145 tool findings unanswered by their advisors"
 
 
-def _report(confirmed=(), lines=5000):
+def _report(confirmed=(), lines=35000):          # (#3839: x7 with the weights)
     groups = [{"name": "g1", "files": ["a.py"]}]
     verdicts = {evidence_mod.finding_fingerprint(f): {
         "finding_id": f["id"], "verdict": "CONFIRMED", "reasoning": "v"} for f in confirmed}
