@@ -316,6 +316,8 @@ groups:
       # issue's, and `tests/test_matrix_coverage.py` does not cover that surface.
       match:
       - requirements-tools.txt
+      # #3791: Panopticon's own lockfile, hash-pinned by the same tooling.
+      - requirements.txt
       - tools-image/**
       # #3798: the reader of the dates the image build records (`tools-image/advisory-data`).
       - skill/scripts/advisory_data.py
@@ -335,6 +337,7 @@ groups:
       - tests/test_semgrep_rule_corrections.py
       - tests/test_advisory_data.py
       - tests/test_bump_pins.py
+      - tests/test_lockfile.py
       - tests/test_report_pin_bump.py
       - tests/test_issue_bot.py
       - tests/test_model_inventory.py

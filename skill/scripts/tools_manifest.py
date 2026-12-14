@@ -162,6 +162,19 @@ def dependency_audit_unaudited(target, selected, online):
     return unaudited
 
 
+def unaudited_uncertified(rows):
+    """#3700/#3791: the ecosystems of a repaired receipt's `unaudited` record that stop
+    certification, in ecosystem order: recorded for a reason in `UNAUDITED_UNCERTIFIED`,
+    and one `unaudited_sentence` can name. [] for anything that is not such a record.
+    The ONE rule: the report (`grading.unaudited_gap`) and the CI gate
+    (`security_gate.dependency_audit`) both read it, so the two cannot disagree."""
+    if not isinstance(rows, dict):
+        return []
+    return [ecosystem for ecosystem in sorted(key for key in rows if isinstance(key, str))
+            if rows[ecosystem] in UNAUDITED_UNCERTIFIED
+            and unaudited_sentence(ecosystem, rows[ecosystem])]
+
+
 def _listed(names, last):
     names = list(names)
     return names[0] if len(names) == 1 else "%s %s %s" % (", ".join(names[:-1]), last, names[-1])

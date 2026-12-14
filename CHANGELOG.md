@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The CI gate reads the dependency-audit receipt (#3791, owner's ruling 2026-12-14, option (b)).**
+  `security_gate.py` now fails (exit 2) where the report is not certified: an applicable tree on
+  which no dependency auditor produced output (#3269), and an ecosystem recorded `needs_online` or
+  `not_run` (#3700). The reasons and sentences are the report's own (`UNAUDITED_UNCERTIFIED`,
+  `unaudited_sentence`); `no_auditable_file` is disclosed only; a manifest from before the receipt
+  fails nothing; a malformed receipt fails. **A CI job that scans offline and passed before can
+  fail now**: commit a lockfile an offline auditor reads, or scan with `--online`.
+  - Panopticon commits its own: the root `requirements.txt`, the hash-pinned closure of `.[dev]`
+    that CI installs, so its self-scan audits Python offline. `tests/test_lockfile.py` fails when
+    it drifts from `pyproject.toml` or, in CI, from what was installed.
+
 - **The risk score weighs a finding's severity, not its lines; an advisory once, plus a tenth per
   location; healthy code is its own number (#3839, owner's ruling 2026-12-13, option 3; 5.6).**
   - A finding weighs its severity alone (CRITICAL 875, HIGH 175, MEDIUM 35, LOW 7, INFO 0): a 2-line
