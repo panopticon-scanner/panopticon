@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A retired model name is recorded when launched, and a refusal says it is retired (#3895).**
+  Google retires Gemini 4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers
+  requests for it. On agy's API-key route the Carbon roles fall back to `gemini-4-argon-high`.
+  A launch under a retired name now carries a `provider_alias` record on the ledger row, the run
+  manifest and the report (a "Retired model names" line, the HTML report and both cross-run
+  views). The record states what the provider documents, not which model replied: agy's envelope
+  names none. If the route stops listing the name, the refusal says when it was retired and which
+  model answers it. Which of the two happens after the date has not been observed yet. A
+  follow-up picks the key-route rung from an owner capture.
 - **agy's scout and advisor run Gemini 4 Hydrogen (#3944).** agy's sign-in route no longer
   offers Gemini 3.8 Flash, so every agy run failed at its first scout launch (`model
   gemini-3.8-flash-medium is not recognized`). The quick roles now run `gemini-4-hydrogen` at
