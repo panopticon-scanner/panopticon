@@ -166,6 +166,42 @@ class TestAHostWideOutage(LoopCase):
         self.assertEqual(sorted(["review-app-%s" % x for x in self.FLOOR]),
                          sorted(x for x in healthy.launched if x.startswith("review-")))
 
+    def test_a_model_named_plan_limit_pauses_the_run_and_resumes(self):
+        # #3924: on a real run all 30 review cells spent their three tries on this line.
+        d, floor = self._repo(floor=self.FLOOR)
+        line = ("You've hit your Fable limit · resets Dec 19 at 12pm (America/Chicago). "
+                "Switch to another model, or manage usage credits at <url>, to continue.")
+
+        class ModelLimit(FakeRunner):
+            def run_entry(self, entry, env):
+                self.launched.append(entry["id"])
+                return claude_runner.Runner("claude").parse_envelope(
+                    entry["id"], json.dumps({"type": "result", "subtype": "success",
+                                             "is_error": True, "result": line,
+                                             "session_id": "x", "total_cost_usd": 0,
+                                             "usage": {}}), 1)
+
+        runner = ModelLimit()
+        status = self._run_loop(d, floor, runner)
+        message = status["message"]
+        self.assertEqual("paused", status["status"], status)
+        self.assertIn(outage.HOST_FAILURE, message)
+        self.assertIn("resets Dec 19 at 12pm", message)
+        self.assertIn(outage.RESUME_ADVICE, message)
+        attempts_path = runio._pano(d, "cell-attempts.json")
+        self.assertTrue(os.path.exists(attempts_path), "no cell-attempts.json was written")
+        attempts = runio._load_json(attempts_path)
+        self.assertIsInstance(attempts, dict)
+        for domain in self.FLOOR:
+            self.assertIn("app/%s" % domain, attempts, attempts)
+        self.assertEqual([], [k for k, v in attempts.items() if v],
+                         "a model-limit pause charged the cells: %s" % attempts)
+        healthy = FakeRunner()
+        again = self._run_loop(d, floor, healthy, seed=False)
+        self.assertEqual("complete", again["status"], again)
+        self.assertEqual(sorted(["review-app-%s" % x for x in self.FLOOR]),
+                         sorted(x for x in healthy.launched if x.startswith("review-")))
+
     def test_a_failure_that_only_MENTIONS_a_quota_is_still_the_entrys_own(self):
         # #1623 C1. A batch of one, whose failure text names a file under
         # src/billing/: read off the composed message it stopped the whole run
