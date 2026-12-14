@@ -1065,8 +1065,9 @@ def aggregate_tool_findings(findings, assignment=None):
 
 def _locus(hit):
     """One hit of an aggregated rule, as `additional_loci` records it. The end line is
-    kept where the hit spans more than its first line: the finding weighs as its
-    widest hit (`grading._loc_span`), whichever hit is the shown one."""
+    kept where the hit spans more than its first line: every hit's lines count as
+    touched in the healthy-code share (`grading.healthy_code`, #3839), whichever hit is
+    the shown one."""
     loc = hit.get("location") or {}
     locus = {"file": loc.get("file"), "line_start": loc.get("line_start")}
     start, end = _norm_line(loc.get("line_start")), _norm_line(loc.get("line_end"))

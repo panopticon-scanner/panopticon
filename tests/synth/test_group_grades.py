@@ -53,7 +53,7 @@ class TestAGroupKeepsItsConfirmedFinding(_Runs):
         cells = {"g1": (True, [self.claim("g1", "HIGH", said="CONFIRMED")]),
                  "g2": (True, [self.claim("g2", "CRITICAL", title="t1", said="CONFIRMED")])}
         report = self.run_of(cells, None)
-        self.assertEqual(("FAIL", True, 125), (
+        self.assertEqual(("FAIL", True, 875), (
             report["summary"]["gate"], report["summary"]["coverage_certified"],
             report["summary"]["health"]["weighted_defect"]))
         self.assertNotIn(grading_mod.MERGED_CONFIRMED, json.dumps(report))

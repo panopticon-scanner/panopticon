@@ -87,9 +87,9 @@ class TestEndToEnd(unittest.TestCase):
             self.assertEqual(r3.returncode, 0, r3.stderr)
             with open(out) as _fh:
                 report = json.load(_fh)
-            # Opting the unverified MEDIUM in makes it gate-eligible: 5 (MEDIUM)
-            # x 1 line = 5 weighted defect against 100 clean LoC -> 95.24 -> A.
-            self.assertEqual(report["summary"]["overall_grade"], "A")
+            # Opting the unverified MEDIUM in makes it gate-eligible: 35 (MEDIUM,
+            # #3839 x7) weighted defect against 100 clean LoC -> 74.07 -> C.
+            self.assertEqual(report["summary"]["overall_grade"], "C")
 
 
 class TestX0XEmissionEndToEnd(unittest.TestCase):

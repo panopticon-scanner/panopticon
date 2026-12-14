@@ -301,6 +301,20 @@ def _render_health(health):
     # is better. Weights are stated so the footprint can be checked, not trusted.
     weights = ", ".join("%s x%s" % (severity, grading_mod.HEALTH_WEIGHTS[severity])
                         for severity in findings_mod.SEV_ORDER)
+    if "healthy_code" in health:
+        # #3839: severity alone; lines are in the healthy-code share, beside the score.
+        line = ("**Health:** %s / 100 \u2014 %s clean LoC against %s weighted "
+                "defect; HIGHER IS BETTER, 100 = no gate-eligible weighted defect "
+                "(weights: %s, each finding its severity alone; an advisory once, "
+                "+10%% per extra location, at most +50%%). Gate-eligible findings only; "
+                "never affects the gate."
+                % (score, "{:,}".format(loc), "{:,}".format(wd), weights))
+        healthy = health.get("healthy_code")
+        if isinstance(healthy, dict) and isinstance(healthy.get("share"), (int, float)):
+            line += (" **Healthy code:** %s%% of nonblank lines touched by no finding "
+                     "(%s; feeds neither the score nor the gate)."
+                     % (healthy["share"], grading_mod.HEALTHY_CODE_LABEL))
+        return line
     cap = health.get("span_cap")    # #3230; a report from before the cap has none
     spanned = "lines spanned, at most %s" % cap if isinstance(cap, int) else "lines spanned"
     return ("**Health:** %s / 100 \u2014 %s clean LoC against %s weighted "
