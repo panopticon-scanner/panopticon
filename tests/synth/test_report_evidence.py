@@ -95,7 +95,7 @@ class TestEvidenceReport(unittest.TestCase):
 
     def test_summary_health_counts_only_gate_eligible(self):
         # #1146: the health denominator is the gate-eligible set (same as the
-        # letter). A CONFIRMED HIGH spanning 4 lines -> weighted_defect = 25*4.
+        # letter). A CONFIRMED HIGH -> weighted_defect = 25, whatever it spans (#3839).
         # An UNVERIFIED finding is NOT gate-eligible and must not move it.
         confirmed = _agentic(location={"file": "app.py", "line_start": 10, "line_end": 13})
         unverified = _agentic(
@@ -110,8 +110,8 @@ class TestEvidenceReport(unittest.TestCase):
         }
         health = self._report([confirmed, unverified], verdicts=verdicts)["summary"]["health"]
         self.assertEqual(health["population"], "gate_eligible")
-        self.assertEqual(health["weighted_defect"], 100)  # 25 * 4, unverified excluded
-        self.assertEqual(health["weights"]["critical"], 125)
+        self.assertEqual(health["weighted_defect"], 175)   # unverified excluded
+        self.assertEqual(health["weights"]["critical"], 875)       # #3839 refit: x7
         self.assertEqual(health["total_loc"], 0)  # file absent in this fixture
         # No readable LoC is an unmeasurable codebase, NOT a health of zero --
         # otherwise a run whose paths fail to resolve grades X for code it never
@@ -737,7 +737,7 @@ class TestACutIsAShortfall(unittest.TestCase):
                  (self._claim("h3", "HIGH", 40), "CONFIRMED")]
         uncapped = self._report(pairs, fail_on="critical")
         self.assertEqual(("PASS", True, [], 0, 0), self._read(uncapped))
-        self.assertEqual(75, uncapped["summary"]["health"]["weighted_defect"])
+        self.assertEqual(525, uncapped["summary"]["health"]["weighted_defect"])
         capped = self._report(pairs, max_verify=1, fail_on="critical")
         self.assertEqual(("INCONCLUSIVE", False,
                           ["3 findings cut from verification by --max-verify"], 3, 0),

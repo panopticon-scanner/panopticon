@@ -227,7 +227,7 @@ class TestAScannerFindingIsWeighedOnItsOwnAnswer(_Runs):
         with_g2, without = self.both("REJECTED")
         self.assertEqual(("PASS", True, []), self.outcome(with_g2))
         self.assertEqual(self.outcome(without), self.outcome(with_g2))
-        self.assertEqual(1, with_g2["summary"]["health"]["weighted_defect"])  # g2's LOW alone
+        self.assertEqual(7, with_g2["summary"]["health"]["weighted_defect"])  # g2's LOW alone
 
     def test_with_no_answer_neither_run_passes(self):
         for report in self.both(None):

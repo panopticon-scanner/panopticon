@@ -287,6 +287,35 @@ _JS = """(function () {
 _JS_SHA256 = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).decode("ascii")
 
 
+def _health_weights_table(health):
+    """The severity weights THIS report was scored with (`health.weights`), as the popover's
+    table: 875/175/35/7/0 since the #3839 refit, 125/25/5/1/0 before it."""
+    weights = health.get("weights") if isinstance(health.get("weights"), dict) else {}
+    cells = "".join("<td>%s</td><td>&times;%s</td>" % (
+        severity, _escape(str(weights.get(severity.lower(), grading.HEALTH_WEIGHTS[severity]))))
+        for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"))
+    return "<table><tr>%s</tr></table>" % cells
+
+
+def _health_how(health):
+    """The popover's sentence on what a finding weighs, as THIS report was scored, escaped:
+    since #3839 its severity alone, with the healthy-code share beside it; before, its
+    weight times the lines it spans (at most `span_cap`, #3230)."""
+    if "healthy_code" in health:
+        said = ("Each finding contributes its severity's weight, whatever it spans; an advisory "
+                "counts once, plus 10% per extra location (at most +50%).")
+        healthy = health.get("healthy_code")
+        if isinstance(healthy, dict) and isinstance(healthy.get("share"), (int, float)):
+            said += (" Healthy code: %s%% of nonblank lines are touched by no finding (%s; it "
+                     "feeds neither the score nor the gate)."
+                     % (healthy["share"], grading.HEALTHY_CODE_LABEL))
+        return _escape(said)
+    cap = health.get("span_cap")
+    return _escape("Each finding contributes its weight multiplied by the lines it spans%s, so a "
+                   "wide CRITICAL costs far more than a one-line LOW."
+                   % (" (at most %s)" % cap if isinstance(cap, int) else ""))
+
+
 def _health_badge(summary):
     """The health badge text (#3672: the headline, where the letter was): "63.2 / 100",
     or "n/a" when the report has no score, never the literal "None" (#490). A result held
@@ -589,11 +618,8 @@ def _render_header(report):
             "<span class='hp-better'>Higher is better; 100 means no "
             "gate-eligible weighted defect.</span> This run: "
             "%s clean LoC against %s weighted defect = <b>%s / 100</b>."
-            "<table><tr><td>CRITICAL</td><td>&times;125</td>"
-            "<td>HIGH</td><td>&times;25</td><td>MEDIUM</td><td>&times;5</td>"
-            "<td>LOW</td><td>&times;1</td><td>INFO</td><td>&times;0</td></tr></table>"
-            "Each finding contributes its weight multiplied by the lines it spans%s, "
-            "so a wide CRITICAL costs far more than a one-line LOW."
+            "%s"
+            "%s"
             "<span class='hp-note'>Counts gate-eligible findings only &mdash; "
             "rejected and unverified ones do not drag it down. It "
             "<b>never affects the gate</b>: the gate is the pass/fail signal and "
@@ -606,7 +632,8 @@ def _render_header(report):
                 _escape("{:,}".format(health.get("total_loc", 0))),
                 _escape("{:,}".format(health.get("weighted_defect", 0))),
                 _escape(str(health["score"])),                      # popover
-                _escape(" (at most %s)" % cap if isinstance(cap := health.get("span_cap"), int) else "")))
+                _health_weights_table(health),
+                _health_how(health)))
     parts.extend([
         f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",
         f"<span class='badge {_gate_class(summary.get('gate', 'OFF'))}'>Gate: {_escape(summary.get('gate', 'OFF'))}{_gate_mode_label(meta)}</span>",

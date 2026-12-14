@@ -950,8 +950,15 @@ class TestHtmlReport(unittest.TestCase):
         self.assertIn("Higher is better", out)      # the whole point of the popup
         self.assertIn("100 means no", out)          # ... and where the top is
         self.assertIn("never affects the gate", out)  # #1057: health never gates
-        for weight in ("125", "25", "5", "1"):        # the severity weights
+        for weight in ("875", "175", "35", "7"):      # the severity weights (#3839 refit)
             self.assertIn("&times;%s" % weight, out)
+        # A report states the weights it was scored with, and the table shows those.
+        report["summary"]["health"]["weights"] = {"critical": 125, "high": 25, "medium": 5,
+                                                  "low": 1, "info": 0}
+        old = hr.render(report)
+        for weight in ("125", "25", "5", "1"):
+            self.assertIn("&times;%s" % weight, old)
+        self.assertNotIn("&times;875", old)
 
     def test_health_explainer_names_the_span_cap_only_when_the_report_has_one(self):
         # #3230: the bound is read from the report, never assumed for an old one

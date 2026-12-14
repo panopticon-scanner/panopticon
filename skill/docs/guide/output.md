@@ -192,26 +192,39 @@ is merged under is CONFIRMED or is itself owed and unanswered; a tool finding un
 claim that its own advisor did not confirm (#3734: the two are one `reinforced` issue only when
 both are confirmed); and any finding not itself REJECTED whose row ends at a lower severity than
 its own (#3727, above). Anything else stays merged under a finding that is in the report.
-**What a merge weighs (#3731).** `summary.health.weighted_defect` adds each counted finding's
-severity weight times the lines it spans. The findings merged at one line are one merge group, and
-a group is counted once, at the heaviest of its findings that count for the gate on their own:
-confirmed by its own verdict (any finding not REJECTED under `--gate-unverified`); a scanner
-finding that a claim absorbed is weighed on its own advisor's answer, as it would be alone (#3734).
-The weight is one finding's own, the severity it is published at times
-its own lines; nothing is mixed, and no row's range or severity changes. A row carries
-`weight_from` (the finding's id and weight) when the group's weight is not its own, and the
-group's other counted rows carry `weight_with`, the id of the row that does. So a one-line claim
-that wins the merge over a confirmed finding spanning 50 lines does not lighten it, and two counted
-rows that came out of one merge are not added.
+**What a finding weighs (#3839).** `summary.health.weighted_defect` adds each counted finding's
+severity weight (CRITICAL 875, HIGH 175, MEDIUM 35, LOW 7, INFO 0), whatever lines it spans: a 2-line
+CRITICAL is as dangerous as a 100-line one (owner's ruling, 2026-12-13). Lines are kept beside the
+score in `summary.health.healthy_code`: the share of the reviewed nonblank lines that no counted
+finding touches, each finding's span capped at 50 lines. It is coverage by findings, not safety,
+and it feeds neither the grade nor the gate. It reads the rows as shown, so a finding merged under
+another row touches the lines of the row it is under. The weights are seven times the 1/5/25/125
+they were, and the cut-offs are unchanged, so scores read on them as before (owner's refit,
+2026-12-13).
+**What a merge weighs (#3731).** The findings merged at one line are one merge group, and a group is
+counted once, at the heaviest of its findings that count for the gate on their own: confirmed by
+its own verdict (any finding not REJECTED under `--gate-unverified`); a scanner finding that a
+claim absorbed is weighed on its own advisor's answer, as it would be alone (#3734). The weight is
+one finding's own; nothing is mixed, and no row's range or severity changes. The group's other
+counted rows carry `weight_with`, the id of the row that carries its weight, and a row whose
+group's weight is not its own carries `weight_from` (the finding's id and weight). Two counted rows
+that came out of one merge are not added.
+**What an advisory weighs (#3839).** An advisory reported in several rows (at two files, from two
+scanners, at two installed versions) is one advisory in `summary.stats` (#3748). It weighs once, at
+its highest active severity, plus 10% of that weight for each extra distinct location (another
+release, or another file), the extra capped at +50%: one CRITICAL advisory at three locations
+weighs 1,050. A second scanner reporting it at the same location adds nothing. So it never weighs
+less than one row of it, and the weight can carry a fraction (10% of a LOW is 0.7). Its rows carry
+no `weight_with`; the advisory they share is their `advisory`. The cap note on the letter ("capped
+by N confirmed HIGH") counts advisories once too.
 **A scanner rule's hits (#3732).** A rule that fires several times in one file is one finding. It
 is shown at its lowest line, whatever a reviewer flagged (a claim on a later hit is its own row),
 with the other hits in `additional_loci`. It carries the highest severity among its hits, and
 `severity_from` names the hit and the shown hit's own severity when they differ. In 5.4 every
 scanner finding is one line, because no scanner adapter reports a span: no hit carries a
-`line_end`, and a scanner finding weighs as one line. The widest-hit rule (a scanner finding
-weighs as its widest hit, and a hit in `additional_loci` keeps its `line_end`) would apply only
-if an adapter reported a span. The ranges that weigh in 5.4 are agent findings' own. A range that
-ends before it starts is read as one line at load.
+`line_end`. Every hit's lines count as touched in `healthy_code` (a hit in `additional_loci` keeps
+its `line_end`), and none weighs in the score (#3839). A range that ends before it starts is read
+as one line at load.
 **A scanner rule's hits under a claim (#3734).** When a claim absorbs such a finding, the claim's
 row shows its other hits in `additional_loci` only if the two are one issue: the same category,
 and a row with no aggregation of its own. Otherwise those hits are not the claim's lines, and the
