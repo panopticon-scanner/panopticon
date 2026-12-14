@@ -1689,8 +1689,8 @@
               "description": "Non-blank lines across the unique reviewed files (the numerator)."
             },
             "weighted_defect": {
-              "type": "integer",
-              "description": "Sum over gate-eligible findings of weight[severity] * lines-spanned, each finding's span capped at `span_cap` lines (#3230)."
+              "type": "number",
+              "description": "Sum over gate-eligible findings of weight[severity], each finding's severity alone (#3839: lines no longer weigh). A merge group counts once, at its heaviest counted finding (#3731). An advisory counts once, at its highest active severity, plus 10% of that weight for each extra distinct location (another release or another file), the extra capped at +50%; a second scanner at the same location adds nothing. A whole number unless an advisory's extra makes a fraction."
             },
             "weights": {
               "type": "object",
@@ -1699,7 +1699,18 @@
             "span_cap": {
               "type": "integer",
               "minimum": 1,
-              "description": "#3230: the most lines one finding's span counts for in weighted_defect, so citing a whole file cannot outweigh a run's real defects. Absent from a report written before the cap, whose span was unbounded."
+              "description": "#3230: the most lines one finding's span counts for. Since #3839 it bounds only `healthy_code.touched_lines`, not the score."
+            },
+            "healthy_code": {
+              "type": ["object", "null"],
+              "description": "#3839: the share of the reviewed nonblank lines (`total_loc`) that no gate-eligible finding touches, each finding's span capped at `span_cap` lines. Coverage by findings, not safety. Feeds neither the grade nor the gate. Null when no line was measured.",
+              "required": ["share", "touched_lines", "span_cap", "label"],
+              "properties": {
+                "share": {"type": "number", "minimum": 0, "maximum": 100},
+                "touched_lines": {"type": "integer", "minimum": 0},
+                "span_cap": {"type": "integer", "minimum": 1},
+                "label": {"type": "string"}
+              }
             },
             "formula": {
               "type": "string",

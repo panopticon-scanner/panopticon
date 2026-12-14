@@ -440,52 +440,77 @@ class TestHealthScore(unittest.TestCase):
     severity-weighted defect footprint, on a 0-100 scale, reported ALONGSIDE the
     letter grade and never touching the gate. Higher = healthier; 100 = clean."""
 
-    def test_loc_span_point_and_range(self):
-        self.assertEqual(grading_mod._loc_span({"location": {"line_start": 10, "line_end": 10}}), 1)
-        self.assertEqual(grading_mod._loc_span({"location": {"line_start": 20, "line_end": 59}}), 40)
-
-    def test_loc_span_tolerates_missing_or_bad_range(self):
-        self.assertEqual(grading_mod._loc_span({}), 1)
-        self.assertEqual(grading_mod._loc_span({"location": {"line_start": None}}), 1)
-        self.assertEqual(grading_mod._loc_span({"location": {"line_start": 5}}), 1)
-        # inverted range floors at 1, never negative
-        self.assertEqual(grading_mod._loc_span({"location": {"line_start": 9, "line_end": 3}}), 1)
-
-    def test_loc_span_is_capped_at_span_cap(self):
-        # #3230 (owner ruling (a)): a finding counts at most SPAN_CAP lines
+    def test_a_span_is_floored_at_one_and_capped(self):
+        # `_span`: what one locus touches in the healthy-code share (#3839).
+        self.assertEqual(grading_mod._span({"line_start": 10, "line_end": 10}), 1)
+        self.assertEqual(grading_mod._span({"line_start": 20, "line_end": 59}), 40)
         self.assertEqual(50, grading_mod.SPAN_CAP)
         for end, span in ((50, 50), (51, 50), (7458, 50), (10 ** 9, 50), (49, 49)):
             with self.subTest(line_end=end):
-                self.assertEqual(span, grading_mod._loc_span(
-                    {"location": {"line_start": 1, "line_end": end}}))
+                self.assertEqual(span, grading_mod._span({"line_start": 1, "line_end": end}))
 
-    def test_a_wide_medium_never_outweighs_ten_one_line_highs(self):
-        # #3230: one whole-file "monolith" MEDIUM (7,458 lines) was 35% of a
-        # run's weighted total and swung the commit from A to C
+    def test_a_span_tolerates_a_missing_or_bad_range(self):
+        self.assertEqual(grading_mod._span({}), 1)
+        self.assertEqual(grading_mod._span({"line_start": None}), 1)
+        self.assertEqual(grading_mod._span({"line_start": 5}), 1)
+        self.assertEqual(grading_mod._span({"line_start": 9, "line_end": 3}), 1)
+
+    def test_the_healthy_code_share_moves_with_spans_and_the_score_does_not(self):
+        # #3839: lines left the score and are kept beside it. A 2-line and a 100-line
+        # HIGH score the same; the second touches 50 lines (SPAN_CAP), not 2.
+        narrow = {"severity": "HIGH", "location": {"file": "a.py", "line_start": 1, "line_end": 2}}
+        wide = {"severity": "HIGH", "location": {"file": "a.py", "line_start": 1, "line_end": 100}}
+        small, large = grading_mod.health_stats(1000, [narrow]), grading_mod.health_stats(1000, [wide])
+        self.assertEqual((small["score"], small["weighted_defect"]),
+                         (large["score"], large["weighted_defect"]))
+        self.assertEqual((2, 99.8), (small["healthy_code"]["touched_lines"],
+                                     small["healthy_code"]["share"]))
+        self.assertEqual((50, 95.0), (large["healthy_code"]["touched_lines"],
+                                      large["healthy_code"]["share"]))
+        # Two findings on one line touch it once; and the share is the label's.
+        both = grading_mod.health_stats(1000, [narrow, dict(narrow, severity="LOW")])
+        self.assertEqual(2, both["healthy_code"]["touched_lines"])
+        self.assertEqual("coverage by findings, not safety", both["healthy_code"]["label"])
+        self.assertIsNone(grading_mod.health_stats(0, [narrow])["healthy_code"])
+
+    def test_a_finding_weighs_its_severity_alone(self):
+        # #3839 (owner ruling, 2026-12-13): a 2-line CRITICAL is as dangerous as a
+        # 100-line one. Lines weighed up to SPAN_CAP (#3230) until then.
         def wd(severity, lines):
             return grading_mod.weighted_defect(
                 [{"severity": severity, "location": {"line_start": 1, "line_end": lines}}])
-        ten_highs = 10 * wd("HIGH", 1)
-        for lines in (1, 50, 51, 2469, 7458, 10 ** 6):
-            with self.subTest(lines=lines):
-                self.assertLessEqual(wd("MEDIUM", lines), ten_highs)
-        self.assertEqual(ten_highs, wd("MEDIUM", 7458))      # the bound is tight, not loose
-        self.assertGreater(wd("HIGH", 50), wd("MEDIUM", 7458))
-        self.assertGreater(wd("HIGH", 2), wd("HIGH", 1))      # a span still counts, under the cap
+        for severity, weight in grading_mod.HEALTH_WEIGHTS.items():
+            for lines in (1, 2, 50, 100, 7458):
+                with self.subTest(severity=severity, lines=lines):
+                    self.assertEqual(weight, wd(severity, lines))
+        self.assertEqual(wd("CRITICAL", 2), wd("CRITICAL", 100))
+        self.assertGreater(wd("HIGH", 1), wd("MEDIUM", 7458))
+        self.assertNotIn("lines spanned", grading_mod.health_stats(100, [])["formula"])
 
-    def test_the_report_states_the_span_cap(self):
+    def test_the_report_states_the_span_cap_with_the_healthy_code_share(self):
         health = grading_mod.health_stats(100, [])
         self.assertEqual(grading_mod.SPAN_CAP, health["span_cap"])
-        self.assertIn("min(lines spanned, %d)" % grading_mod.SPAN_CAP, health["formula"])
+        self.assertEqual({"share": 100.0, "touched_lines": 0, "span_cap": grading_mod.SPAN_CAP,
+                          "label": grading_mod.HEALTHY_CODE_LABEL}, health["healthy_code"])
 
-    def test_weighted_defect_line_span_weighting(self):
+    def test_weighted_defect_is_severity_weighted_and_the_formula_bounded(self):
         findings = [
             {"severity": "HIGH", "location": {"line_start": 20, "line_end": 59}},
             {"severity": "LOW", "location": {"line_start": 1, "line_end": 1}},
             {"severity": "INFO", "location": {"line_start": 1, "line_end": 100}},
         ]
-        # 25*40 (HIGH span 40) + 1*1 (LOW span 1) + 0*100 (INFO weight 0)
-        self.assertEqual(grading_mod.weighted_defect(findings), 1001)
+        # 25 (HIGH) + 1 (LOW) + 0 (INFO), whatever each spans (#3839).
+        self.assertEqual(grading_mod.weighted_defect(findings), 26)
+
+        # 2000 clean LoC against 100 weighted defect -> 2000/2100 of the total.
+        self.assertEqual(grading_mod.health_score(2000, 100), 95.24)
+        # Equal parts -> the midpoint, which is what makes the scale readable.
+        self.assertEqual(grading_mod.health_score(500, 500), 50.0)
+
+        # THE bug this formula exists to fix: under `total_loc / weighted_defect`
+        # the single best possible outcome divided by zero and reported None, so
+        # a spotless scan had a blank health field.
+        self.assertEqual(grading_mod.health_score(2000, 0), 100.0)
 
     def test_health_score_is_the_clean_share_on_a_0_100_scale(self):
         # 2000 clean LoC against 100 weighted defect -> 2000/2100 of the total.

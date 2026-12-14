@@ -2,12 +2,19 @@
 
 ## Unreleased
 
-- **An advisory weighs once in the health score (#3839).** #3748 counted an advisory reported in
-  several rows once in `summary.stats`, and health still weighed every row: one advisory at two
-  files, or from two scanners at two files, weighed twice what it weighs at one, and the letter
-  could drop a band. It weighs once now, at the heaviest of its counted rows, never less than one
-  row of it. Two distinct advisories still weigh twice. The gate, risk, panel grades and stats do
-  not move. The cap note on the letter counts advisories the same way. Saved baselines re-grade.
+- **The risk score weighs a finding's severity, not its lines; an advisory once, plus a tenth per
+  location; healthy code is its own number (#3839, owner's ruling 2026-12-13, option 3; 5.6).**
+  - A finding weighs its severity alone (CRITICAL 125, HIGH 25, MEDIUM 5, LOW 1, INFO 0): a 2-line
+    CRITICAL is as dangerous as a 100-line one. Lines no longer multiply the weight, and `span_cap`
+    no longer touches the score. Merge groups still count once (#3731).
+  - An advisory counts once, at its highest active severity, plus 10% of that weight per extra
+    distinct location (another release, or another file), capped at +50%. A second scanner at the
+    same location adds nothing. `weighted_defect` can carry a fraction.
+  - `summary.health.healthy_code`: the share of nonblank lines no counted finding touches, spans
+    capped at 50 lines. Coverage by findings, not safety; it feeds neither the grade nor the gate.
+    Both views show it beside the score.
+  - The score's scale changes by up to 50x, so saved baselines re-score, and the band cut-offs are
+    the ones set before this until a refit on the finished runs is approved.
 - **An advisory on a dev-only package in the root npm lock is marked dev-only (#3788).** #3755
   marked an advisory dev-only by its manifest's path, so one on a `"dev": true` package in a
   shared `package-lock.json` was not marked, and its advisor's verdict decided the gate. The root

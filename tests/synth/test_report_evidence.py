@@ -95,7 +95,7 @@ class TestEvidenceReport(unittest.TestCase):
 
     def test_summary_health_counts_only_gate_eligible(self):
         # #1146: the health denominator is the gate-eligible set (same as the
-        # letter). A CONFIRMED HIGH spanning 4 lines -> weighted_defect = 25*4.
+        # letter). A CONFIRMED HIGH -> weighted_defect = 25, whatever it spans (#3839).
         # An UNVERIFIED finding is NOT gate-eligible and must not move it.
         confirmed = _agentic(location={"file": "app.py", "line_start": 10, "line_end": 13})
         unverified = _agentic(
@@ -110,7 +110,7 @@ class TestEvidenceReport(unittest.TestCase):
         }
         health = self._report([confirmed, unverified], verdicts=verdicts)["summary"]["health"]
         self.assertEqual(health["population"], "gate_eligible")
-        self.assertEqual(health["weighted_defect"], 100)  # 25 * 4, unverified excluded
+        self.assertEqual(health["weighted_defect"], 25)   # unverified excluded
         self.assertEqual(health["weights"]["critical"], 125)
         self.assertEqual(health["total_loc"], 0)  # file absent in this fixture
         # No readable LoC is an unmeasurable codebase, NOT a health of zero --

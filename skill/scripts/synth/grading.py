@@ -516,24 +516,15 @@ def advisory_counts(active, unjoined):
 # Severity weights for the defect footprint used by the bounded health score. The score drives the
 # letter grade when available; severity/evidence policy alone sets the gate. x5 per band; INFO is 0.
 HEALTH_WEIGHTS = {"INFO": 0, "LOW": 1, "MEDIUM": 5, "HIGH": 25, "CRITICAL": 125}
-# #3230 (owner ruling (a), 2026-10-26): a finding counts at most SPAN_CAP lines, so citing a
-# whole file cannot outweigh a run's real defects: one span-weighted 7,458-line MEDIUM swung a
-# commit's grade from A to C. 50 is about one function; the A/B/C bands were kept as set.
+# #3230 (owner ruling (a), 2026-10-26): a finding counts at most SPAN_CAP lines. Since #3839
+# (owner ruling, 2026-12-13, option 3) lines no longer weigh in the risk score at all: SPAN_CAP
+# bounds only what one finding touches in the healthy-code share (`healthy_code`).
 SPAN_CAP = 50
-
-def _loc_span(finding):
-    """Lines a finding spans: line_end - line_start + 1, floored at 1 and capped at
-    SPAN_CAP. Missing/None/non-int/inverted ranges count as 1.
-
-    #3732: for a scanner rule's hits collapsed into one finding, the widest hit, not
-    the shown one's (the lowest line). Only a scanner finding's own hits count: a claim that absorbed one carries its other
-    lines for the reader, and what a reviewer writes there is not read at all."""
-    loci = [finding.get("location") or {}]
-    if evidence_mod.is_tool_sourced(finding):
-        loci += [locus for locus in finding.get("additional_loci") or ()
-                 if isinstance(locus, dict)]
-    return max(_span(loc) for loc in loci)
-
+# #3839: an advisory weighs once, at its highest active severity, plus this share of that
+# weight for each extra distinct location (another package or another lockfile path), the
+# extra capped at ADVISORY_EXTRA_CAP of it. Another scanner at the same location adds nothing.
+ADVISORY_LOCATION_SHARE = 0.10
+ADVISORY_EXTRA_CAP = 0.50
 
 def _span(loc):
     start = loc.get("line_start")
@@ -551,33 +542,47 @@ GROUP_WEIGHT = "_group_weight"
 
 
 def own_weight(finding, severity=None):
-    """What one finding weighs by itself: weight[severity] * the lines it spans (span
-    capped, #3230). `severity`: the one it will be published at, when the finding
-    does not carry it yet. INFO weighs nothing."""
-    weight = HEALTH_WEIGHTS.get(str(severity or finding.get("severity", "INFO")).upper(), 0)
-    return weight * _loc_span(finding) if weight else 0
+    """What one finding weighs by itself: weight[severity], its severity alone (#3839,
+    owner ruling: a 2-line CRITICAL is as dangerous as a 100-line one; lines weighed
+    until then, up to SPAN_CAP). `severity`: the one it will be published at, when the
+    finding does not carry it yet. INFO weighs nothing."""
+    return HEALTH_WEIGHTS.get(str(severity or finding.get("severity", "INFO")).upper(), 0)
+
+
+def _advisory_location(finding):
+    """Where one row of an advisory is (#3839): its release (`advisory_groups.group_of`:
+    one package at one installed version, whichever scanner or id names it) and the file
+    it is reported at. Two scanners that report one release at one file are one
+    location. The release is the grouping module's to read, from the record
+    (`advisory_groups`); nothing here builds a key from one."""
+    return (advisory_groups.group_of(finding),
+            evidence_mod.norm_path((finding.get("location") or {}).get("file")))
 
 
 def weighted_defect(findings):
-    """Severity-weighted defect footprint: the sum over `findings` of each one's own
-    weight (`own_weight`), with every merge group among them counted once, at its
-    stamped weight (`GROUP_WEIGHT`, #3731), and every advisory once (#3839).
+    """The risk score's defect footprint: the sum over `findings` of each one's own
+    weight (`own_weight`, its severity alone), with every merge group among them counted
+    once, at its stamped weight (`GROUP_WEIGHT`, #3731), and every advisory once (#3839).
 
-    #3839: an advisory is one defect however many rows it has: at two files, from
-    two scanners, at two installed versions (`advisory_groups.advisory_of`, the
-    count #3748 already makes). It weighs as the heaviest of its rows, each row
-    weighed as it would be alone (its merge group's stamp, if it has one), so it
-    never weighs less than one row of it. A merge group one of whose rows is an
-    advisory's is counted with that advisory, and not again."""
-    total, counted, claimed = 0, set(), set()
-    advisories: dict[str, int] = {}
+    #3839 (owner ruling, 2026-12-13, option 3): an advisory (`advisory_groups.advisory_of`)
+    weighs as the heaviest of its rows, each weighed as it would be alone (its merge
+    group's stamp, if it has one), plus `ADVISORY_LOCATION_SHARE` of that weight for each
+    distinct location past the first (`_advisory_location`), the extra capped at
+    `ADVISORY_EXTRA_CAP`. So it never weighs less than one row of it, and a second
+    scanner reporting it at the same place adds nothing. A merge group one of whose rows
+    is an advisory's is counted with that advisory, and not again. A weight can carry a
+    fraction: 10% of a LOW is 0.1."""
+    total, counted, claimed = 0.0, set(), set()
+    heaviest: dict[str, int] = {}
+    places: dict[str, set] = {}
     for f in findings:
         label = advisory_groups.advisory_of(f)
         if label is None:
             continue
         stamp = f.get(GROUP_WEIGHT)
         weight = stamp[1] if isinstance(stamp, tuple) else own_weight(f)
-        advisories[label] = max(advisories.get(label, 0), weight)
+        heaviest[label] = max(heaviest.get(label, 0), weight)
+        places.setdefault(label, set()).add(_advisory_location(f))
         if isinstance(stamp, tuple):
             claimed.add(stamp[0])
     for f in findings:
@@ -589,7 +594,40 @@ def weighted_defect(findings):
         elif stamp[0] not in counted and stamp[0] not in claimed:
             counted.add(stamp[0])
             total += stamp[1]
-    return total + sum(advisories.values())
+    for label, weight in heaviest.items():
+        extra = min(ADVISORY_EXTRA_CAP, ADVISORY_LOCATION_SHARE * (len(places[label]) - 1))
+        total += weight * (1 + extra)
+    total = round(total, 2)
+    return int(total) if total == int(total) else total    # whole weights stay whole
+
+
+def healthy_code(total_loc, findings):
+    """#3839: the share of the reviewed nonblank lines (`nonblank_loc`) that no finding in
+    `findings` touches, 0-100, with each finding's span capped at SPAN_CAP lines as the
+    score's spans were (#3230); None with no line measured. Coverage by findings, not
+    safety: a line no finding names was not shown to be safe. Lines weigh here and only
+    here; this feeds neither the grade nor the gate. A scanner finding's own hits each
+    count (#3732); two findings on one line touch it once."""
+    if not total_loc:
+        return None
+    touched: set = set()
+    for f in findings:
+        loci = [f.get("location") or {}]
+        if evidence_mod.is_tool_sourced(f):
+            loci += [locus for locus in f.get("additional_loci") or () if isinstance(locus, dict)]
+        for loc in loci:
+            start = loc.get("line_start") if isinstance(loc, dict) else None
+            if not isinstance(start, int):
+                continue
+            path = evidence_mod.norm_path(loc.get("file"))
+            touched.update((path, line) for line in range(start, start + _span(loc)))
+    return {"share": round(max(0.0, 100.0 * (total_loc - len(touched)) / total_loc), 2),
+            "touched_lines": len(touched), "span_cap": SPAN_CAP,
+            "label": HEALTHY_CODE_LABEL}
+
+
+HEALTHY_CODE_LABEL = "coverage by findings, not safety"
+
 
 MAX_LOC_FILE_BYTES = 8 * 1024 * 1024
 MAX_LOC_TOTAL_BYTES = 64 * 1024 * 1024
@@ -714,7 +752,9 @@ def nonblank_loc(target, groups_meta):
     return total
 
 HEALTH_FORMULA = ("100 * total_loc / (total_loc + weighted_defect), weighted_defect = "
-                  "sum(weight[severity] * min(lines spanned, %d))" % SPAN_CAP)
+                  "sum(weight[severity]), each advisory once at its highest severity "
+                  "+ %d%% per extra location (at most +%d%%)"
+                  % (round(ADVISORY_LOCATION_SHARE * 100), round(ADVISORY_EXTRA_CAP * 100)))
 
 def health_score(total_loc, weighted):
     """Bounded health index: the share of the reviewed codebase NOT under severity-weighted defect
@@ -756,6 +796,8 @@ def health_stats(total_loc, gate_eligible):
         "weighted_defect": weighted,
         "weights": {k.lower(): v for k, v in HEALTH_WEIGHTS.items()},
         "span_cap": SPAN_CAP,
+        # #3839: lines weigh here, beside the score, and nowhere in it.
+        "healthy_code": healthy_code(total_loc, gate_eligible),
         # Stated so a report is self-describing: the score changed shape once
         # already, and both inputs are emitted, so any reader (or an older
         # report) can be recomputed against whichever formula it names.

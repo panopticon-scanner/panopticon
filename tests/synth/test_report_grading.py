@@ -18,7 +18,7 @@ class TestHealthWeightExplanation(unittest.TestCase):
             health = grading_mod.health_stats(200, [
                 _agentic(sev="HIGH", location={"file": "a.py", "line_start": 1,
                                               "line_end": 3})])
-            self.assertEqual(health["weighted_defect"], 93)
+            self.assertEqual(health["weighted_defect"], 31)       # its severity alone (#3839)
             self.assertEqual(health["weights"]["high"], 31)
             self.assertIn(
                 "weights: CRITICAL x151, HIGH x31, MEDIUM x7, LOW x2, INFO x0",
@@ -30,16 +30,27 @@ class TestHealthWeightExplanation(unittest.TestCase):
             render_mod._render_health(health),
             "**Health:** 97.56 / 100 — 1,000 clean LoC against 25 weighted "
             "defect; HIGHER IS BETTER, 100 = no gate-eligible weighted defect "
-            "(weights: CRITICAL x125, HIGH x25, MEDIUM x5, LOW x1, INFO x0, "
-            "each x lines spanned, at most 50). Gate-eligible findings only; never affects "
-            "the gate.")
+            "(weights: CRITICAL x125, HIGH x25, MEDIUM x5, LOW x1, INFO x0, each finding "
+            "its severity alone; an advisory once, +10% per extra location, at most +50%). "
+            "Gate-eligible findings only; never affects the gate. **Healthy code:** 99.9% of "
+            "nonblank lines touched by no finding (coverage by findings, not safety; feeds "
+            "neither the score nor the gate).")
 
     def test_a_report_from_before_the_span_cap_keeps_its_wording(self):
         # #3230: the cap is read from the report, so a pre-cap report's line
         # never claims a bound its numbers were not computed under
         health = grading_mod.health_stats(1000, [_agentic(sev="HIGH")])
-        del health["span_cap"]
+        del health["span_cap"], health["healthy_code"]          # a report that old has neither
         self.assertIn("each x lines spanned). Gate-eligible", render_mod._render_health(health))
+
+    def test_a_report_scored_with_spans_keeps_its_wording(self):
+        # #3839: a report written before lines left the score has no `healthy_code`, and
+        # its line still says how its numbers were computed.
+        health = grading_mod.health_stats(1000, [_agentic(sev="HIGH")])
+        del health["healthy_code"]
+        said = render_mod._render_health(health)
+        self.assertIn("each x lines spanned, at most 50). Gate-eligible", said)
+        self.assertNotIn("Healthy code", said)
 
 
 class TestHealthLetterGrade(unittest.TestCase):
@@ -111,11 +122,11 @@ class TestHealthLetterGrade(unittest.TestCase):
 
         small, large = graded(50), graded(50000)
         self.assertNotEqual(small, large)
-        # 25 (HIGH) x 4 lines = 100 weighted defect either way.
-        # ... against 50,000 clean lines -> 99.8, band A -- capped at B by the
+        # 25 (HIGH) weighted defect either way, whatever it spans (#3839).
+        # ... against 50,000 clean lines -> 99.95, band A -- capped at B by the
         # confirmed HIGH (#3652), which still keeps the two codebases apart.
         self.assertEqual(large, "B")
-        self.assertEqual(small, "F")   # ... against 50 -> 33.33
+        self.assertEqual(small, "D")   # ... against 50 -> 66.67
         # Not S: S needs ZERO gate-eligible weighted defect, so a confirmed
         # finding of any severity can never reach it however large the codebase.
 
