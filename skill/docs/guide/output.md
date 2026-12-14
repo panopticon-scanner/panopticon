@@ -193,13 +193,14 @@ claim that its own advisor did not confirm (#3734: the two are one `reinforced` 
 both are confirmed); and any finding not itself REJECTED whose row ends at a lower severity than
 its own (#3727, above). Anything else stays merged under a finding that is in the report.
 **What a finding weighs (#3839).** `summary.health.weighted_defect` adds each counted finding's
-severity weight (CRITICAL 125, HIGH 25, MEDIUM 5, LOW 1, INFO 0), whatever lines it spans: a 2-line
+severity weight (CRITICAL 875, HIGH 175, MEDIUM 35, LOW 7, INFO 0), whatever lines it spans: a 2-line
 CRITICAL is as dangerous as a 100-line one (owner's ruling, 2026-12-13). Lines are kept beside the
 score in `summary.health.healthy_code`: the share of the reviewed nonblank lines that no counted
 finding touches, each finding's span capped at 50 lines. It is coverage by findings, not safety,
 and it feeds neither the grade nor the gate. It reads the rows as shown, so a finding merged under
-another row touches the lines of the row it is under. The band cut-offs await a refit on the new
-scale, and are the ones set before it until the owner approves new ones.
+another row touches the lines of the row it is under. The weights are seven times the 1/5/25/125
+they were, and the cut-offs are unchanged, so scores read on them as before (owner's refit,
+2026-12-13).
 **What a merge weighs (#3731).** The findings merged at one line are one merge group, and a group is
 counted once, at the heaviest of its findings that count for the gate on their own: confirmed by
 its own verdict (any finding not REJECTED under `--gate-unverified`); a scanner finding that a
@@ -212,8 +213,8 @@ that came out of one merge are not added.
 scanners, at two installed versions) is one advisory in `summary.stats` (#3748). It weighs once, at
 its highest active severity, plus 10% of that weight for each extra distinct location (another
 release, or another file), the extra capped at +50%: one CRITICAL advisory at three locations
-weighs 150. A second scanner reporting it at the same location adds nothing. So it never weighs
-less than one row of it, and the weight can carry a fraction (10% of a LOW is 0.1). Its rows carry
+weighs 1,050. A second scanner reporting it at the same location adds nothing. So it never weighs
+less than one row of it, and the weight can carry a fraction (10% of a LOW is 0.7). Its rows carry
 no `weight_with`; the advisory they share is their `advisory`. The cap note on the letter ("capped
 by N confirmed HIGH") counts advisories once too.
 **A scanner rule's hits (#3732).** A rule that fires several times in one file is one finding. It

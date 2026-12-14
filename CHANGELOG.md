@@ -4,7 +4,7 @@
 
 - **The risk score weighs a finding's severity, not its lines; an advisory once, plus a tenth per
   location; healthy code is its own number (#3839, owner's ruling 2026-12-13, option 3; 5.6).**
-  - A finding weighs its severity alone (CRITICAL 125, HIGH 25, MEDIUM 5, LOW 1, INFO 0): a 2-line
+  - A finding weighs its severity alone (CRITICAL 875, HIGH 175, MEDIUM 35, LOW 7, INFO 0): a 2-line
     CRITICAL is as dangerous as a 100-line one. Lines no longer multiply the weight, and `span_cap`
     no longer touches the score. Merge groups still count once (#3731).
   - An advisory counts once, at its highest active severity, plus 10% of that weight per extra
@@ -13,8 +13,9 @@
   - `summary.health.healthy_code`: the share of nonblank lines no counted finding touches, spans
     capped at 50 lines. Coverage by findings, not safety; it feeds neither the grade nor the gate.
     Both views show it beside the score.
-  - The score's scale changes by up to 50x, so saved baselines re-score, and the band cut-offs are
-    the ones set before this until a refit on the finished runs is approved.
+  - The weights are seven times the 1/5/25/125 they were (owner's refit, 2026-12-13): without line
+    spans the median run's weight shrank 7.6x, and x7 keeps the cut-offs (90/80/70/60, S at 100)
+    reading as before. Over 351 finished runs, 207 keep their band; saved baselines re-score.
 - **An advisory on a dev-only package in the root npm lock is marked dev-only (#3788).** #3755
   marked an advisory dev-only by its manifest's path, so one on a `"dev": true` package in a
   shared `package-lock.json` was not marked, and its advisor's verdict decided the gate. The root

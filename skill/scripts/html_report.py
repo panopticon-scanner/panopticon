@@ -287,6 +287,16 @@ _JS = """(function () {
 _JS_SHA256 = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).decode("ascii")
 
 
+def _health_weights_table(health):
+    """The severity weights THIS report was scored with (`health.weights`), as the popover's
+    table: 875/175/35/7/0 since the #3839 refit, 125/25/5/1/0 before it."""
+    weights = health.get("weights") if isinstance(health.get("weights"), dict) else {}
+    cells = "".join("<td>%s</td><td>&times;%s</td>" % (
+        severity, _escape(str(weights.get(severity.lower(), grading.HEALTH_WEIGHTS[severity]))))
+        for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"))
+    return "<table><tr>%s</tr></table>" % cells
+
+
 def _health_how(health):
     """The popover's sentence on what a finding weighs, as THIS report was scored, escaped:
     since #3839 its severity alone, with the healthy-code share beside it; before, its
@@ -608,9 +618,7 @@ def _render_header(report):
             "<span class='hp-better'>Higher is better; 100 means no "
             "gate-eligible weighted defect.</span> This run: "
             "%s clean LoC against %s weighted defect = <b>%s / 100</b>."
-            "<table><tr><td>CRITICAL</td><td>&times;125</td>"
-            "<td>HIGH</td><td>&times;25</td><td>MEDIUM</td><td>&times;5</td>"
-            "<td>LOW</td><td>&times;1</td><td>INFO</td><td>&times;0</td></tr></table>"
+            "%s"
             "%s"
             "<span class='hp-note'>Counts gate-eligible findings only &mdash; "
             "rejected and unverified ones do not drag it down. It "
@@ -624,6 +632,7 @@ def _render_header(report):
                 _escape("{:,}".format(health.get("total_loc", 0))),
                 _escape("{:,}".format(health.get("weighted_defect", 0))),
                 _escape(str(health["score"])),                      # popover
+                _health_weights_table(health),
                 _health_how(health)))
     parts.extend([
         f"<span class='badge {_severity_class(summary.get('risk_level', 'INFO') or 'unknown')}'>Risk: {_escape(summary.get('risk_level', '-') or 'unknown')}</span>",

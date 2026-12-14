@@ -515,7 +515,9 @@ def advisory_counts(active, unjoined):
 
 # Severity weights for the defect footprint used by the bounded health score. The score drives the
 # letter grade when available; severity/evidence policy alone sets the gate. x5 per band; INFO is 0.
-HEALTH_WEIGHTS = {"INFO": 0, "LOW": 1, "MEDIUM": 5, "HIGH": 25, "CRITICAL": 125}
+# #3839 refit (owner ruling, 2026-12-13): x7 of 1/5/25/125, so that scores without line spans read
+# on the cut-offs as before (the median run's weight shrank 7.6x without them).
+HEALTH_WEIGHTS = {"INFO": 0, "LOW": 7, "MEDIUM": 35, "HIGH": 175, "CRITICAL": 875}
 # #3230 (owner ruling (a), 2026-10-26): a finding counts at most SPAN_CAP lines. Since #3839
 # (owner ruling, 2026-12-13, option 3) lines no longer weigh in the risk score at all: SPAN_CAP
 # bounds only what one finding touches in the healthy-code share (`healthy_code`).

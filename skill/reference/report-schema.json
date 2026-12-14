@@ -1694,7 +1694,7 @@
             },
             "weights": {
               "type": "object",
-              "description": "Severity weights used: info 0, low 1, medium 5, high 25, critical 125."
+              "description": "Severity weights used: info 0, low 7, medium 35, high 175, critical 875 (#3839 refit; 0, 1, 5, 25, 125 before)."
             },
             "span_cap": {
               "type": "integer",

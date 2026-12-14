@@ -359,8 +359,8 @@ def test_the_gate_and_evidence_counts_read_rows_and_health_weighs_the_advisory_o
     assert summary["gate_severities"]["contributing"] == ["CRITICAL"]
     # #3839 (owner ruling, option 3): one advisory, at its highest active severity, plus
     # 10% of it for each extra distinct location. These three rows are three releases
-    # (a sub-package at two versions, and the root), so 125 + 2 x 12.5.
-    assert summary["health"]["weighted_defect"] == 150
+    # (a sub-package at two versions, and the root), so 875 + 2 x 87.5.
+    assert summary["health"]["weighted_defect"] == 1050
 
 def _confirmed_report(rows):
     """Every advisor slot answered CONFIRMED, echoing the finding it asks about and the
@@ -398,29 +398,29 @@ def _critical(tool, path="Cargo.lock", package="sub", version="1.0.0"):
 
 
 def test_one_advisory_at_one_location_weighs_once_whoever_reports_it():
-    # #3839: three rows, two scanners, one release at one file: one location, 125.
+    # #3839: three rows, two scanners, one release at one file: one location, 875.
     rows = [_critical("osv-scanner"), _critical("cargo-audit"), _critical("osv-scanner")]
-    assert _weighed(rows) == 125
+    assert _weighed(rows) == 875
 
 
 def test_each_extra_location_adds_a_tenth_of_its_weight():
-    # Three distinct locations: 125 + 2 x 12.5. Another file is another location, and so
+    # Three distinct locations: 875 + 2 x 87.5. Another file is another location, and so
     # is another release at one file.
     rows = [_critical("osv-scanner"), _critical("osv-scanner", path="sub/Cargo.lock"),
             _critical("cargo-audit", version="1.0.1")]
-    assert _weighed(rows) == 150
+    assert _weighed(rows) == 1050
 
 
 def test_the_extra_is_capped_at_half_its_weight():
     rows = [_critical("osv-scanner", path="p%d/Cargo.lock" % n) for n in range(9)]
-    assert _weighed(rows) == 187.5                       # 125 + 50%, not 125 + 80%
+    assert _weighed(rows) == 1312.5                      # 875 + 50%, not 875 + 80%
 
 
 def test_one_advisory_at_two_files_weighs_once_and_a_tenth():
     """End to end: one scanner at two files, and two scanners at two files."""
     alone = _confirmed_report([_f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0",
                                   "Cargo.lock", severity="HIGH")])
-    assert _health(alone) == 25
+    assert _health(alone) == 175
     for name, rows in {
             "one scanner, two files": [
                 _f("osv-scanner", ["CVE-2099-1"], "crates.io", "sub", "1.0.0", "Cargo.lock",
@@ -434,7 +434,7 @@ def test_one_advisory_at_two_files_weighs_once_and_a_tenth():
                    severity="HIGH")]}.items():
         report = _confirmed_report(rows)
         assert len(report["findings"]) == 2, name
-        assert _health(report) == 27.5, name
+        assert _health(report) == 192.5, name
 
 def test_two_advisories_still_weigh_twice():
     one = _confirmed_report([_other()])

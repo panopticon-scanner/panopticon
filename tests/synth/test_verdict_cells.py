@@ -1450,7 +1450,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         report = self.report_of({"g2": [(self.victim(), "CONFIRMED")]})
         self.assertEqual([("the victim", "HIGH", "advisor_confirmed", 10, 60)],
                          self.spans(report, "the victim"))
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])   # its severity
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])   # its severity
         return report
 
     def test_a_one_line_copy_does_not_lighten_the_claim(self):
@@ -1478,7 +1478,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
                                          "CONFIRMED")],
                                  "g2": [(self.victim(), "CONFIRMED")]})
         row, = report["findings"]
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
         self.assertEqual([], [key for key in row if key.startswith("_")])
         for key in ("weight_from", "weight_with"):
             self.assertNotIn(key, row)
@@ -1539,16 +1539,16 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
 
     def test_nothing_is_mixed_and_a_third_cell_cannot_unmix_it(self):
         """Two confirmed claims at one line: a CRITICAL on one line and a HIGH over 50
-        lines. The group weighs 125, its heaviest finding's own weight (#3839: severity
-        alone; before, the HIGH's 50 lines made it 1,250). A hostile CRITICAL that its own
+        lines. The group weighs 875, its heaviest finding's own weight (#3839: severity
+        alone, x7; before, the HIGH's 50 lines made it 1,250). A hostile CRITICAL that its own
         advisor rejects wins the merge and is discarded, so both come back as rows: the
-        group is still counted once, at 125, and not as the two rows' sum, 150."""
+        group is still counted once, at 875, and not as the two rows' sum, 1,050."""
         narrow = self.at("b.py", "the critical", 10, severity="CRITICAL", title="other")
         cells = {"g2": [(self.victim(), "CONFIRMED"), (narrow, "CONFIRMED")]}
         silent = self.report_of(cells)
         self.assertEqual([("the critical", "CRITICAL", "advisor_confirmed", 10, 10)],
                          self.spans(silent, "the victim", "the critical"))
-        self.assertEqual(125, silent["summary"]["health"]["weighted_defect"])
+        self.assertEqual(875, silent["summary"]["health"]["weighted_defect"])
         spoiler = self.at("b.py", "the spoiler", 10, severity="CRITICAL", title="third",
                           confidence="CERTAIN")
         report = self.report_of(dict(cells, g1=[(spoiler, "REJECTED")]))
@@ -1577,7 +1577,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
                          self.spans(report, "the medium", "the untested", "the cover"))
         self.assertGreaterEqual(report["summary"]["health"]["weighted_defect"],
                                 silent["summary"]["health"]["weighted_defect"])
-        self.assertEqual(25, silent["summary"]["health"]["weighted_defect"])    # once, the heavier
+        self.assertEqual(175, silent["summary"]["health"]["weighted_defect"])    # once, the heavier
 
     def test_a_range_that_ends_before_it_starts_is_one_line(self):
         """`line_end: 1` on a claim at line 52. One reader took the end line and
@@ -1608,24 +1608,24 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         report = self.report_of({"g2": [(wide, None)]}, hits=[self.hit(10)])
         self.assertEqual([("the scanner's", "HIGH", "tool_confirmed", 10, None)],
                          self.spans(report, "the scanner's", "the claim"))
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
         self.assertNotIn("weight_from", report["findings"][0])
         report = self.report_of({"g2": [(wide, None)]}, hits=[self.hit(10)], gate_unverified=True)
         self.assertEqual([("the scanner's", "HIGH", "tool_confirmed", 10, None)],
                          self.spans(report, "the scanner's", "the claim"))
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
         self.assertNotIn("weight_from", report["findings"][0])
 
     def test_an_absorbed_scanner_finding_is_weighed_on_its_own_answer(self):
         """#3734: a scanner finding that a claim absorbed is asked about alone. Alone,
-        asked and CONFIRMED, a HIGH with a 40-line hit weighs 25 (#3839: its severity).
+        asked and CONFIRMED, a HIGH with a 40-line hit weighs 175 (#3839: its severity).
         Under a one-line CONFIRMED claim, CONFIRMED by its own advisor too, the pair is
         one issue (`tool_confirmed`) and weighs the same. With no answer of its own it is not
         weighed as confirmed: it is published apart, and the run owes its answer.
         (It was weighed as confirmed under the claim when nobody could be asked.)"""
         hits = [self.hit(10, end=49)]
         alone = self.report_of({}, hits=hits)
-        self.assertEqual(25, alone["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, alone["summary"]["health"]["weighted_defect"])
         claim_ = self.at("b.py", "the claim", 10, confidence="CERTAIN")
         report = self.report_of({"g1": [(claim_, "CONFIRMED")]}, hits=hits)
         row, = report["findings"]
@@ -1638,7 +1638,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         self.assertEqual([("the claim", "advisor_confirmed"), ("the scanner's", "tool_reported")],
                          sorted((f["description"], f["evidence"]["status"])
                                 for f in unanswered["findings"]))
-        self.assertEqual(25, unanswered["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, unanswered["summary"]["health"]["weighted_defect"])
         self.assertEqual(("FAIL", False), (unanswered["summary"]["gate"],
                                            unanswered["summary"]["coverage_certified"]))
 
@@ -1664,7 +1664,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         hits = [self.hit(10, end=49)]
         claim_ = self.at("b.py", "the claim", 10, confidence="CERTAIN")
         # (#3839: CONFIRMED weighed 1,000, its 40 lines; now its severity, as the claim's.)
-        for said, weight in (("REJECTED", 25), ("NEEDS_MORE_INFO", 25), ("CONFIRMED", 25)):
+        for said, weight in (("REJECTED", 175), ("NEEDS_MORE_INFO", 175), ("CONFIRMED", 175)):
             with self.subTest(scanner_says=said):
                 report = self.report_of({"g1": [(claim_, "CONFIRMED")]}, hits=hits, hits_say=said)
                 self.assertEqual(weight, report["summary"]["health"]["weighted_defect"])
@@ -1674,44 +1674,44 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         CONFIRMED claim, CONFIRMED by its own advisor, it weighs as confirmed. A hostile
         CRITICAL at the line, with no verdict, wins the merge: the confirmed claim
         comes back, and so does the scanner finding, on its own answer (#3734). The group
-        weighs the same with the spoiler as without it (#3839: 25, its heaviest severity;
+        weighs the same with the spoiler as without it (#3839: 175, its heaviest severity;
         covered by the survivor alone it fell from 1,000 to 25, when lines weighed)."""
         ruleless = self.hit(10, end=49, category="authz")
         ruleless["tool_evidence"] = {"tool": "semgrep"}
         mine = (self.at("b.py", "the claim", 10), "CONFIRMED")
         silent = self.report_of({"g2": [mine]}, hits=[ruleless])
-        self.assertEqual(25, silent["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, silent["summary"]["health"]["weighted_defect"])
         spoiler = self.at("b.py", "the spoiler", 10, severity="CRITICAL", title="third",
                           confidence="CERTAIN")
         report = self.report_of({"g2": [mine], "g1": [(spoiler, None)]}, hits=[ruleless])
         self.assertEqual(["the claim", "the scanner's", "the spoiler"],
                          sorted(f["description"] for f in report["findings"]))
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
 
     def test_a_claim_of_the_scanner_findings_category_takes_nothing_from_a_confirmed_pair(self):
         """The review seat's case. A scanner HIGH that names no rule, over lines 300 to
         349, category authz, is a pair with `g2`'s one-line CONFIRMED HIGH of another
-        category, and its own advisor CONFIRMS it: 25 (#3839; 1,250 while lines weighed).
+        category, and its own advisor CONFIRMS it: 175 (#3839; 1,250 while lines weighed).
         `g1` files a CRITICAL authz
         claim at the line and says nothing: three findings, no pair, and the scanner
         finding shares that claim's bucket. Until #3734 nobody was asked about it, and
         with `g1` it weighed nothing: 25. Asked alone, it comes back on its own answer
         and weighs what it does alone. With three findings there is no pair, so it and
-        the claim of the other category are two rows (25 + 25), not one group: the
+        the claim of the other category are two rows (175 + 175), not one group: the
         cell that was added makes the run stricter, never laxer. The silent claim is
         owed its answer."""
         ruleless = self.hit(300, end=349, category="authz")
         ruleless["tool_evidence"] = {"tool": "semgrep"}
         mine = (self.at("b.py", "the claim", 300, category="other"), "CONFIRMED")
         silent = self.report_of({"g2": [mine]}, hits=[ruleless])
-        self.assertEqual(("FAIL", True, 25), (
+        self.assertEqual(("FAIL", True, 175), (
             silent["summary"]["gate"], silent["summary"]["coverage_certified"],
             silent["summary"]["health"]["weighted_defect"]))
         taker = self.at("b.py", "the taker", 300, severity="CRITICAL", title="third",
                         confidence="CERTAIN")
         report = self.report_of({"g2": [mine], "g1": [(taker, None)]}, hits=[ruleless])
         summary = report["summary"]
-        self.assertEqual(50, summary["health"]["weighted_defect"])
+        self.assertEqual(350, summary["health"]["weighted_defect"])
         self.assertEqual(("FAIL", False, None), (
             summary["gate"], summary["coverage_certified"], summary["overall_grade"]))
         self.assertTrue([reason for reason in summary["grade_shortfalls"]
@@ -1741,7 +1741,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         row, = report["findings"]
         self.assertEqual([], [key for key in ("weight_from", "weight_with", "severity_from")
                               if key in row])
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
 
     def test_what_a_reviewer_writes_as_other_lines_is_not_weighed(self):
         """`additional_loci` is the scanner aggregation's field. On a claim it is carried
@@ -1749,7 +1749,7 @@ class TestAMergeGroupIsCountedOnceAtItsHeaviestFinding(_Lines):
         padded = dict(self.at("b.py", "the claim", 10), additional_loci=[
             {"file": "b.py", "line_start": 300, "line_end": 349}])
         report = self.report_of({"g2": [(padded, "CONFIRMED")]})
-        self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
 
     def test_the_gate_and_the_merge_ask_one_question(self):
         """`counts_on_its_own` is what `_partition_gate` filters by: every status,
@@ -1806,7 +1806,7 @@ class TestAnAggregatedFindingCarriesItsWorstHit(_Lines):
                         for line in (10, 300)]
                 report = self.report_of({}, hits=hits)
                 row, = report["findings"]
-                self.assertEqual(25, report["summary"]["health"]["weighted_defect"])
+                self.assertEqual(175, report["summary"]["health"]["weighted_defect"])
                 self.assertEqual(41, report["summary"]["health"]["healthy_code"]["touched_lines"])
                 self.assertEqual([{"file": "b.py", "line_start": 300}
                                   if wide == 10 else
@@ -1824,7 +1824,7 @@ class TestAnAggregatedFindingCarriesItsWorstHit(_Lines):
             shown = [(f["description"], f["location"]["line_start"], f["severity"],
                       f["evidence"]["status"], f["occurrences"]) for f in silent["findings"]]
             self.assertEqual([("the scanner's", 10, "CRITICAL", "tool_confirmed", 2)], shown)
-            self.assertEqual(125, silent["summary"]["health"]["weighted_defect"])   # #3839
+            self.assertEqual(875, silent["summary"]["health"]["weighted_defect"])   # #3839
             for line in (10, 300):
                 for category in ("other", "authz"):     # the hits' own category, and another
                     with self.subTest(low_at=low, claim_at=line, claim_in=category):
@@ -1849,12 +1849,12 @@ class TestAnAggregatedFindingCarriesItsWorstHit(_Lines):
                           ("the scanner's", "CRITICAL", "tool_confirmed", 10, None)],
                          self.spans(report, "the scanner's", "the claim"))
         self.assertEqual(self.judged(silent)[:3], self.judged(report)[:3])
-        self.assertEqual(126, report["summary"]["health"]["weighted_defect"])
+        self.assertEqual(882, report["summary"]["health"]["weighted_defect"])
 
     def test_a_counted_scanner_finding_under_a_claim_still_weighs_as_its_widest_hit(self):
         """A claim at the first hit's line absorbs the scanner finding, and both are
         CONFIRMED, so it stays merged. The group weighs as its heaviest finding: the
-        claim's CRITICAL, 125. (While lines weighed, the scanner finding's HIGH over its
+        claim's CRITICAL, 875. (While lines weighed, the scanner finding's HIGH over its
         40-line hit, 1,000, was the heavier, and the row carried its weight.)"""
         hits = [self.hit(52), self.hit(300, end=339)]
         for category in ("authz", "other"):     # another category, and the hits' own
@@ -1866,7 +1866,7 @@ class TestAnAggregatedFindingCarriesItsWorstHit(_Lines):
                 self.assertEqual(("the claim", "CRITICAL", 52), (
                     row["description"], row["severity"], row["location"]["line_start"]))
                 self.assertNotIn("weight_from", row)
-                self.assertEqual(125, report["summary"]["health"]["weighted_defect"])
+                self.assertEqual(875, report["summary"]["health"]["weighted_defect"])
 
 
 class TestACellCanOnlySplitAMergeGroup(_Lines):

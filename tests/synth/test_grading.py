@@ -499,8 +499,8 @@ class TestHealthScore(unittest.TestCase):
             {"severity": "LOW", "location": {"line_start": 1, "line_end": 1}},
             {"severity": "INFO", "location": {"line_start": 1, "line_end": 100}},
         ]
-        # 25 (HIGH) + 1 (LOW) + 0 (INFO), whatever each spans (#3839).
-        self.assertEqual(grading_mod.weighted_defect(findings), 26)
+        # 175 (HIGH) + 7 (LOW) + 0 (INFO), whatever each spans (#3839).
+        self.assertEqual(grading_mod.weighted_defect(findings), 182)
 
         # 2000 clean LoC against 100 weighted defect -> 2000/2100 of the total.
         self.assertEqual(grading_mod.health_score(2000, 100), 95.24)

@@ -28,9 +28,9 @@ class TestHealthWeightExplanation(unittest.TestCase):
         health = grading_mod.health_stats(1000, [_agentic(sev="HIGH")])
         self.assertEqual(
             render_mod._render_health(health),
-            "**Health:** 97.56 / 100 — 1,000 clean LoC against 25 weighted "
+            "**Health:** 85.11 / 100 — 1,000 clean LoC against 175 weighted "
             "defect; HIGHER IS BETTER, 100 = no gate-eligible weighted defect "
-            "(weights: CRITICAL x125, HIGH x25, MEDIUM x5, LOW x1, INFO x0, each finding "
+            "(weights: CRITICAL x875, HIGH x175, MEDIUM x35, LOW x7, INFO x0, each finding "
             "its severity alone; an advisory once, +10% per extra location, at most +50%). "
             "Gate-eligible findings only; never affects the gate. **Healthy code:** 99.9% of "
             "nonblank lines touched by no finding (coverage by findings, not safety; feeds "
@@ -122,11 +122,11 @@ class TestHealthLetterGrade(unittest.TestCase):
 
         small, large = graded(50), graded(50000)
         self.assertNotEqual(small, large)
-        # 25 (HIGH) weighted defect either way, whatever it spans (#3839).
-        # ... against 50,000 clean lines -> 99.95, band A -- capped at B by the
+        # 175 (HIGH) weighted defect either way, whatever it spans (#3839).
+        # ... against 50,000 clean lines -> 99.65, band A -- capped at B by the
         # confirmed HIGH (#3652), which still keeps the two codebases apart.
         self.assertEqual(large, "B")
-        self.assertEqual(small, "D")   # ... against 50 -> 66.67
+        self.assertEqual(small, "X")   # ... against 50 -> 22.22
         # Not S: S needs ZERO gate-eligible weighted defect, so a confirmed
         # finding of any severity can never reach it however large the codebase.
 
@@ -226,9 +226,10 @@ class TestSeverityCapOverTheBandGrade(unittest.TestCase):
     def test_the_band_grade_stands_when_no_cap_applies(self):
         for label, confirmed, lines, letter in (
                 ("only MEDIUM", [_at_line("AG-001", "MEDIUM")], 50000, "A"),
-                ("band already below the cap", [_at_line("AG-001", "CRITICAL")], 50, "F"),
-                ("band exactly at the CRITICAL cap", [_at_line("AG-001", "CRITICAL")], 200, "D"),
-                ("band exactly at the HIGH cap", [_at_line("AG-001", "HIGH")], 150, "B")):
+                # (#3839: the weights are x7, so are these lines: the same scores.)
+                ("band already below the cap", [_at_line("AG-001", "CRITICAL")], 350, "F"),
+                ("band exactly at the CRITICAL cap", [_at_line("AG-001", "CRITICAL")], 1400, "D"),
+                ("band exactly at the HIGH cap", [_at_line("AG-001", "HIGH")], 1050, "B")):
             with self.subTest(label):
                 r = _graded_report([], confirmed=confirmed, lines=lines)
                 self.assertEqual(letter, r["summary"]["overall_grade"])
