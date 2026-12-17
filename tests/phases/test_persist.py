@@ -1346,6 +1346,12 @@ class TestOnlyARefusedReturnedReplyEarnsARetryNote(unittest.TestCase):
                 shape = persist.envelope_shape(dict(self.entry, targeted_review=odd))
                 self.assertLessEqual(len(shape.encode("utf-8")),
                                      len(persist.widest_envelope_shape().encode("utf-8")))
+        # A list that is not all paths is named by reference, never put back as JSON.
+        for odd, count in (([1, 2], 2), ([None], 1), (["src/a.c", 3], 2)):
+            with self.subTest(not_paths=odd):
+                shape = persist.envelope_shape(dict(self.entry, targeted_review=odd))
+                self.assertIn('"targeted_review": [<the %d path(s) listed under' % count, shape)
+                self.assertNotIn(json.dumps(odd), shape)
 
     def test_the_bound_covers_the_widest_targeted_note(self):
         # The widest a note can be: the longest reason, the largest attempt, and a list
