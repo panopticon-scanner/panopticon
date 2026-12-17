@@ -179,8 +179,9 @@ and `unknown`, so a healthy headless Codex posture is three of five proven.
 
 ### Codex production output-schema compatibility
 
-Codex production replies use four provider-facing projections: review, primary verify, backup
-verify and tool-advisor. Every exposed object is closed and fully required. Review preserves true
+Codex production replies use five provider-facing projections: review, targeted review (a review
+cell handed a `targeted_review` list, which must echo it), primary verify, backup verify and
+tool-advisor. Every exposed object is closed and fully required. Review preserves true
 omission through 64 strict full-finding variants (with nested `anyOf`/`$defs` for location,
 severity-override and CVSS sub-shapes); verify separates primary from backup; and tool-advisor
 exposes exactly the seven fields its prompt requests. An unknown verify stage carries no generation
@@ -195,10 +196,13 @@ of those finite shipped projections. A Codex launch only repeats the target-writ
 published-schema containment check; it does not parse and walk the same shipped schema again for
 every entry (#3272 cut 15).
 
-The once-per-run output-schema proof uses the largest production projection (review), not the toy
-shape. A provider refusal records `refuted`, removes every generation schema before that batch
-launches and leaves fenced JSON plus receipt validation. An unmeasured proof changes nothing. The
-review projection is kept below 64 KiB so complexity cannot silently turn into a per-entry outage.
+The once-per-run output-schema proof uses the largest production projection (targeted review, or
+review on an install without that file), not the toy shape. Its run stamp names the schema file it
+proved and its sha256, so a run resumed after that file changed proves the new one once; a `refuted`
+stamp is never measured again (#3958). A provider refusal records `refuted`, removes every
+generation schema before that batch launches and leaves fenced JSON plus receipt validation. An
+unmeasured proof changes nothing. The review projection is kept below 64 KiB so complexity cannot
+silently turn into a per-entry outage.
 
 Kimi claims all five. They are measured by the family's own probes (#1344): `kimi-shell-surface`
 (the registered shells; every tool name they allow or forbid verified against the installed CLI's
@@ -465,7 +469,7 @@ Four surfaces carry it, and all four are mandatory:
    first batch that carries a schema-stamped `return_json` entry — after `Guards.arm`, so it is
    confined by that batch's own read scope and write allowlist and the settings file its argv names
    has been written, and it goes out under a real cell's `agent`/`enforced`/`model` so it measures
-   the argv a cell will really launch with. Codex uses the largest production projection (review)
+   the argv a cell will really launch with. Codex uses the largest production projection (targeted review)
    for this launch, so a provider change that refuses a real projection is caught before it can
    burn every cell; other families retain the tiny shape. Its `out_file` is deliberately outside the write
    allowlist: a probe that wrote anything would be a probe with a side effect. Before that batch

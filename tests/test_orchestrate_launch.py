@@ -1,6 +1,7 @@
 """Loop launch failure, budget, and output schema tests."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -382,6 +383,135 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         self.assertIn('"findings"', probe["prompt"])
         self.assertIn('"targeted_review":[]', probe["prompt"])
         _assert_the_probe_answer_fits(self, probe)
+
+    # ---- #3958: the stamp names the schema it proved -------------------------
+
+    def _codex_run(self):
+        d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        run_manifest.write_manifest(
+            d, {"run_id": "r" * 8, "host": "codex", "created": "2026-10-30"})
+        run_dir = os.path.join(d, ".panopticon", "runs", "t")
+        os.makedirs(run_dir)
+        runio._write_json(os.path.join(run_dir, runio.HOST_CAPABILITIES), {hosts.CLI_FLAGS: {
+            hosts.OUTPUT_SCHEMA: {"flag": "--output-schema", "advertised": True,
+                                  "detail": "fixture"}}})
+        cell = {
+            "id": "review-app-COD", "delivery": "return_json",
+            "agent": "panopticon-domain-panel", "model": "gpt-5", "enforced": True,
+            "scope": {"files": [], "dirs": [], "reads": []}, "prompt": "p",
+            "output_schema": persist.generation_schema({
+                "out_file": os.path.join(run_dir, "findings-app-COD.json")}),
+        }
+        return d, run_dir, cell
+
+    def _stamp_shape(self, d, **fields):
+        run_manifest.record_artifact_stamp(d, run_manifest.load_manifest(d),
+                                           run_manifest.OUTPUT_SCHEMA_SHAPE, **fields)
+
+    def _shape_stamp(self, d):
+        return run_manifest.artifact_stamp(run_manifest.load_manifest(d),
+                                           run_manifest.OUTPUT_SCHEMA_SHAPE)
+
+    def _prove(self, d, run_dir, cell):
+        runner = self.Schemed(host="codex")
+        verdict = orchestrate.loop_batch.prove_output_schema_shape(
+            run_dir, "codex", runner, [cell], lambda entry: {}, d)
+        return runner, verdict
+
+    def _targeted_identity(self):
+        path = persist.production_probe_schema("codex")
+        with open(path, "rb") as stream:
+            return {"schema": os.path.basename(path),
+                    "schema_sha256": hashlib.sha256(stream.read()).hexdigest()}
+
+    def test_the_stamp_names_the_schema_it_proved(self):
+        d, run_dir, cell = self._codex_run()
+        self._prove(d, run_dir, cell)
+        stamp = self._shape_stamp(d)
+        self.assertEqual(hosts.SHAPE_PROVEN, stamp[hosts.SHAPE])
+        self.assertEqual(self._targeted_identity(),
+                         {k: stamp[k] for k in ("schema", "schema_sha256")})
+
+    def test_a_run_resumed_across_the_upgrade_proves_the_new_schema_once(self):
+        # G2/G3: a stamp from before #3958 names no schema; it proved the base projection.
+        d, run_dir, cell = self._codex_run()
+        self._stamp_shape(d, shape=hosts.SHAPE_PROVEN, shape_detail="old build")
+        runner, verdict = self._prove(d, run_dir, cell)
+        self.assertEqual(1, len(runner.probe_launches()))
+        self.assertEqual(persist.TARGETED_REVIEW_GENERATION_SCHEMA,
+                         os.path.basename(runner.probe_launches()[0]["output_schema"]))
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+        stamp = self._shape_stamp(d)
+        self.assertEqual(self._targeted_identity()["schema_sha256"], stamp["schema_sha256"])
+        self.assertNotEqual("old build", stamp[hosts.SHAPE_DETAIL])
+        # ... and once only: the next batch reads a stamp about this very file.
+        again, verdict = self._prove(d, run_dir, cell)
+        self.assertEqual([], again.probe_launches())
+        self.assertIsNone(verdict)
+
+    def test_a_stamp_for_another_digest_of_the_same_file_is_measured_again(self):
+        d, run_dir, cell = self._codex_run()
+        identity = self._targeted_identity()
+        self._stamp_shape(d, shape=hosts.SHAPE_PROVEN, shape_detail="before",
+                          schema=identity["schema"], schema_sha256="0" * 64)
+        runner, _verdict = self._prove(d, run_dir, cell)
+        self.assertEqual(1, len(runner.probe_launches()))
+        self.assertEqual(identity["schema_sha256"], self._shape_stamp(d)["schema_sha256"])
+
+    def test_a_refuted_stamp_is_never_measured_again_nor_replaced(self):
+        for prior in ({}, {"schema": "review-cell-generation-schema.json",
+                           "schema_sha256": "0" * 64}):
+            with self.subTest(prior=prior):
+                d, run_dir, cell = self._codex_run()
+                self._stamp_shape(d, shape=hosts.SHAPE_REFUTED, shape_detail="refused", **prior)
+                runner, verdict = self._prove(d, run_dir, cell)
+                self.assertEqual([], runner.probe_launches())
+                self.assertIsNone(verdict)
+                self.assertEqual(hosts.SHAPE_REFUTED, self._shape_stamp(d)[hosts.SHAPE])
+
+    def test_the_supersede_predicate_never_lets_a_refuted_stamp_go(self):
+        # #3958, the carve-out's guard: a refuted stamp is never replaced, whatever the
+        # schemas; a stamp is replaced only when it names a different schema identity;
+        # and with no identity on the current side nothing is replaced.
+        superseded = orchestrate.loop_batch.shape_stamp_superseded
+        new = {"schema": "t.json", "schema_sha256": "1" * 64}
+        same = dict(new)
+        other = {"schema": "b.json", "schema_sha256": "2" * 64}
+        for shape in (hosts.SHAPE_PROVEN, hosts.SHAPE_UNMEASURED, hosts.SHAPE_REFUTED):
+            for prior_identity in ({}, same, other, {"schema": "t.json"}):
+                prior = dict(prior_identity, shape=shape, shape_detail="d")
+                with self.subTest(shape=shape, prior=prior_identity):
+                    expected = (shape != hosts.SHAPE_REFUTED
+                                and prior_identity != same)
+                    self.assertEqual(expected, superseded(prior, new))
+                    for none in (None, {}, {"schema": "t.json"}, {"schema_sha256": "1" * 64}):
+                        self.assertFalse(superseded(prior, none))
+        self.assertFalse(superseded(None, new))
+        self.assertFalse(superseded("proven", new))
+        # The predicate as the recorder applies it: a refuted stamp stays refuted.
+        d, _run_dir, _cell = self._codex_run()
+        self._stamp_shape(d, shape=hosts.SHAPE_REFUTED, shape_detail="refused")
+        run_manifest.record_artifact_stamp(
+            d, run_manifest.load_manifest(d), run_manifest.OUTPUT_SCHEMA_SHAPE,
+            replace_if=lambda old: superseded(old, new), shape=hosts.SHAPE_PROVEN, **new)
+        self.assertEqual(hosts.SHAPE_REFUTED, self._shape_stamp(d)[hosts.SHAPE])
+        self.assertNotIn("schema", self._shape_stamp(d))
+
+    def test_a_missing_targeted_file_proves_the_base_projection(self):
+        # G3 SCHEMA-PROBE-MISSING-FALLBACK: an install without the targeted file still
+        # proves the projection every cell without a list is handed.
+        d, run_dir, cell = self._codex_run()
+        with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA",
+                               "absent-targeted-generation-schema.json"):
+            runner, verdict = self._prove(d, run_dir, cell)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+        probe = runner.probe_launches()[0]
+        self.assertEqual("review-cell-generation-schema.json",
+                         os.path.basename(probe["output_schema"]))
+        self.assertNotIn("targeted_review", probe["prompt"])
+        _assert_the_probe_answer_fits(self, probe)
+        self.assertEqual("review-cell-generation-schema.json", self._shape_stamp(d)["schema"])
 
     def test_claude_proves_the_published_review_schema_not_the_toy_schema(self):
         # #3394: Claude production entries carry the broad receipt schema inline. Proving the

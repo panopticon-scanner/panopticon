@@ -77,12 +77,22 @@ GENERATION_SCHEMAS = {
 # projection: the review one plus a required `targeted_review` array. The exact paths
 # and their order stay `accepts`'s check (`findings_contract.echoes_targeted_review`).
 TARGETED_REVIEW_GENERATION_SCHEMA = "review-cell-targeted-generation-schema.json"
+# Every strict projection a Codex entry can be handed. The disclosure and the guides
+# say how many there are; a test holds that word to this count (#3958).
+GENERATION_PROJECTIONS = tuple(GENERATION_SCHEMAS.values()) + (TARGETED_REVIEW_GENERATION_SCHEMA,)
 
 
 def _handed_targets(entry):
-    """Whether this entry carries a non-empty `targeted_review` list (#3954)."""
+    """This entry's `targeted_review` paths, or `()` when it carries none (#3954).
+
+    The list must pass the same rule an echo of it is held to
+    (`findings_contract.targeted_review_paths`): repository paths, no duplicates.
+    A malformed list (`[null]`, `[""]`, `["../a.py"]`) selects no targeted schema
+    and no targeted retry shape -- no reply could echo it and be accepted."""
     targets = entry.get("targeted_review") if isinstance(entry, dict) else None
-    return isinstance(targets, list) and bool(targets)
+    if not isinstance(targets, list):
+        return ()
+    return findings_contract.targeted_review_paths({"targeted_review": targets}) or ()
 
 
 def role_schema(entry):
@@ -125,20 +135,27 @@ def production_probe_schema(host):
 
     Keep the proof on ``launch_schema``, the selection seam used by every entry.
     #3954: a SEC cell handed a `targeted_review` list, so Codex proves the largest
-    projection it can be handed; Claude's receipt schema is the same either way."""
-    return launch_schema({"out_file": "findings-probe-SEC.json",
-                          "targeted_review": ["probe.c"]}, host)
+    projection it can be handed; Claude's receipt schema is the same either way.
+    #3958: an install missing that file proves the base review projection instead,
+    the one every cell without a list is still handed."""
+    targeted = launch_schema({"out_file": "findings-probe-SEC.json",
+                              "targeted_review": ["probe.c"]}, host)
+    if targeted and not os.path.isfile(targeted):
+        return launch_schema({"out_file": "findings-probe-SEC.json"}, host)
+    return targeted
 
 
 # D10 ruling 2: what the retry is told to return, one line per role. The
 # refusal reason says what was wrong; this says what right looks like, in the
 # shape the role's own acceptance checks -- `accepts` below is the authority
 # on each of these, and they are written to match it, not the templates.
+# #3958: review and verify stamps name their `role` too, because every Codex
+# projection with a stamp requires it; the receipt schemas accept it either way.
 ENVELOPE_SHAPES = {
     "scout": '{"domains": [...], "files": [...], "tools": [...]}',
     "setup-scan": "a single JSON object (the setup proposal)",
-    "review-cell": '{"schema_version": 1, "findings": [ ... ], "_panopticon": {"run_id": "...", "group": "...", "domain": "..."}}',
-    "verify-cell": '{"schema_version": 1, "verdicts": [ ... ], "_panopticon": {"run_id": "...", "group": "...", "domain": "...", "stage": "..."}}',
+    "review-cell": '{"schema_version": 1, "findings": [ ... ], "_panopticon": {"run_id": "...", "role": "domain_panel", "group": "...", "domain": "..."}}',
+    "verify-cell": '{"schema_version": 1, "verdicts": [ ... ], "_panopticon": {"run_id": "...", "role": "domain_advisor", "group": "...", "domain": "...", "stage": "..."}}',
     "tool-advisor": '{"schema_version": 1, "finding_id": "...", "verdict": "CONFIRMED|REJECTED|NEEDS_MORE_INFO", "confidence": "...", "reasoning": "...", "explored": [...], "references": [...], "citations": {...}, "judged_loci": [...], "covers": [...]}',
 }
 
@@ -150,7 +167,7 @@ ENVELOPE_SHAPES = {
 TARGETED_SHAPE_CAP = 384
 _TARGETED_REVIEW_SHAPE = (
     '{"schema_version": 1, "findings": [ ... ], "targeted_review": %s, '
-    '"_panopticon": {"run_id": "...", "group": "...", "domain": "..."}}')
+    '"_panopticon": {"run_id": "...", "role": "domain_panel", "group": "...", "domain": "..."}}')
 _TARGETED_REVIEW_REFERENCE = (
     '[<the %d path(s) listed under "Targeted manual security review" above, '
     'in that order>]')
@@ -161,11 +178,11 @@ REASON_CAP = redact.REASON_CAP
 def envelope_shape(entry):
     """The one-line envelope this entry's role is accepted against."""
     role = role_of(entry)
-    if role == "review-cell" and _handed_targets(entry):
-        targets = entry["targeted_review"]
-        listed = (json.dumps(targets, ensure_ascii=True)
-                  if all(isinstance(path, str) for path in targets) else None)
-        if listed is None or len(listed) > TARGETED_SHAPE_CAP:
+    targets = _handed_targets(entry) if role == "review-cell" else ()
+    if targets:
+        # Measured on the escaped bytes the note carries, not on characters.
+        listed = json.dumps(list(targets), ensure_ascii=True)
+        if len(listed.encode("utf-8")) > TARGETED_SHAPE_CAP:
             listed = _TARGETED_REVIEW_REFERENCE % len(targets)
         return _TARGETED_REVIEW_SHAPE % listed
     return ENVELOPE_SHAPES.get(role) or "a single JSON object"

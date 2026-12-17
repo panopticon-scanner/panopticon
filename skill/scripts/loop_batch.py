@@ -11,6 +11,7 @@ A flat module rather than `runners/loop_batch.py`: `runners/*` may not import
 `scripts.phases.*` (tests/test_layout.py rule 3) and every function here
 does. Same shape, and the same reason, as `money.py` and `ledger.py`.
 """
+import hashlib
 import os
 import re
 import stat
@@ -792,6 +793,40 @@ SHAPE_REFUTED_NOTICE = (
     "validates against their receipt schema")
 
 
+# #3958: the shape stamp names the schema file it measured, so a run resumed across a
+# change to that file measures again rather than trusting a verdict about another file.
+SHAPE_SCHEMA, SHAPE_SCHEMA_SHA256 = "schema", "schema_sha256"
+
+
+def _schema_identity(path):
+    """`{schema, schema_sha256}` of the schema file at `path`, or None if unreadable."""
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as stream:
+            digest = hashlib.sha256(stream.read()).hexdigest()
+    except OSError:
+        return None
+    return {SHAPE_SCHEMA: os.path.basename(path), SHAPE_SCHEMA_SHA256: digest}
+
+
+def shape_stamp_superseded(prior, identity):
+    """Whether this run's shape stamp `prior` is about a different schema than `identity`.
+
+    False -- keep the stamp, launch nothing -- when it was REFUTED (a CLI that refused
+    the flag has it off for the run, and no later launch may turn that into proven),
+    when the schema the batch hands cannot be identified, or when the stamp names that
+    same file and digest. A stamp from before #3958 names none, so it differs."""
+    if not isinstance(prior, dict) or not isinstance(identity, dict):
+        return False
+    if prior.get(hosts.SHAPE) == hosts.SHAPE_REFUTED:
+        return False
+    if not identity.get(SHAPE_SCHEMA) or not identity.get(SHAPE_SCHEMA_SHA256):
+        return False
+    return ((prior.get(SHAPE_SCHEMA), prior.get(SHAPE_SCHEMA_SHA256))
+            != (identity[SHAPE_SCHEMA], identity[SHAPE_SCHEMA_SHA256]))
+
+
 def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_root, namespace=None):
     """Spend this run's ONE shape-proof launch, if it is owed (#1732).
 
@@ -805,7 +840,9 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
     ONCE PER RUN, recorded as a monotone stamp in the run's own manifest (#3280 S4;
     host-capabilities.json only displays it): a `paused` run resumed tomorrow reads the stamp and
     launches nothing, and `--reset` -- a new run -- measures again, which is when a CLI upgrade
-    should be re-measured.
+    should be re-measured. ONCE PER SCHEMA within it (#3958): the stamp names the file it proved
+    and its sha256, and a batch that would hand a different one measures again
+    (`shape_stamp_superseded`; a REFUTED stamp is never re-measured).
 
     Owed only when there is something to measure AND something to measure it with: the flag is
     advertised (the `--help` read), the family declares one, no verdict is recorded yet, and this
@@ -824,8 +861,13 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
             or {}).get(hosts.OUTPUT_SCHEMA)
     load = setup.load_setup_manifest if namespace == SETUP_NAMESPACE else run_manifest.load_manifest
     manifest = load(review_root)
-    if not isinstance(fact, dict) or run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE):
-        return None                       # never asked, or already answered
+    if not isinstance(fact, dict):
+        return None                       # never asked
+    production_schema = persist.production_probe_schema(host)
+    identity = _schema_identity(production_schema)
+    prior = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE)
+    if prior and not shape_stamp_superseded(prior, identity):
+        return None                       # already answered, for this schema
     if fact.get("advertised") is not True:
         return None
     if not (getattr(runner, "OUTPUT_SCHEMA_FLAG", ()) or ()):
@@ -835,7 +877,6 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
                      and e.get("output_schema")), None)
     if template is None:
         return None
-    production_schema = persist.production_probe_schema(host)
     # #3954: the targeted review projection requires the echo, so its answer carries one.
     targeted = (os.path.basename(production_schema or "")
                 == persist.TARGETED_REVIEW_GENERATION_SCHEMA)
@@ -848,8 +889,10 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
     verdict = shape_probe.prove(host, runner, entry, env_for(entry))
     fact.update(verdict)
     try:
-        run_manifest.record_artifact_stamp(review_root, manifest, run_manifest.OUTPUT_SCHEMA_SHAPE,
-                                           namespace=namespace, **verdict)
+        run_manifest.record_artifact_stamp(
+            review_root, manifest, run_manifest.OUTPUT_SCHEMA_SHAPE, namespace=namespace,
+            replace_if=lambda old: shape_stamp_superseded(old, identity),
+            **dict(verdict, **(identity or {})))
         runio._write_json(path, body)
     except (OSError, ValueError) as exc:   # noqa: BLE001 -- a lost record costs
         # one repeated launch next invocation; raising costs the run.

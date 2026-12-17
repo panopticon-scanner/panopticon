@@ -14,9 +14,16 @@
   schema is unchanged. Codex's once-per-run schema proof now launches the targeted schema, the
   largest it can be handed. The retry note's stated envelope also named no `targeted_review`, so
   a reply that followed it was refused again. For a cell with a list, it now includes the field
-  with the paths, up to 384 bytes, or a pointer to the prompt's list past that. The retry note's
-  bound (`retry_block_max_bytes`, and so the verify phase's reserve) grows from 3,155 to 3,721
-  bytes.
+  with the paths, up to 384 bytes, or a pointer to the prompt's list past that. A list is a
+  targeted one only if it passes the rule its echo is held to (repository paths, no
+  duplicates): a malformed list selects neither the targeted schema nor the targeted note. The
+  review and verify notes now also name `_panopticon.role`, which the Codex projections
+  require, so a reply that follows a note to the letter passes the schema it was launched under.
+  The retry note's bound (`retry_block_max_bytes`, and so the verify phase's reserve) grows
+  from 3,155 to 3,769 bytes. The schema proof's run stamp now names the schema file it proved
+  and its sha256. A run resumed after that file changed proves the new one once, and a refuted
+  stamp is never measured again. An install missing the targeted file proves the base review
+  projection instead.
 - **A retired model name is recorded when launched, and a refusal says it is retired (#3895).**
   Google retires Gemini 4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers
   requests for it. On agy's API-key route the Carbon roles fall back to `gemini-4-argon-high`.

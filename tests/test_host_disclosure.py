@@ -658,7 +658,7 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
         self.assertEqual(1, len(lines))
         self.assertIn("shape unmeasured until the first batch launches", lines[0])
         self.assertIn("production projections await", lines[0])
-        self.assertIn("largest of four strict generation projections", lines[0])
+        self.assertIn("largest of five strict generation projections", lines[0])
         self.assertIn("persist.write_reply", lines[0])
 
     # ---- #1732: the SHAPE of an advertised flag ---------------------------
@@ -686,7 +686,7 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
         lines = self._shaped(hosts.SHAPE_PROVEN, host="codex")
         self.assertEqual(1, len(lines))
         self.assertIn("production replies are provider-schema-constrained", lines[0])
-        self.assertIn("largest of four strict generation projections", lines[0])
+        self.assertIn("largest of five strict generation projections", lines[0])
         self.assertIn("broad receipt schema", lines[0])
         self.assertIn("persist.write_reply", lines[0])
 

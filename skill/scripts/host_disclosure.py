@@ -370,7 +370,7 @@ def _shape_line(row, host):
     if shape == hosts.SHAPE_PROVEN:
         if host == "codex":
             return [("production replies are provider-schema-constrained on host %r -- %s "
-                     + "advertised and the largest of four strict generation projections "
+                     + "advertised and the largest of five strict generation projections "
                      + "was proven by one launch (%s); persist.write_reply separately "
                      + "validates each returned role against its broad receipt schema")
                     % (host, flag, detail)]
@@ -396,7 +396,7 @@ def _shape_line(row, host):
     if host == "codex":
         return [("production projections await their once-per-run proof on host %r -- %s "
                  + "advertised (shape unmeasured until the first batch launches); the loop "
-                 + "proves the largest of four strict generation projections under that "
+                 + "proves the largest of five strict generation projections under that "
                  + "batch's own guards before launching it, and persist.write_reply "
                  + "separately validates every reply against its broad receipt schema")
                 % (host, flag)]

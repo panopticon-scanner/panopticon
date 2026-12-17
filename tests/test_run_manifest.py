@@ -687,6 +687,33 @@ class TestArtifactStamps(unittest.TestCase):
         self.assertEqual(rm.load_manifest(self.root)[rm.DRIVER_PLAN]["sha256"],
                          "a" * 64)
 
+    def test_only_the_shape_stamp_has_the_replace_carve_out(self):
+        # #3958: `replace_if` exists for the shape stamp alone; the plan and snapshot
+        # stamps stay one-way whatever predicate a caller passes.
+        for key in (rm.DRIVER_PLAN, rm.OUT_FILE_SNAPSHOT):
+            with self.subTest(key=key):
+                rm.record_artifact_stamp(self.root, None, key, sha256="a" * 64)
+                with self.assertRaises(ValueError):
+                    rm.record_artifact_stamp(self.root, None, key, sha256="b" * 64,
+                                             replace_if=lambda prior: True)
+                self.assertEqual("a" * 64, self._stamp(key)["sha256"])
+
+    def test_the_shape_stamp_is_replaced_only_when_the_predicate_says_so(self):
+        rm.record_artifact_stamp(self.root, None, rm.OUTPUT_SCHEMA_SHAPE,
+                                 shape="proven", shape_detail="a", schema="x.json")
+        seen = []
+        rm.record_artifact_stamp(self.root, None, rm.OUTPUT_SCHEMA_SHAPE,
+                                 shape="refuted", shape_detail="b", schema="y.json",
+                                 replace_if=lambda prior: seen.append(prior) or False)
+        self.assertEqual("a", self._stamp(rm.OUTPUT_SCHEMA_SHAPE)["shape_detail"])
+        self.assertEqual("x.json", seen[0]["schema"])
+        rm.record_artifact_stamp(self.root, None, rm.OUTPUT_SCHEMA_SHAPE,
+                                 shape="refuted", shape_detail="b", schema="y.json",
+                                 replace_if=lambda prior: True)
+        self.assertEqual({"shape": "refuted", "shape_detail": "b", "schema": "y.json"},
+                         {k: v for k, v in self._stamp(rm.OUTPUT_SCHEMA_SHAPE).items()
+                          if k != "at"})
+
     def test_both_artifacts_have_their_own_stamp(self):
         # One stamp for both would make the vacuous-verify fallback (the
         # snapshot's legitimate first take at synthesize) read as a deletion.
