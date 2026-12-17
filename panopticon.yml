@@ -776,14 +776,12 @@ groups:
       - skill/scripts/redact.py
       - skill/scripts/findings_contract.py
       - skill/reference/report-schema.json
-      - skill/reference/x0x-report-schema.json
-      - skill/reference/x0x-failure-log-schema.json
-      - skill/reference/strain-report-schema.json
       - skill/reference/findings-envelope-schema.json
       - skill/reference/advisor-verdict-schema.json
       - skill/reference/verdict-bundle-schema.json
       # #3241: provider projections live beside the receipt contracts they narrow.
       - skill/reference/review-cell-generation-schema.json
+      - skill/reference/review-cell-targeted-generation-schema.json
       - skill/reference/tool-advisor-generation-schema.json
       - skill/reference/verify-backup-generation-schema.json
       - skill/reference/verify-primary-generation-schema.json
@@ -818,6 +816,11 @@ groups:
       - skill/scripts/html_report.py
       - skill/scripts/x0x_report.py
       - skill/scripts/strain_report.py
+      # #3954: each report's schemas beside its writer. `Reporting:Core` reached its
+      # 48-file cap with the targeted review projection.
+      - skill/reference/x0x-report-schema.json
+      - skill/reference/x0x-failure-log-schema.json
+      - skill/reference/strain-report-schema.json
       - skill/scripts/report_records.py
       - devtools/file_issues.py
       - devtools/file_fixmes.py

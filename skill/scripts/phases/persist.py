@@ -6,6 +6,7 @@ the SAME acceptance the phase's own done predicate applies, and write the
 entry's out_file atomically. The model never parses JSON, never picks a path,
 never writes a findings file by hand. Refusals write nothing.
 """
+import json
 import os
 import re
 import tempfile
@@ -70,6 +71,18 @@ GENERATION_SCHEMAS = {
     "verify-backup": "verify-backup-generation-schema.json",
     "tool-advisor": "tool-advisor-generation-schema.json",
 }
+# #3954: a review cell handed a `targeted_review` list must echo it, and the closed
+# review projection has no such property, so Codex could never return it. Strict mode
+# needs every property required, so a cell with a list gets this second published
+# projection: the review one plus a required `targeted_review` array. The exact paths
+# and their order stay `accepts`'s check (`findings_contract.echoes_targeted_review`).
+TARGETED_REVIEW_GENERATION_SCHEMA = "review-cell-targeted-generation-schema.json"
+
+
+def _handed_targets(entry):
+    """Whether this entry carries a non-empty `targeted_review` list (#3954)."""
+    targets = entry.get("targeted_review") if isinstance(entry, dict) else None
+    return isinstance(targets, list) and bool(targets)
 
 
 def role_schema(entry):
@@ -95,6 +108,8 @@ def generation_schema(entry):
     else:
         key = role
     name = GENERATION_SCHEMAS.get(key)
+    if key == "review-cell" and _handed_targets(entry):
+        name = TARGETED_REVIEW_GENERATION_SCHEMA
     return os.path.abspath(version.reference_path(name)) if name else None
 
 
@@ -108,8 +123,11 @@ def launch_schema(entry, host):
 def production_probe_schema(host):
     """#3394: Schema a returning production review cell hands this host.
 
-    Keep the proof on ``launch_schema``, the selection seam used by every entry."""
-    return launch_schema({"out_file": "findings-probe-COD.json"}, host)
+    Keep the proof on ``launch_schema``, the selection seam used by every entry.
+    #3954: a SEC cell handed a `targeted_review` list, so Codex proves the largest
+    projection it can be handed; Claude's receipt schema is the same either way."""
+    return launch_schema({"out_file": "findings-probe-SEC.json",
+                          "targeted_review": ["probe.c"]}, host)
 
 
 # D10 ruling 2: what the retry is told to return, one line per role. The
@@ -125,12 +143,40 @@ ENVELOPE_SHAPES = {
 }
 
 
+# #3954: a review cell handed a `targeted_review` list is told to echo it, with the
+# paths, quoted as the prompt's own section quotes them. Past TARGETED_SHAPE_CAP bytes
+# of list the shape points at that section instead, so the retry note stays bounded
+# (`rejected_replies.retry_block_max_bytes`).
+TARGETED_SHAPE_CAP = 384
+_TARGETED_REVIEW_SHAPE = (
+    '{"schema_version": 1, "findings": [ ... ], "targeted_review": %s, '
+    '"_panopticon": {"run_id": "...", "group": "...", "domain": "..."}}')
+_TARGETED_REVIEW_REFERENCE = (
+    '[<the %d path(s) listed under "Targeted manual security review" above, '
+    'in that order>]')
+
 REASON_CAP = redact.REASON_CAP
 
 
 def envelope_shape(entry):
     """The one-line envelope this entry's role is accepted against."""
-    return ENVELOPE_SHAPES.get(role_of(entry)) or "a single JSON object"
+    role = role_of(entry)
+    if role == "review-cell" and _handed_targets(entry):
+        targets = entry["targeted_review"]
+        listed = (json.dumps(targets, ensure_ascii=True)
+                  if all(isinstance(path, str) for path in targets) else None)
+        if listed is None or len(listed) > TARGETED_SHAPE_CAP:
+            listed = _TARGETED_REVIEW_REFERENCE % len(targets)
+        return _TARGETED_REVIEW_SHAPE % listed
+    return ENVELOPE_SHAPES.get(role) or "a single JSON object"
+
+
+def widest_envelope_shape():
+    """The longest shape `envelope_shape` can return, for the retry note's bound."""
+    targeted = [_TARGETED_REVIEW_SHAPE % ("x" * TARGETED_SHAPE_CAP),
+                _TARGETED_REVIEW_SHAPE % (_TARGETED_REVIEW_REFERENCE % (10 ** 20))]
+    shapes = list(ENVELOPE_SHAPES.values()) + ["a single JSON object"] + targeted
+    return max(shapes, key=lambda shape: len(shape.encode("utf-8")))
 
 
 def role_of(entry):

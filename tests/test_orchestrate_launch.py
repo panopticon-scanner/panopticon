@@ -48,6 +48,16 @@ def tearDownModule():
     _readiness_docker_patch.stop()
 
 
+def _assert_the_probe_answer_fits(case, probe):
+    """#3954: the probe asks for one exact answer, and that answer must be one the schema
+    it launches under accepts, so a proven shape is the shape production replies take."""
+    import jsonschema
+    answer = json.loads(probe["prompt"].split(": ", 1)[1])
+    with open(probe["output_schema"], encoding="utf-8") as stream:
+        jsonschema.validate(answer, json.load(stream))
+    case.assertTrue(answer)
+
+
 class _MidBatchFixture:
     Gated = _MidBatchGated
 
@@ -365,12 +375,13 @@ class TestTheOutputSchemaShapeProof(LoopCase):
             run_dir, "codex", runner, [cell], lambda entry: {}, d)
         self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
         probe = runner.probe_launches()[0]
-        self.assertEqual(
-            os.path.basename(persist.generation_schema({
-                "out_file": os.path.join(run_dir, "findings-app-COD.json")})),
-            os.path.basename(probe["output_schema"]),
-        )
+        # #3954: the largest projection Codex can be handed is the targeted review one,
+        # so that is the one proven, with a prompt whose answer it accepts.
+        self.assertEqual("review-cell-targeted-generation-schema.json",
+                         os.path.basename(probe["output_schema"]))
         self.assertIn('"findings"', probe["prompt"])
+        self.assertIn('"targeted_review":[]', probe["prompt"])
+        _assert_the_probe_answer_fits(self, probe)
 
     def test_claude_proves_the_published_review_schema_not_the_toy_schema(self):
         # #3394: Claude production entries carry the broad receipt schema inline. Proving the
@@ -405,6 +416,8 @@ class TestTheOutputSchemaShapeProof(LoopCase):
             schema = json.load(stream)
         self.assertIn("oneOf", schema["properties"]["findings"]["items"])
         self.assertIn('"findings"', probe["prompt"])
+        self.assertEqual(shape_probe.PRODUCTION_PROBE_PROMPT, probe["prompt"])   # #3954: unchanged
+        _assert_the_probe_answer_fits(self, probe)
 
     def test_claude_production_schema_refusal_strips_every_entry_in_this_batch(self):
         d = os.path.realpath(tempfile.mkdtemp())

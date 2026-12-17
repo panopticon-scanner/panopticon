@@ -836,9 +836,13 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
     if template is None:
         return None
     production_schema = persist.production_probe_schema(host)
+    # #3954: the targeted review projection requires the echo, so its answer carries one.
+    targeted = (os.path.basename(production_schema or "")
+                == persist.TARGETED_REVIEW_GENERATION_SCHEMA)
     entry = shape_probe.probe_entry(
         template, run_dir, schema=production_schema,
-        prompt=(shape_probe.PRODUCTION_PROBE_PROMPT if production_schema else None))
+        prompt=((shape_probe.PRODUCTION_TARGETED_PROBE_PROMPT if targeted
+                 else shape_probe.PRODUCTION_PROBE_PROMPT) if production_schema else None))
     if entry is None:
         return None                       # the probe schema is not published
     verdict = shape_probe.prove(host, runner, entry, env_for(entry))

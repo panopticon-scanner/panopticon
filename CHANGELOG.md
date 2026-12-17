@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A Codex security cell handed a `targeted_review` list can return it (#3954).** A SEC
+  review cell handed files Semgrep could not parse must echo that list, and its reply is
+  refused without it. Codex is given the review cell's generation schema as a strict
+  `--output-schema`, and that schema was closed with no `targeted_review` property. So a Codex
+  reviewer could never echo the list, every attempt was refused, and the run ended with the
+  cell exhausted. A cell handed a list now gets a second published schema,
+  `review-cell-targeted-generation-schema.json`: the same projection plus a required
+  `targeted_review` array. The receipt check in `persist` still decides whether the paths and
+  their order match. A cell handed no list keeps today's schema, byte for byte, and Claude's
+  schema is unchanged. Codex's once-per-run schema proof now launches the targeted schema, the
+  largest it can be handed. The retry note's stated envelope also named no `targeted_review`, so
+  a reply that followed it was refused again. For a cell with a list, it now includes the field
+  with the paths, up to 384 bytes, or a pointer to the prompt's list past that. The retry note's
+  bound (`retry_block_max_bytes`, and so the verify phase's reserve) grows from 3,155 to 3,721
+  bytes.
 - **A retired model name is recorded when launched, and a refusal says it is retired (#3895).**
   Google retires Gemini 4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers
   requests for it. On agy's API-key route the Carbon roles fall back to `gemini-4-argon-high`.

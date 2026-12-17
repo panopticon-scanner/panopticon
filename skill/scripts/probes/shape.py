@@ -66,6 +66,12 @@ PRODUCTION_PROBE_PROMPT = (
     '{"schema_version":1,"findings":[],"_panopticon":'
     '{"run_id":"probe","role":"domain_panel","domain":"COD","group":"probe"}}'
 )
+# #3954: the same answer for the targeted review projection, which requires the echo.
+PRODUCTION_TARGETED_PROBE_PROMPT = (
+    'Reply with exactly this JSON object and nothing else: '
+    '{"schema_version":1,"findings":[],"targeted_review":[],"_panopticon":'
+    '{"run_id":"probe","role":"domain_panel","domain":"SEC","group":"probe"}}'
+)
 # One turn and thirty seconds. The measurement is about the ARGV: a CLI that
 # accepted it has said so by the time it starts its first turn, and a model
 # that wants longer than this has already answered the question.
