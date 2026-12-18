@@ -368,9 +368,13 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         self.assertEqual(self._published_bytes("review-cell-generation-schema.json"),
                          self._bytes(base["output_schema"]))
         self.assertEqual(shape_probe.PRODUCTION_PROBE_PROMPT, base["prompt"])
-        self.assertEqual(self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA),
-                         self._bytes(aimed["output_schema"]))
-        self.assertIn('"targeted_review":[]', aimed["prompt"])
+        # #3961: the proof launches the targeted projection pinned to the probe's own list,
+        # and its answer echoes that list; the stamp's digest is of those pinned bytes.
+        self.assertEqual(self._pinned(persist.PROBE_TARGETS),
+                         json.loads(self._bytes(aimed["output_schema"])))
+        self.assertIn('"targeted_review":["probe.c"]', aimed["prompt"])
+        self.assertEqual(hashlib.sha256(self._bytes(aimed["output_schema"])).hexdigest(),
+                         self._shape_stamp(d, targeted=True)["schema_sha256"])
         for probe in probes:
             self.assertIn('"findings"', probe["prompt"])
             _assert_the_probe_answer_fits(self, probe)
@@ -400,15 +404,15 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         }
         return d, run_dir, cell
 
-    def _targeted_cell(self, run_dir):
-        out_file = os.path.join(run_dir, "findings-app-SEC.json")
+    def _targeted_cell(self, run_dir, targets=("src/a.c",), group="app"):
+        out_file = os.path.join(run_dir, "findings-%s-SEC.json" % group)
         return {
-            "id": "review-app-SEC", "delivery": "return_json",
+            "id": "review-%s-SEC" % group, "delivery": "return_json",
             "agent": "panopticon-domain-panel", "model": "gpt-5", "enforced": True,
             "scope": {"files": [], "dirs": [], "reads": []}, "prompt": "p",
-            "targeted_review": ["src/a.c"],
+            "targeted_review": list(targets),
             "output_schema": persist.generation_schema(
-                {"out_file": out_file, "targeted_review": ["src/a.c"]}),
+                {"out_file": out_file, "targeted_review": list(targets)}),
         }
 
     @staticmethod
@@ -418,6 +422,10 @@ class TestTheOutputSchemaShapeProof(LoopCase):
 
     def _published_bytes(self, name):
         return self._bytes(version.reference_path(name))
+
+    def _pinned(self, paths):
+        template = json.loads(self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA))
+        return persist.pinned_targeted_schema(template, paths)
 
     def _stamp_shape(self, d, targeted=False, **fields):
         key = (run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED if targeted
@@ -499,9 +507,68 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         self.assertEqual(hosts.SHAPE_REFUTED, self._shape_stamp(d)[hosts.SHAPE])
         self.assertEqual(hosts.SHAPE_PROVEN, self._shape_stamp(d, targeted=True)[hosts.SHAPE])
         self.assertNotIn("output_schema", cell)                  # ordinary: no flag
-        self.assertEqual(self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA),
-                         self._bytes(targeted["output_schema"]))  # targeted: keeps it
+        self.assertEqual(self._pinned(["src/a.c"]),                 # targeted: keeps it,
+                         json.loads(self._bytes(targeted["output_schema"])))  # pinned
         self.assertIn("REFUSED", err.getvalue())
+
+    def test_each_targeted_cell_is_handed_the_projection_pinned_to_its_own_list(self):
+        # #3961: one proof for the targeted shape; each cell launches its own pinned copy.
+        d, run_dir, cell = self._codex_run()
+        one = self._targeted_cell(run_dir, ["src/a.c"], group="app")
+        two = self._targeted_cell(run_dir, ["lib/b.c", "lib/c.c"], group="lib")
+        runner, verdict = self._prove(d, run_dir, cell, one, two)
+        self.assertEqual(2, len(runner.probe_launches()))        # base + targeted, once each
+        for entry, targets in ((one, ["src/a.c"]), (two, ["lib/b.c", "lib/c.c"])):
+            path = entry["output_schema"]
+            self.assertEqual(runners_schema.admitted_snapshot(path), path)
+            self.assertEqual(self._pinned(targets), json.loads(self._bytes(path)))
+        self.assertNotEqual(one["output_schema"], two["output_schema"])
+        self.assertEqual(self._published_bytes("review-cell-generation-schema.json"),
+                         self._bytes(cell["output_schema"]))     # no list: the base, unpinned
+
+    def test_a_cell_whose_pinned_copy_cannot_be_stored_launches_without_the_flag(self):
+        d, run_dir, cell = self._codex_run()
+        one = self._targeted_cell(run_dir, ["src/a.c"], group="app")
+        two = self._targeted_cell(run_dir, ["lib/b.c"], group="lib")
+        real = runners_schema.store_snapshot
+
+        def store(data):
+            return None if b"lib/b.c" in data else real(data)
+        err = io.StringIO()
+        with mock.patch.object(runners_schema, "store_snapshot", side_effect=store), \
+                contextlib.redirect_stderr(err):
+            self._prove(d, run_dir, cell, one, two)
+        self.assertNotIn("output_schema", two)
+        self.assertEqual(self._pinned(["src/a.c"]), json.loads(self._bytes(one["output_schema"])))
+        self.assertIn("could not be snapshotted", err.getvalue())
+        stamp = run_manifest.artifact_stamp(run_manifest.load_manifest(d),
+                                            run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
+        self.assertEqual(persist.TARGETED_REVIEW_GENERATION_SCHEMA, stamp["schema"])
+
+    def test_a_proof_that_cannot_be_pinned_takes_the_flag_off_every_targeted_cell(self):
+        d, run_dir, cell = self._codex_run()
+        one = self._targeted_cell(run_dir, ["src/a.c"])
+        real = runners_schema.store_snapshot
+
+        def store(data):
+            return None if b"probe.c" in data else real(data)
+        with mock.patch.object(runners_schema, "store_snapshot", side_effect=store), \
+                contextlib.redirect_stderr(io.StringIO()):
+            runner, _verdict = self._prove(d, run_dir, cell, one)
+        self.assertNotIn("output_schema", one)
+        self.assertEqual(1, len(runner.probe_launches()))        # the base proof only
+        self.assertIsNone(self._shape_stamp(d, targeted=True))
+
+    def test_a_targeted_stamp_from_before_the_pin_is_measured_again(self):
+        # A #3958 stamp hashed the unpinned file; the pinned bytes are a different schema.
+        d, run_dir, cell = self._codex_run()
+        template = self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA)
+        self._stamp_shape(d, targeted=True, shape=hosts.SHAPE_PROVEN, shape_detail="unpinned",
+                          schema=persist.TARGETED_REVIEW_GENERATION_SCHEMA,
+                          schema_sha256=hashlib.sha256(template).hexdigest())
+        runner, _verdict = self._prove(d, run_dir, self._targeted_cell(run_dir))
+        self.assertEqual(1, len(runner.probe_launches()))
+        self.assertNotEqual("unpinned", self._shape_stamp(d, targeted=True)[hosts.SHAPE_DETAIL])
 
     def test_the_stamp_digest_is_the_bytes_the_provider_read(self):
         # #3958 T4a: the published file is replaced at the launch seam. The provider reads

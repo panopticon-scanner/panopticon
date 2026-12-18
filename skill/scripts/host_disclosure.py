@@ -437,14 +437,19 @@ def _snapshot_caveat(refused, flag):
             % (refused, flag))
 
 
+# #3961: how the per-cell pinned projection is proven -- once, not per list.
+_PINNED = ("pinned to one probe path; each cell is handed that projection pinned to its own "
+           "list (exactly those paths, that many), which rides on this one proof")
+
+
 def _targeted_clause(sub, flag):
     """`(constrained, clause)` for the targeted review projection's own verdict."""
     sub = sub if isinstance(sub, dict) else {}
     state, detail = sub.get(hosts.SHAPE), sub.get(hosts.SHAPE_DETAIL) or "no detail recorded"
     named = sub.get("schema") or "a schema this stamp does not name"
     if state == hosts.SHAPE_PROVEN:
-        return True, ("the targeted review projection (%s) was proven by its own launch (%s)"
-                      % (named, detail))
+        return True, ("the targeted review projection (%s) was proven by its own launch (%s), "
+                      "%s" % (named, detail, _PINNED))
     if state == hosts.SHAPE_REFUTED:
         return False, ("the targeted review projection (%s) was REFUTED by its own launch (%s), "
                        "so a cell handed a targeted_review list launches without %s"
