@@ -215,10 +215,13 @@ answer a one-path list with `[]` on every attempt. The loop therefore hands each
 snapshot of that projection pinned to its own list: `minItems` = `maxItems` = the number of paths,
 and each item one of them (`persist.pinned_targeted_schema`). The provider then refuses an empty,
 short, long or foreign echo. The strict subset has no positional `prefixItems`, so order and
-duplicates stay with the receipt check. Past 250 paths, or 15,000 characters of paths, only the
-count is pinned. The targeted shape is proven once per run, on the projection pinned to the
-probe's own path (`probe.c`), and its stamp names the sha256 of those pinned bytes. Each cell's
-pinned list rides on that one proof, which differs from it only in the count and the path values.
+duplicates stay with the receipt check. Past 250 paths, or 15,000 characters of path text as
+stored (JSON-escaped, so a non-ASCII character counts six), only the count is pinned, and so it is
+when the pinned copy would exceed 64 KiB. The targeted shape is proven once per run, on the
+projection pinned to the probe's own path (`probe.c`); its stamp names the sha256 of those pinned
+bytes and is marked `pinned`. Each cell's pinned list rides on that one proof, which differs from
+it only in the count and the path values. The disclosure claims the pin only from a stamp so
+marked: a run resumed with a stamp from before the pin keeps it until a batch hands a list again.
 A cell whose pinned copy cannot be stored launches without the flag and is recorded as such
 (#3961). A Codex `turn.failed` event whose error carries `invalid_json_schema` is a refusal, not
 an accepted argv. An unmeasured proof changes nothing. The review projection is kept below 64 KiB so

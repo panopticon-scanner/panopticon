@@ -940,8 +940,10 @@ def _hand_snapshot(schema, hands, targeted=False):
             refused.append(entry)
         else:
             entry["output_schema"] = handed[0]
-    return (snapshot, {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest},
-            _drop_flag(schema, refused))
+    identity = {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest}
+    if targeted:
+        identity[hosts.SHAPE_PINNED] = True   # #3961 review: what the disclosure may claim
+    return snapshot, identity, _drop_flag(schema, refused)
 
 
 def _snapshot_template(snapshot):
@@ -955,12 +957,19 @@ def _snapshot_template(snapshot):
 
 
 def _store_pinned(template, paths):
-    """`template` pinned to `paths`, stored as its own snapshot: `(path, sha256)`, or None."""
-    pinned = persist.pinned_targeted_schema(template, paths)
-    if pinned is None:
-        return None
-    return runners_schema.store_snapshot(
-        json.dumps(pinned, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+    """`template` pinned to `paths`, stored as its own snapshot: `(path, sha256)`, or None.
+
+    #3961 review: escaped, the path values can outgrow INLINE_SCHEMA_MAX even inside the
+    enum-text limit (a `\\uXXXX` is six bytes). Then only the count is pinned, rather than
+    the cell losing the constraint outright."""
+    for values in (True, False):
+        pinned = persist.pinned_targeted_schema(template, paths, values=values)
+        if pinned is None:
+            return None
+        data = json.dumps(pinned, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        if len(data) <= runners_schema.INLINE_SCHEMA_MAX:
+            return runners_schema.store_snapshot(data)
+    return None
 
 
 def _drop_flag(schema, entries):
