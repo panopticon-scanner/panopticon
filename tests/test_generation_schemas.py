@@ -475,6 +475,22 @@ def test_past_the_large_enum_limits_only_the_count_is_pinned():
         "properties"]["targeted_review"]["items"]
 
 
+def test_the_enum_text_limit_counts_the_escaped_text_that_is_stored():
+    # #3961 review: a non-ASCII path is stored as \\uXXXX escapes, six bytes a character.
+    paths = ["d%d/" % i + "/".join(["\u00e9" * 99] * 4) for i in range(7)]
+    assert len(json.dumps(paths, ensure_ascii=False)) <= persist.PIN_MAX_ENUM_TEXT
+    assert len(json.dumps(paths)) > persist.PIN_MAX_ENUM_TEXT
+    assert "enum" not in _pinned(paths)["properties"]["targeted_review"]["items"]
+    assert "enum" in _pinned(paths[:1])["properties"]["targeted_review"]["items"]
+
+
+def test_values_false_pins_the_count_alone():
+    echo = persist.pinned_targeted_schema(_load(TARGETED), ["src/a.c"], values=False)[
+        "properties"]["targeted_review"]
+    assert (echo["minItems"], echo["maxItems"]) == (1, 1)
+    assert echo["items"] == _load(TARGETED)["properties"]["targeted_review"]["items"]
+
+
 def test_a_list_no_echo_could_match_pins_nothing():
     for targets in ([], ["src/a.c", "src/a.c"], [""], ["../a.c"], [None]):
         assert _pinned(targets) is None, targets

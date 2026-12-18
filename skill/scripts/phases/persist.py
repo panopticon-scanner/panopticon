@@ -104,14 +104,15 @@ def handed_targets(entry):
     return findings_contract.targeted_review_paths({"targeted_review": targets}) or ()
 
 
-def pinned_targeted_schema(template, paths):
+def pinned_targeted_schema(template, paths, values=True):
     """The targeted review projection `template` pinned to one cell's `paths`, or None (#3961).
 
     Only `properties.targeted_review` changes: `minItems` = `maxItems` = the number of
     paths, and each item one of them. So `[]`, a shorter or longer list, or a path the
     cell was not handed is refused by the provider, not after the reply. None when the
     list fails the echo rule (`findings_contract.targeted_review_paths`) or the template
-    has no `targeted_review` property to pin."""
+    has no `targeted_review` property to pin. `values=False` pins the count alone, as
+    the limits below do; the loop asks for it when the pinned copy would not fit."""
     paths = findings_contract.targeted_review_paths({"targeted_review": list(paths or ())})
     if not paths or not isinstance(template, dict):
         return None
@@ -119,8 +120,9 @@ def pinned_targeted_schema(template, paths):
     if not isinstance(props, dict) or not isinstance(props.get("targeted_review"), dict):
         return None
     echo = dict(props["targeted_review"], minItems=len(paths), maxItems=len(paths))
-    if (len(paths) <= PIN_MAX_PATHS
-            and len(json.dumps(list(paths), ensure_ascii=False)) <= PIN_MAX_ENUM_TEXT):
+    # Measured as stored: escaped (#3961 review), never shorter than the characters.
+    if (values and len(paths) <= PIN_MAX_PATHS
+            and len(json.dumps(list(paths), ensure_ascii=True)) <= PIN_MAX_ENUM_TEXT):
         echo["items"] = {"type": "string", "enum": list(paths)}
     return dict(template, properties=dict(props, targeted_review=echo))
 

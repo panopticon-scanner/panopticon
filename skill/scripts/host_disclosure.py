@@ -448,8 +448,13 @@ def _targeted_clause(sub, flag):
     state, detail = sub.get(hosts.SHAPE), sub.get(hosts.SHAPE_DETAIL) or "no detail recorded"
     named = sub.get("schema") or "a schema this stamp does not name"
     if state == hosts.SHAPE_PROVEN:
+        if sub.get(hosts.SHAPE_PINNED) is True:
+            return True, ("the targeted review projection (%s) was proven by its own launch "
+                          "(%s), %s" % (named, detail, _PINNED))
+        # #3961 review: a stamp from before the pin proved the unpinned file, and a resumed
+        # run whose later batches hand no list never re-proves it -- so no pin is claimed.
         return True, ("the targeted review projection (%s) was proven by its own launch (%s), "
-                      "%s" % (named, detail, _PINNED))
+                      "unpinned" % (named, detail))
     if state == hosts.SHAPE_REFUTED:
         return False, ("the targeted review projection (%s) was REFUTED by its own launch (%s), "
                        "so a cell handed a targeted_review list launches without %s"

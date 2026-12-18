@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured
+  on the escaped text that is stored, so non-ASCII paths no longer slip past it. A pinned copy
+  that would exceed the 64 KiB snapshot cap pins the count only, so the cell keeps a
+  constraint instead of losing the flag. The targeted proof's stamp is now marked `pinned`.
+  The host disclosure claims the pin only from a stamp so marked. A run resumed with a stamp
+  from before #3961, whose later batches hand no list, now reads "unpinned".
+
 - **A Codex cell handed a `targeted_review` list can no longer echo it empty (#3961).** The
   targeted schema from #3954 only required `targeted_review` to be an array. So Codex answered
   a one-path list with `"findings": [], "targeted_review": []` on all three attempts, `persist`
