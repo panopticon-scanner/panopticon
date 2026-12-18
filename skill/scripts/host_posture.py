@@ -7,6 +7,7 @@ from scripts.runners import outage
 import scripts.host_disclosure as host_disclosure
 import scripts.host_probes as host_probes
 import scripts.probes.common as probes_common
+import scripts.runners.agy_home as agy_home
 import scripts.run_manifest as run_manifest
 import scripts.phases.persist as persist
 import scripts.phases.runio as runio
@@ -268,6 +269,9 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     refusal = _surface_refusal((shadow, surface), manifest)
     if refusal:
         return refusal
+    refusal = _unpinned_series_refusal(host, fresh, manifest)
+    if refusal:
+        return refusal
     # A namespace that is not a run is RECORDED, never compared (fix round 1,
     # F2). Everything the drift refusal says is about one run -- "entries
     # already dispatched were built under the previous posture", and the remedy
@@ -518,6 +522,49 @@ _REFUSAL_REASON = {
 _REFUSAL_FALLBACK = "The reviewed tree supplies part of the reviewer."
 _REFUSAL_REMEDY = ("Remove the file(s), or re-run with --allow-unenforced to "
                    "proceed with enforcement explicitly refuted.")
+
+
+# #3962 (owner-approved): the refusal for an agy series with no pinned tool vocabulary.
+UNPINNED_SERIES_REFUSAL = (
+    "refusing to run: tool_policy_enforced is unknown on host 'agy' -- %s. Panopticon has "
+    "not pinned the tool names this agy series offers, so its reviewers would run without "
+    "a proven tool restriction (#3962). Pin the series in "
+    "runners.agy_home.TOOL_VOCABULARY from a capture (`cd skill && python3 -m "
+    "scripts.probes.agy_capture` records the names), or re-run with "
+    "--allow-unenforced to accept the unproven tool policy explicitly (it is recorded in "
+    "unenforced-ack.json).")
+# #3962: and for an agy below its series' floor, whose remedy is an upgrade.
+BELOW_FLOOR_REFUSAL = (
+    "refusing to run: tool_policy_enforced is unknown on host 'agy' -- %s. Upgrade agy to "
+    "%s or later (#3962), or re-run with --allow-unenforced to accept the unproven tool "
+    "policy explicitly (it is recorded in unenforced-ack.json).")
+
+
+def _unpinned_series_refusal(host, fresh, manifest):
+    """#3962: an agy run stops when its CLI's release series has no pinned tool
+    vocabulary, unless --allow-unenforced is given.
+
+    The vocabulary is the only evidence that the registered shells name tools this agy
+    has; without it `tool_policy_enforced` is UNKNOWN, and a fresh run used to go ahead
+    on a warning. A resume across a series change was already refused as posture drift;
+    this makes the fresh run agree. Keyed on agy's own probe's recorded reason
+    (`agy_home.vocabulary_gap`), never on the capability alone: an UNKNOWN for any
+    other reason, and a REFUTED on a machine without `driver setup`, are unchanged.
+    Evaluated on every invocation, like `_surface_refusal`, so a run accepted with the
+    flag resumes under it."""
+    if host != "agy" or (manifest.get("flags") or {}).get("allow_unenforced"):
+        return None
+    rows = fresh.get("capabilities") if isinstance(fresh, dict) else None
+    row = rows.get(hosts.TOOL_POLICY_ENFORCED) if isinstance(rows, dict) else None
+    gap = agy_home.vocabulary_gap(row)
+    if gap is None:
+        return None
+    detail = (row or {}).get("detail")
+    if gap == agy_home.BELOW_FLOOR:
+        floors = ", ".join("%s.%d" % (series, patch)
+                           for series, patch in sorted(agy_home.VOCABULARY_MIN_PATCH.items()))
+        return BELOW_FLOOR_REFUSAL % (detail, floors)
+    return UNPINNED_SERIES_REFUSAL % detail
 
 
 def _surface_refusal(results, manifest):

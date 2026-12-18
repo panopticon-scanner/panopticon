@@ -269,6 +269,26 @@ model, so it changes none of this. If
 a future envelope reports a model that differs from the bound one, the driver says so on stderr
 (#3550).
 
+**An agy series with no pinned tool vocabulary stops the run (#3962).** `agy-shell-surface`
+proves `tool_policy_enforced` only for a release series `runners.agy_home.TOOL_VOCABULARY` pins,
+and only from that series' floor in `VOCABULARY_MIN_PATCH`: "1.5" from 1.5.27, where a hook's
+deny is honoured headless on every tool. Below the floor, or on a series with no entry, the probe
+reports unknown and says why, and a run on host agy stops before anything dispatches, unless
+`--allow-unenforced` is given; then it runs and `unenforced-ack.json` records the unpinned series
+with the probe's sentence. Any other unknown, and the refuted state of a machine that has not run
+`driver setup`, are unchanged. The guard hook itself is an allowlist (`read_file`, `grep_search`,
+`find_by_name`, `list_dir`, `finish`, `write_file`), so a tool a new agy adds is denied whatever
+the vocabulary pins. To pin a new series, the owner runs `cd skill && python3 -m
+scripts.probes.agy_capture` once on it, from a panopticon checkout: it prints the version and
+every tool name the installed agy asks a deny-everything hook about, and that capture is the
+entry's recorded source. Its turn runs under `toolPermission: "strict"` with deny rules over every
+documented action. It stops before the turn unless the armed hook answers its self-test and
+agy's turn-free `/hooks`, `/config` and `/permissions` show the hook and those settings, and it ends
+with a post-check that its workspace is unchanged and the turn loaded the hook.
+On agy 1.5.25 and later, a user `PreToolUse` hook that errors or times out fails open (agy's
+CHANGELOG, 1.5.25): the guard hook answers every input it can read with a decision, and it is
+launched with a 30-second timeout.
+
 **agy keeps the operator's HOME and takes its configuration from `--gemini_dir` (#3613).** Since
 agy's 2026-11-13 self-update its consumer sign-in lives only in the macOS login Keychain, which a
 child finds through its HOME (#3605). So the HOME is the operator's, agy reads its own sign-in, and

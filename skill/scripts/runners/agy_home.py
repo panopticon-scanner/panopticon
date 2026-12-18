@@ -56,6 +56,36 @@ TOOL_VOCABULARY = {
     }),
 }
 
+# #3962: the first patch of a series whose pinned vocabulary proves anything. From
+# 1.5.27 a PreToolUse hook's `deny` is honoured headless on every tool (agy CHANGELOG,
+# 1.5.27), so the "1.5" pin vouches for the guard from there. A series without a floor
+# here is proven from its first patch.
+VOCABULARY_MIN_PATCH = {"1.5": 27}
+
+# #3962: the two reasons agy's own probe gives for an unproven tool policy that a fresh run
+# stops on (`host_posture._unpinned_series_refusal`), each a fixed prefix its sentence
+# starts with. Accepted with --allow-unenforced, the gap is recorded
+# (`requests.require_unenforced_ack`).
+UNPINNED_MARKER = "agy tool vocabulary unpinned: "
+BELOW_FLOOR_MARKER = "agy below its tool vocabulary floor: "
+UNPINNED = "unpinned"
+BELOW_FLOOR = "below_floor"
+_GAP_MARKERS = ((UNPINNED, UNPINNED_MARKER), (BELOW_FLOOR, BELOW_FLOOR_MARKER))
+
+
+def vocabulary_gap(row):
+    """UNPINNED or BELOW_FLOOR when a recorded `tool_policy_enforced` row is UNKNOWN for
+    that reason, as agy's own registry-mapped probe recorded it, else None. Keyed on the
+    probe's fixed marker, which its sentence starts with (`host_probes.run_probes` puts
+    the registry-mapped probe's sentence first)."""
+    spec = hosts.spec("agy")
+    probe = (spec.probes or {}).get(hosts.TOOL_POLICY_ENFORCED) if spec else None
+    if not (isinstance(row, dict) and probe and row.get("state") == hosts.UNKNOWN
+            and row.get("by") == probe and isinstance(row.get("detail"), str)):
+        return None
+    return next((gap for gap, marker in _GAP_MARKERS if row["detail"].startswith(marker)), None)
+
+
 HOOK_MATCHER = "*"
 HOOK_TIMEOUT_SECONDS = 30
 
