@@ -1119,8 +1119,10 @@ class TestAPinVouchesOnlyFromItsFloor(unittest.TestCase):
             with self.subTest(version=version):
                 state, by, detail = self._probe(version)
                 self.assertEqual((hosts.UNKNOWN, agy_probes.AGY_SHELL_SURFACE), (state, by))
-                self.assertIn("below 1.5.27", detail)
-                self.assertTrue(agy_home.unpinned_series(
+                self.assertTrue(detail.startswith(agy_home.BELOW_FLOOR_MARKER))
+                self.assertIn("pinned from 1.5.27", detail)
+                self.assertNotIn("no pinned tool vocabulary", detail)
+                self.assertEqual(agy_home.BELOW_FLOOR, agy_home.vocabulary_gap(
                     {"state": state, "by": by, "detail": detail}))
 
     def test_an_unpinned_series_is_unknown_and_recognised_as_unpinned(self):
@@ -1128,27 +1130,34 @@ class TestAPinVouchesOnlyFromItsFloor(unittest.TestCase):
             with self.subTest(version=version):
                 state, by, detail = self._probe(version)
                 self.assertEqual(hosts.UNKNOWN, state)
-                self.assertTrue(agy_home.unpinned_series(
+                self.assertTrue(detail.startswith(agy_home.UNPINNED_MARKER))
+                self.assertEqual(agy_home.UNPINNED, agy_home.vocabulary_gap(
                     {"state": state, "by": by, "detail": detail}))
 
-    def test_only_agys_own_probe_saying_so_counts(self):
-        detail = "series '1.6' " + agy_home.UNPINNED_VOCABULARY
+    def test_only_agys_own_probe_saying_so_at_the_start_counts(self):
+        detail = agy_home.UNPINNED_MARKER + "series '1.6'"
         for row in ({"state": hosts.REFUTED, "by": agy_probes.AGY_SHELL_SURFACE, "detail": detail},
                     {"state": hosts.UNKNOWN, "by": "shadow-shell-scan", "detail": detail},
                     {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
                      "detail": "invocation of `agy agents` failed"},
+                    # the marker in the middle of someone else's sentence is not the probe's
+                    {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
+                     "detail": "x; " + detail},
+                    {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE, "detail": 7},
                     None, "unknown", []):
             with self.subTest(row=row):
-                self.assertFalse(agy_home.unpinned_series(row))
+                self.assertIsNone(agy_home.vocabulary_gap(row))
 
 
 class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
     """#3962 item 2 (decided): an agy run stops when its series has no pinned
-    vocabulary, unless --allow-unenforced is given; any other UNKNOWN is unchanged."""
+    vocabulary, or it is below its floor, unless --allow-unenforced is given; any other
+    UNKNOWN is unchanged."""
 
     UNPINNED = {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
-                "detail": "`agy --version` reported '1.6.0' (series '1.6' %s)"
-                          % agy_home.UNPINNED_VOCABULARY}
+                "detail": agy_home.UNPINNED_MARKER + "`agy --version` reported '1.6.0'"}
+    BELOW = {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
+             "detail": agy_home.BELOW_FLOOR_MARKER + "`agy --version` reported '1.5.26'"}
 
     @staticmethod
     def _refusal(host, row, allow=False):
@@ -1164,8 +1173,16 @@ class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
         self.assertIn("cd skill && python3 -m scripts.probes.agy_capture", refusal)
         self.assertIn("--allow-unenforced", refusal)
 
+    def test_below_the_floor_the_remedy_is_an_upgrade(self):
+        refusal = self._refusal("agy", self.BELOW)
+        self.assertIn("Upgrade agy to 1.5.27 or later", refusal)
+        self.assertIn("--allow-unenforced", refusal)
+        self.assertNotIn("agy_capture", refusal)
+
     def test_the_flag_lets_it_run(self):
-        self.assertIsNone(self._refusal("agy", self.UNPINNED, allow=True))
+        for row in (self.UNPINNED, self.BELOW):
+            with self.subTest(row=row["detail"]):
+                self.assertIsNone(self._refusal("agy", row, allow=True))
 
     def test_nothing_else_stops(self):
         for host, row in (
@@ -1181,19 +1198,34 @@ class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
 
 
 class TestTheCaptureHelper(unittest.TestCase):
-    """#3962 item 3: `agy_capture` with a fake agy. The fake runs the hook the helper
-    armed, as agy would, so the log, the deny and the parse are the real ones; the hook
-    self-test runs the armed command for real."""
+    """#3962 item 3: `agy_capture` with a fake agy. The fake answers the turn-free
+    commands from what is really armed in its `--gemini_dir` and runs the armed hook
+    as agy would, so the checks, the log, the deny and the parse are the real ones; the
+    hook self-test runs the armed command for real."""
 
     CALLS = (("run_workflow", {"Script": "/secret/value.py", "Args": ["x"]}),
              ("read_file", {"Path": "/also/secret"}),
              ("generate_image", {"Prompt": "a cat", "aspect_ratio": "1:1"}),
              ("run_workflow", {"Script": "again.py"}))
+    # The capture settings, written out: a change to the module constant must fail here.
+    SETTINGS = {"agentMode": "", "toolPermission": "strict", "allowNonWorkspaceAccess": False,
+                "enableTerminalSandbox": True,
+                "permissions": {"allow": [], "ask": [], "deny": [
+                    "command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
+                    "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]}}
 
-    def _fake(self, seen, version="1.6.0\n", tools=None, hook_loaded=True, touch=None,
-              denied=({"action": "run_workflow", "args": {"Script": "/secret/value.py"}},)):
+    tools_noise = None
+
+    def _fake(self, seen, version="1.6.0\n", tools=None, help_lists_tools=True,
+              hooks_listed=True, config_drop=None, turn_loads_hook=True, touch=None,
+              turn_raises=None,
+              denied=({"action": "run_workflow", "args": {"Script": "/secret/value.py"}},
+                      {"action": "swarm_wait"})):
         import scripts.probes.agy_capture as capture
         import scripts.probes.agy_capture_hook as capture_hook
+
+        def reply(cmd, body):
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
 
         def run(cmd, **kw):
             cmd = list(cmd)
@@ -1203,22 +1235,37 @@ class TestTheCaptureHelper(unittest.TestCase):
             gemini = cmd[cmd.index("--gemini_dir") + 1]
             with open(os.path.join(gemini, "config", agy_home.HOOKS_FILE), encoding="utf-8") as fh:
                 hooks = json.load(fh)
-            if "/tools" in cmd:
-                if hook_loaded:                       # agy's own log, as it writes it
-                    log_dir = os.path.join(gemini, "antigravity-cli", "log")
-                    os.makedirs(log_dir, exist_ok=True)
-                    with open(os.path.join(log_dir, "cli-1.log"), "w", encoding="utf-8") as fh:
-                        fh.write("INFO %s\n" % agy_home.HOOK_LOAD_PROOF)
-                body = {"command": {"data": {"tools": tools}}} if tools is not None else {}
-                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
-            # The model turn: what agy is given at this point.
+            (entry,) = hooks["panopticon-capture"]["PreToolUse"]
+            (hook,) = entry["hooks"]
             with open(os.path.join(gemini, "antigravity-cli", agy_home.SETTINGS_FILE),
                       encoding="utf-8") as fh:
-                self.settings = json.load(fh)
-            self.prompt = cmd[cmd.index("-p") + 1]
-            (entry,) = hooks["panopticon-capture"]["PreToolUse"]
-            self.assertEqual("*", entry["matcher"])
-            (hook,) = entry["hooks"]
+                settings = json.load(fh)
+            prompt = cmd[cmd.index("-p") + 1]
+            if prompt == "/hooks":
+                actions = [{"event": "PreToolUse", "matcher": entry["matcher"],
+                            "command": hook["command"]}] if hooks_listed else []
+                return reply(cmd, {"command": {"data": {"hooks": [{"actions": actions}]}}})
+            if prompt == "/config":
+                shown = {k: v for k, v in settings.items() if k not in ("permissions", config_drop)}
+                return reply(cmd, {"command": {"data": {"settings": shown}}})
+            if prompt == "/permissions":
+                rules = [] if config_drop == "permissions" else settings["permissions"]["deny"]
+                return reply(cmd, {"command": {"data": {"deny": rules}}})
+            if prompt == "/help":
+                commands = ["/hooks", "/config"] + (["/tools"] if help_lists_tools else [])
+                return reply(cmd, {"command": {"data": {"commands": commands}}})
+            if prompt == "/tools":
+                body = {"command": {"data": {"tools": tools}}} if tools is not None else {}
+                if self.tools_noise:
+                    body["note"] = self.tools_noise
+                return reply(cmd, body)
+            # The model turn.
+            self.settings, self.prompt = settings, prompt
+            log_dir = os.path.join(gemini, "antigravity-cli", "log")
+            os.makedirs(log_dir, exist_ok=True)
+            with open(os.path.join(log_dir, "cli-turn.log"), "w", encoding="utf-8") as fh:
+                fh.write("INFO %s\n" % agy_home.HOOK_LOAD_PROOF if turn_loads_hook
+                         else "INFO started\n")
             _python, _isolated, _no_bytecode, script, log = shlex.split(hook["command"])
             self.assertEqual(capture.HOOK_SCRIPT, script)
             for name, args in self.CALLS:
@@ -1229,10 +1276,17 @@ class TestTheCaptureHelper(unittest.TestCase):
             if touch:
                 with open(os.path.join(kw["cwd"], touch), "a", encoding="utf-8") as fh:
                     fh.write("changed")
+            if turn_raises:
+                raise turn_raises
             return subprocess.CompletedProcess(
                 cmd, 0, stdout=json.dumps({"status": "SUCCESS", "denied_actions": list(denied)}),
                 stderr="agy: signed in as someone@example.invalid")
         return run
+
+    @staticmethod
+    def _turns(seen):
+        import scripts.probes.agy_capture as capture
+        return [cmd for cmd in seen if capture.PROMPT in cmd]
 
     def test_it_records_names_and_keys_and_denies_every_call(self):
         import scripts.probes.agy_capture as capture
@@ -1245,58 +1299,99 @@ class TestTheCaptureHelper(unittest.TestCase):
                           "run_workflow": ["Args", "Script"]}, result["turn"]["calls"])
         self.assertEqual(["read_file", "update_steps"], result["slash_tools"]["names"])
         self.assertEqual("1.5", result["compared_with"])
-        self.assertEqual(["generate_image", "run_workflow", "update_steps"], result["new_names"])
+        # From the hook log, /tools, and agy's own refusals (swarm_wait).
+        self.assertEqual(["generate_image", "run_workflow", "swarm_wait", "update_steps"],
+                         result["new_names"])
         self.assertIn("grep_search", result["not_seen"])
         text = capture.render(result) + json.dumps(result)
         for secret in ("/secret/value.py", "/also/secret", "a cat", "someone@example.invalid"):
             self.assertNotIn(secret, text)
-        # The self-test call was cleared from the log before the turn.
         self.assertNotIn(capture.SELF_TEST_TOOL, result["turn"]["calls"])
-        # Every launch carries a --gemini_dir; the run's home is gone afterwards.
+        # Order: every turn-free proof before the one model turn; /tools after the proofs.
+        prompts = [cmd[cmd.index("-p") + 1] for cmd in seen if "-p" in cmd]
+        self.assertEqual(["/hooks", "/config", "/permissions", "/help", "/tools", capture.PROMPT],
+                         prompts)
         homes = [cmd[cmd.index("--gemini_dir") + 1] for cmd in seen if "-p" in cmd]
-        self.assertEqual(2, len(homes))
         self.assertFalse(any(os.path.exists(os.path.dirname(home)) for home in homes))
 
-    def test_the_turn_runs_under_the_capture_settings_not_the_review_ones(self):
+    def test_the_turn_runs_under_the_capture_settings_and_an_inert_prompt(self):
         import scripts.probes.agy_capture as capture
         capture.capture(runner=self._fake([]))
-        self.assertEqual(capture.CAPTURE_SETTINGS, self.settings)
-        self.assertEqual("strict", self.settings["toolPermission"])
-        self.assertIs(False, self.settings["allowNonWorkspaceAccess"])
-        self.assertNotEqual("accept-edits", self.settings["agentMode"])
-        for rule in ("command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"):
-            self.assertIn(rule, self.settings["permissions"]["deny"])
+        self.assertEqual(self.SETTINGS, self.settings)
         for inert in ("`true`", capture.CANARY_NAME, "no URL", "nothing you call will run"):
             self.assertIn(inert, self.prompt)
+
+    def test_the_self_test_runs_the_armed_hook_with_an_empty_path(self):
+        import scripts.probes.agy_capture as capture
+        import scripts.probes.agy_capture_hook as capture_hook
+        launched = []
+
+        def launcher(argv, **kw):
+            launched.append((argv, kw))
+            with open(argv[-1], "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"name": capture.SELF_TEST_TOOL, "arg_keys": []}) + "\n")
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(capture_hook.DENY) + "\n")
+        capture.capture(runner=self._fake([]), launcher=launcher)
+        ((argv, kw),) = launched
+        self.assertEqual({"PATH": ""}, kw["env"])
+        self.assertEqual(["-I", "-B", capture.HOOK_SCRIPT], argv[1:4])
 
     def test_a_clean_capture_says_so_and_names_what_agy_refused(self):
         import scripts.probes.agy_capture as capture
         result = capture.capture(runner=self._fake([]))
         self.assertTrue(capture.clean(result))
-        self.assertEqual(["run_workflow"], result["post_check"]["denied_actions"])
+        self.assertEqual(["run_workflow", "swarm_wait"], result["post_check"]["denied_actions"])
+        self.assertEqual(["swarm_wait"], result["post_check"]["refused_without_the_hook"])
+        self.assertIn("swarm_wait", result["new_names"])     # a name, from agy's refusal
         text = capture.render(result)
         self.assertIn("post-check: CLEAN", text)
-        self.assertIn("agy reports refusing: run_workflow", text)
+        self.assertIn("refused by agy without reaching the hook: swarm_wait", text)
 
     def test_a_changed_workspace_is_not_clean_and_exits_one(self):
         import scripts.probes.agy_capture as capture
         result = capture.capture(runner=self._fake([], touch=capture.CANARY_NAME))
         self.assertFalse(capture.clean(result))
         self.assertEqual([capture.CANARY_NAME], result["post_check"]["changed"])
-        self.assertIn("post-check: NOT CLEAN", capture.render(result))
+        self.assertIn("post-check: NOT CLEAN -- the workspace changed", capture.render(result))
         with mock.patch.object(capture, "capture", return_value=result), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, capture.main([]))
 
-    def test_a_hook_agy_did_not_load_stops_before_the_turn(self):
+    def test_a_turn_that_did_not_load_the_hook_is_not_clean(self):
         import scripts.probes.agy_capture as capture
-        seen = []
-        with self.assertRaises(capture.CaptureStopped) as stop:
-            capture.capture(runner=self._fake(seen, hook_loaded=False))
-        self.assertIn(agy_home.HOOK_LOAD_PROOF, str(stop.exception))
-        self.assertFalse(any(capture.PROMPT in cmd for cmd in seen), "a model turn launched")
+        result = capture.capture(runner=self._fake([], turn_loads_hook=False))
+        self.assertFalse(capture.clean(result))
+        self.assertIn("does not show it loaded the capture hook", capture.render(result))
 
-    def test_a_hook_that_fails_its_self_test_stops_before_any_agy_turn(self):
+    def test_a_turn_that_times_out_still_gets_its_post_check(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake(
+            [], turn_raises=subprocess.TimeoutExpired("agy", 300), touch=capture.CANARY_NAME))
+        self.assertEqual("TimeoutExpired", result["turn"]["error"])
+        self.assertFalse(capture.clean(result))
+        text = capture.render(result)
+        self.assertIn("the turn ended early: TimeoutExpired", text)
+        self.assertIn("post-check: NOT CLEAN", text)
+
+    def test_each_unproven_layer_stops_before_the_turn(self):
+        import scripts.probes.agy_capture as capture
+        for name, fake_kw, said in (
+                ("/hooks lists no capture hook", {"hooks_listed": False}, "/hooks"),
+                ("/config omits toolPermission", {"config_drop": "toolPermission"},
+                 "toolPermission strict"),
+                ("/config omits agentMode", {"config_drop": "agentMode"}, "agentMode"),
+                ("/config omits non-workspace access", {"config_drop": "allowNonWorkspaceAccess"},
+                 "allowNonWorkspaceAccess false"),
+                ("/permissions shows no deny rules", {"config_drop": "permissions"},
+                 "deny download_url(*)")):
+            with self.subTest(name):
+                seen = []
+                with self.assertRaises(capture.CaptureStopped) as stop:
+                    capture.capture(runner=self._fake(seen, **fake_kw))
+                self.assertIn(said, str(stop.exception))
+                self.assertEqual([], self._turns(seen), "a model turn launched")
+
+    def test_a_hook_that_fails_its_self_test_stops_before_any_agy_print_run(self):
         import scripts.probes.agy_capture as capture
         for name, answer in (
                 ("allows", subprocess.CompletedProcess([], 0, stdout='{"decision": "allow"}\n')),
@@ -1309,6 +1404,13 @@ class TestTheCaptureHelper(unittest.TestCase):
                                     launcher=lambda argv, **kw: answer)
                 self.assertEqual([], [cmd for cmd in seen if "-p" in cmd])
 
+    def test_tools_is_asked_only_when_help_lists_it(self):
+        import scripts.probes.agy_capture as capture
+        seen = []
+        result = capture.capture(runner=self._fake(seen, help_lists_tools=False))
+        self.assertFalse(any("/tools" in cmd for cmd in seen))
+        self.assertIn("/tools: not run (not listed by `-p /help`)", capture.render(result))
+
     def test_main_says_a_stop_and_exits_two(self):
         import scripts.probes.agy_capture as capture
         err = io.StringIO()
@@ -1318,11 +1420,19 @@ class TestTheCaptureHelper(unittest.TestCase):
             self.assertEqual(2, capture.main([]))
         self.assertIn("stopped before any model turn: the hook did not load", err.getvalue())
 
+    def test_what_tools_prints_is_redacted_before_it_is_cut(self):
+        import scripts.probes.agy_capture as capture
+        token = "ghp_" + "A1b2" * 9                   # built here: no literal token in a file
+        self.tools_noise = "x" * (capture.RAW_MAX - 200) + token
+        result = capture.capture(runner=self._fake([], tools=[]))
+        self.assertNotIn(token[:12], result["slash_tools"]["raw"])
+        self.assertIn("[REDACTED", result["slash_tools"]["raw"])
+
     def test_an_agy_without_tools_says_so(self):
         import scripts.probes.agy_capture as capture
         result = capture.capture(runner=self._fake([]))
         self.assertIsNone(result["slash_tools"]["names"])
-        self.assertIn("/tools (exit 0): no tool list in its answer", capture.render(result))
+        self.assertIn("/tools: no tool list in its answer (exit 0)", capture.render(result))
 
     def test_a_pinned_series_is_compared_with_its_own_pin(self):
         import scripts.probes.agy_capture as capture

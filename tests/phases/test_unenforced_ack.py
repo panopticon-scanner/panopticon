@@ -693,17 +693,21 @@ class TestAnAcceptedUnpinnedAgySeriesIsRecorded(unittest.TestCase):
         runio._write_json(path, body)
         return root
 
-    def test_the_flag_records_the_unpinned_series(self):
+    def test_the_flag_records_the_unpinned_series_or_the_floor(self):
         import scripts.runners.agy_home as agy_home
-        detail = "`agy --version` reported '1.6.0' (series '1.6' %s)" % agy_home.UNPINNED_VOCABULARY
-        path = requests.require_unenforced_ack(
-            self._root(detail), _manifest("agy", allow=True, dispatch="headless"), ENTRIES)
-        self.assertIsNotNone(path)
-        with open(path, encoding="utf-8") as fh:
-            ack = json.load(fh)
-        self.assertEqual(hosts.UNKNOWN, ack[hosts.TOOL_POLICY_ENFORCED])
-        self.assertEqual(requests.UNPINNED_ACK_NOTE, ack["note"])
-        self.assertEqual(detail, ack["tool_policy_detail"])
+        for marker, note in ((agy_home.UNPINNED_MARKER, requests.UNPINNED_ACK_NOTE),
+                             (agy_home.BELOW_FLOOR_MARKER, requests.BELOW_FLOOR_ACK_NOTE)):
+            with self.subTest(marker=marker):
+                detail = marker + "`agy --version` reported '1.6.0'"
+                path = requests.require_unenforced_ack(
+                    self._root(detail), _manifest("agy", allow=True, dispatch="headless"),
+                    ENTRIES)
+                self.assertIsNotNone(path)
+                with open(path, encoding="utf-8") as fh:
+                    ack = json.load(fh)
+                self.assertEqual(hosts.UNKNOWN, ack[hosts.TOOL_POLICY_ENFORCED])
+                self.assertEqual(note, ack["note"])
+                self.assertEqual(detail, ack["tool_policy_detail"])
 
     def test_any_other_unknown_writes_no_ack(self):
         root = self._root("invocation of `agy agents` failed")

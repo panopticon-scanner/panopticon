@@ -531,6 +531,11 @@ UNPINNED_SERIES_REFUSAL = (
     "scripts.probes.agy_capture` records the names), or re-run with "
     "--allow-unenforced to accept the unproven tool policy explicitly (it is recorded in "
     "unenforced-ack.json).")
+# #3962: and for an agy below its series' floor, whose remedy is an upgrade.
+BELOW_FLOOR_REFUSAL = (
+    "refusing to run: tool_policy_enforced is unknown on host 'agy' -- %s. Upgrade agy to "
+    "%s or later (#3962), or re-run with --allow-unenforced to accept the unproven tool "
+    "policy explicitly (it is recorded in unenforced-ack.json).")
 
 
 def _unpinned_series_refusal(host, fresh, manifest):
@@ -541,7 +546,7 @@ def _unpinned_series_refusal(host, fresh, manifest):
     has; without it `tool_policy_enforced` is UNKNOWN, and a fresh run used to go ahead
     on a warning. A resume across a series change was already refused as posture drift;
     this makes the fresh run agree. Keyed on agy's own probe's recorded reason
-    (`agy_home.unpinned_series`), never on the capability alone: an UNKNOWN for any
+    (`agy_home.vocabulary_gap`), never on the capability alone: an UNKNOWN for any
     other reason, and a REFUTED on a machine without `driver setup`, are unchanged.
     Evaluated on every invocation, like `_surface_refusal`, so a run accepted with the
     flag resumes under it."""
@@ -549,9 +554,15 @@ def _unpinned_series_refusal(host, fresh, manifest):
         return None
     rows = fresh.get("capabilities") if isinstance(fresh, dict) else None
     row = rows.get(hosts.TOOL_POLICY_ENFORCED) if isinstance(rows, dict) else None
-    if not agy_home.unpinned_series(row):
+    gap = agy_home.vocabulary_gap(row)
+    if gap is None:
         return None
-    return UNPINNED_SERIES_REFUSAL % (row or {}).get("detail")
+    detail = (row or {}).get("detail")
+    if gap == agy_home.BELOW_FLOOR:
+        floors = ", ".join("%s.%d" % (series, patch)
+                           for series, patch in sorted(agy_home.VOCABULARY_MIN_PATCH.items()))
+        return BELOW_FLOOR_REFUSAL % (detail, floors)
+    return UNPINNED_SERIES_REFUSAL % detail
 
 
 def _surface_refusal(results, manifest):

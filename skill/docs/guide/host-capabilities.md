@@ -279,8 +279,9 @@ the vocabulary pins. To pin a new series, the owner runs `cd skill && python3 -m
 scripts.probes.agy_capture` once on it, from a panopticon checkout: it prints the version and
 every tool name the installed agy asks a deny-everything hook about, and that capture is the
 entry's recorded source. Its turn runs under `toolPermission: "strict"` with deny rules over every
-documented action, it stops before the turn unless the armed hook answers its self-test and agy's
-log shows the hook loaded, and it ends with a post-check that its workspace is unchanged.
+documented action. It stops before the turn unless the armed hook answers its self-test and
+agy's turn-free `/hooks`, `/config` and `/permissions` show the hook and those settings, and it ends
+with a post-check that its workspace is unchanged and the turn loaded the hook.
 On agy 1.5.25 and later, a user `PreToolUse` hook that errors or times out fails open (agy's
 CHANGELOG, 1.5.25): the guard hook answers every input it can read with a decision, and it is
 launched with a 30-second timeout.

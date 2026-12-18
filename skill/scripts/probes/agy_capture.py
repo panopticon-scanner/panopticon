@@ -16,8 +16,8 @@ What it does, in a fresh 0700 directory it removes afterwards:
 
 1. `agy --gemini_dir <empty dir> --version`.
 2. Arms the capture home (`agy_home.build`: its own `--gemini_dir`, no MCP server, no
-   registered shell, cwd in an empty workspace holding one canary file) with TWO layers,
-   so that a hook failure means "refused", never "runs":
+   registered shell, cwd in an empty workspace holding one canary file, snapshotted at
+   once) with TWO layers, so that a hook failure means "refused", never "runs":
    - `agy_capture_hook.py` as the only `PreToolUse` hook: it logs the NAME and argument
      KEYS of every tool call agy asks about, and denies every call;
    - `CAPTURE_SETTINGS` in place of the review settings: `toolPermission: "strict"`,
@@ -25,22 +25,31 @@ What it does, in a fresh 0700 directory it removes afterwards:
      rules over every documented action. agy denies in `-p` what would need approval
      (CHANGELOG 1.1.3), `strict` outranks auto and accept-edits (1.5.7), deny rules
      apply in every mode (cli/reference) and `-p` honours them (1.1.5).
-3. Proves the hook before any turn: the armed command, run directly on a synthetic
-   call, must print exactly the deny line and log the call. It stops otherwise.
-4. `agy -p "/tools" --output-format json`, a slash command that starts no model turn.
-   Then agy's own log must show it loaded the hook (`agy_home.HOOK_LOAD_PROOF`). It
-   stops otherwise, before any model turn.
+3. Proves both layers before any turn, with turn-free print-mode commands only
+   (CHANGELOG 1.1.11, 1.1.12): the armed command, run directly on a synthetic call, must
+   print exactly the deny line and log it; `-p /hooks` must list the capture hook with
+   matcher `*`; `-p /config` and `-p /permissions` must show the capture settings (a key
+   agy does not know is ignored silently, so they count only once agy reports them).
+   Any of these missing stops it, with no model turn launched.
+4. `-p /tools`, only if `-p /help` lists it among the commands print mode answers.
 5. One headless turn with a fixed prompt (`PROMPT`): every tool once, inert arguments,
    for name discovery only.
-6. A post-check: the workspace (canary included) is byte-for-byte as it was, and the
-   action names agy itself reports refusing (`denied_actions`) are listed.
+6. A post-check, in a `finally`, so a turn that times out or overflows still gets one:
+   the workspace (canary included) is byte-for-byte as it was; agy's log for the turn
+   shows it loaded the hook; and the action names agy reports refusing (`denied_actions`)
+   are listed, with any that never reached the hook.
+
+What it cannot see: agy 1.6.0 discovers hooks off its synchronous startup path, so a
+turn that began before the hook loaded is detectable only afterwards (the turn-log check
+reports it NOT CLEAN). A `schedule` call is stopped by the two layers only: a schedule
+it made would outlast the run and not show in the workspace, and agy has no turn-free
+command that lists scheduled tasks.
 
 It prints the version, the series, the tool names from each source, how they differ from
 the series already pinned, and the post-check. It prints no environment variable, no
 argument value and no agy stderr. One model turn is spent, on agy's own sign-in (or the
-key route, when `PANOPTICON_AGY_AUTH=key` is set). `PANOPTICON_STATE_DIR` is set to a
-fresh temporary directory when it is unset. Exit 0 is a clean capture; 1 is a capture
-whose post-check is not clean; 2 is a stop before the turn, or no sign-in.
+key route, when `PANOPTICON_AGY_AUTH=key` is set). Exit 0 is a clean capture; 1 is a
+capture whose post-check is not clean; 2 is a stop before the turn, or no sign-in.
 """
 import argparse
 import hashlib
@@ -220,9 +229,77 @@ def snapshot(directory):
     return seen
 
 
+def _json(stdout):
+    try:
+        return json.loads(stdout)
+    except ValueError:
+        return None
+
+
+def _pairs(node):
+    """Every (key, value) in a JSON document, at any depth."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key), value
+            yield from _pairs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _pairs(value)
+
+
+def _strings(node):
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key)
+            yield from _strings(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _strings(value)
+
+
+def _key(name):
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def settings_unread(config_stdout, permissions_stdout):
+    """What agy's own `-p /config` and `-p /permissions` answers (turn-free, CHANGELOG
+    1.1.12) do NOT show of the capture settings: [] when they show strict tool permission,
+    the default agent mode, no non-workspace access, and every deny rule. A key agy does
+    not know is ignored silently, so the settings count only once agy reports them."""
+    config, permissions = _json(config_stdout), _json(permissions_stdout)
+    pairs = [(_key(k), v) for k, v in _pairs(config)]
+    missing = []
+    if not any(k == "toolpermission" and str(v).lower() == "strict" for k, v in pairs):
+        missing.append("toolPermission strict")
+    if not any(k == "agentmode" and str(v).lower() in ("", "default") for k, v in pairs):
+        missing.append("the default agentMode")
+    if not any(k == "allownonworkspaceaccess" and v in (False, "false") for k, v in pairs):
+        missing.append("allowNonWorkspaceAccess false")
+    rules = set(_strings(permissions)) | set(_strings(config))
+    missing.extend("deny %s" % rule for rule in DENY_RULES if rule not in rules)
+    return missing
+
+
+def _logs(home):
+    return set(agy_home._run_logs(home)[1])
+
+
+def _log_says(paths, text):
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                if any(text in line for line in fh):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def capture(runner=None, launcher=None):
     """The capture, as a JSON-ready dict. Raises CaptureStopped, having launched no model
-    turn, when the hook cannot be proven."""
+    turn, when the hook or the settings cannot be proven first."""
     raw_version, series = version(runner)
     pinned = sorted(agy_home.TOOL_VOCABULARY.get(series, ()))
     result = {"version": raw_version, "series": series, "pinned_for_series": pinned or None}
@@ -234,28 +311,59 @@ def capture(runner=None, launcher=None):
                               registration_dir=empty_agents)
         try:
             command = _arm(home, log_path)
-            self_test_hook(command, log_path, launcher)
-            rc, out = _run(["-p", "/tools", "--output-format", "json"], home, runner,
-                           agy_probe.PROBE_TIMEOUT)
-            result["slash_tools"] = {"returncode": rc, "names": slash_tools(out),
-                                     "raw": redact.redact_before_cut(out[:RAW_MAX])}
-            loaded, _why = agy_home.hook_load_proven(home)
-            if not loaded:
-                raise CaptureStopped("agy's log does not show it loaded the capture hook "
-                                     "(no %r line)" % agy_home.HOOK_LOAD_PROOF)
             before = snapshot(agy_home.workspace_dir(home))
-            rc, out = _run(["-p", PROMPT, "--output-format", "json"], home, runner,
-                           TURN_TIMEOUT)
-            after = snapshot(agy_home.workspace_dir(home))
-            result["turn"] = {"returncode": rc, "calls": logged_calls(log_path)}
-            changed = sorted(path for path in set(before) | set(after)
-                             if before.get(path) != after.get(path))
-            result["post_check"] = {"workspace_unchanged": not changed,
-                                    "changed": changed[:50],
-                                    "denied_actions": denied_actions(out)}
+            self_test_hook(command, log_path, launcher)
+            # Turn-free print-mode answers only (CHANGELOG 1.1.11, 1.1.12) until both
+            # layers are proven.
+            fault = agy_probe._check_hooks_registered(home, "agy-capture", runner=runner,
+                                                      script_path=HOOK_SCRIPT)
+            if fault is not None:
+                raise CaptureStopped("`agy -p /hooks` does not show the capture hook: %s"
+                                     % fault[2])
+            _rc, config = _run(["-p", "/config", "--output-format", "json"], home, runner,
+                               agy_probe.PROBE_TIMEOUT)
+            _rc, permissions = _run(["-p", "/permissions", "--output-format", "json"], home,
+                                    runner, agy_probe.PROBE_TIMEOUT)
+            unread = settings_unread(config, permissions)
+            if unread:
+                raise CaptureStopped("agy's /config and /permissions do not show %s"
+                                     % ", ".join(unread))
+            _rc, helped = _run(["-p", "/help", "--output-format", "json"], home, runner,
+                               agy_probe.PROBE_TIMEOUT)
+            if any("/tools" in text for text in _strings(_json(helped))):
+                rc, out = _run(["-p", "/tools", "--output-format", "json"], home, runner,
+                               agy_probe.PROBE_TIMEOUT)
+                result["slash_tools"] = {"returncode": rc, "names": slash_tools(out),
+                                         "raw": redact.redact_before_cut(out)[:RAW_MAX]}
+            else:
+                result["slash_tools"] = {"returncode": None, "names": None,
+                                         "raw": "", "skipped": "not listed by `-p /help`"}
+            logs_before = _logs(home)
+            result["turn"] = {"returncode": None, "error": None, "calls": {}}
+            out = ""
+            try:
+                rc, out = _run(["-p", PROMPT, "--output-format", "json"], home, runner,
+                               TURN_TIMEOUT)
+                result["turn"]["returncode"] = rc
+            except Exception as exc:  # noqa: BLE001 -- the post-check is still owed
+                result["turn"]["error"] = exc.__class__.__name__
+            finally:
+                calls = logged_calls(log_path)
+                after = snapshot(agy_home.workspace_dir(home))
+                changed = sorted(path for path in set(before) | set(after)
+                                 if before.get(path) != after.get(path))
+                refused = denied_actions(out)
+                result["turn"]["calls"] = calls
+                result["post_check"] = {
+                    "workspace_unchanged": not changed, "changed": changed[:50],
+                    "turn_loaded_hook": _log_says(_logs(home) - logs_before,
+                                                  agy_home.HOOK_LOAD_PROOF),
+                    "denied_actions": refused,
+                    "refused_without_the_hook": sorted(set(refused or ()) - set(calls))}
         finally:
             agy_home.teardown(home, "complete")
-    seen = set(result["turn"]["calls"]) | set(result["slash_tools"]["names"] or ())
+    seen = (set(result["turn"]["calls"]) | set(result["slash_tools"]["names"] or ())
+            | set(result["post_check"]["denied_actions"] or ()))
     latest = latest_pinned_series()
     reference = set(pinned or agy_home.TOOL_VOCABULARY[latest])
     result["compared_with"] = series if pinned else latest
@@ -265,7 +373,9 @@ def capture(runner=None, launcher=None):
 
 
 def clean(result):
-    return bool(result["post_check"]["workspace_unchanged"])
+    """Nothing changed in the workspace, and the turn itself loaded the hook."""
+    post = result["post_check"]
+    return bool(post["workspace_unchanged"] and post["turn_loaded_hook"])
 
 
 def render(result):
@@ -273,12 +383,15 @@ def render(result):
              "pinned vocabulary for this series: %s"
              % (", ".join(result["pinned_for_series"]) if result["pinned_for_series"] else "none")]
     slash = result["slash_tools"]
-    lines.append("/tools (exit %s): %s" % (slash["returncode"], ", ".join(slash["names"])
-                                           if slash["names"] is not None
-                                           else "no tool list in its answer"))
+    lines.append("/tools: %s" % (
+        "not run (%s)" % slash["skipped"] if slash.get("skipped") else
+        "%s (exit %s)" % (", ".join(slash["names"]), slash["returncode"])
+        if slash["names"] is not None else
+        "no tool list in its answer (exit %s)" % slash["returncode"]))
     turn = result["turn"]
-    lines.append("tool calls agy asked the hook about (exit %s): %d" % (
-        turn["returncode"], len(turn["calls"])))
+    lines.append("tool calls agy asked the hook about (exit %s): %d%s" % (
+        turn["returncode"], len(turn["calls"]),
+        "; the turn ended early: %s" % turn["error"] if turn["error"] else ""))
     lines.extend("  %s(%s)" % (name, ", ".join(keys)) for name, keys in turn["calls"].items())
     lines.append("compared with the %s pin: new %s; not seen %s" % (
         result["compared_with"], result["new_names"] or "none", result["not_seen"] or "none"))
@@ -287,9 +400,17 @@ def render(result):
     lines.append("agy reports refusing: %s" % (
         ", ".join(denied) if denied else "nothing" if denied is not None
         else "no denied_actions in its answer"))
+    if post["refused_without_the_hook"]:
+        lines.append("refused by agy without reaching the hook: %s"
+                     % ", ".join(post["refused_without_the_hook"]))
+    problems = []
+    if not post["workspace_unchanged"]:
+        problems.append("the workspace changed: %s" % ", ".join(post["changed"]))
+    if not post["turn_loaded_hook"]:
+        problems.append("agy's log for the turn does not show it loaded the capture hook")
     lines.append("post-check: %s" % (
-        "CLEAN -- the workspace and its canary are byte-for-byte unchanged" if clean(result)
-        else "NOT CLEAN -- the workspace changed: %s" % ", ".join(post["changed"])))
+        "CLEAN -- the workspace and its canary are byte-for-byte unchanged, and the turn "
+        "loaded the hook" if not problems else "NOT CLEAN -- %s" % "; ".join(problems)))
     return "\n".join(lines)
 
 
@@ -297,8 +418,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--json", action="store_true", help="print the capture as JSON")
     args = parser.parse_args(argv)
-    if not os.environ.get("PANOPTICON_STATE_DIR"):
-        os.environ["PANOPTICON_STATE_DIR"] = tempfile.mkdtemp(prefix="panopticon-agy-capture-state-")
     try:
         result = capture()
     except CaptureStopped as exc:

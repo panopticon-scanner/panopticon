@@ -123,8 +123,9 @@ def _check_hooks_file_exact(home, probe_id, scope_path, allowlist_path):
     return None
 
 
-def _check_hooks_registered(home, probe_id, *, runner=None):
-    """Verify `agy -p '/hooks' --output-format json` reports our `*` PreToolUse hook."""
+def _check_hooks_registered(home, probe_id, *, runner=None, script_path=None):
+    """Verify `agy -p '/hooks' --output-format json` reports our `*` PreToolUse hook:
+    the guard hook, or `script_path` (the #3962 capture hook)."""
     try:
         proc = _run_agy(["-p", "/hooks", "--output-format", "json"], home, runner=runner)
     except runners_base.LaunchRefused:
@@ -145,7 +146,7 @@ def _check_hooks_registered(home, probe_id, *, runner=None):
                 "`agy -p /hooks` returned non-JSON stdout (%s)" % exc)
     if not isinstance(doc, dict):
         return (hosts.REFUTED, probe_id, "`agy -p /hooks` JSON is not an object")
-    script_path = os.path.abspath(agy_guard_hook.__file__)
+    script_path = os.path.abspath(script_path or agy_guard_hook.__file__)
     actions: list[dict] = []
     cmd_block = doc.get("command")
     hooks_list = ((cmd_block.get("data") or {}).get("hooks")
@@ -230,13 +231,14 @@ def probe_agy_shell_surface(host, registration_dir=None, *, runner=None):
     if vocab is not None and floor is not None and (patch is None or patch < floor):
         # #3962: below the floor, the pin vouches for nothing (VOCABULARY_MIN_PATCH).
         return (hosts.UNKNOWN, AGY_SHELL_SURFACE,
-                "`agy --version` reported %r (below %s.%d, where agy began honouring a "
-                "hook's deny on every tool, series %r %s)"
-                % (ver_out, ver_key, floor, ver_key, agy_home.UNPINNED_VOCABULARY))
+                "%s`agy --version` reported %r; the %s vocabulary is pinned from %s.%d, "
+                "where a hook's deny is honoured headless on every tool"
+                % (agy_home.BELOW_FLOOR_MARKER, ver_out, ver_key, ver_key, floor))
     if vocab is None:
         return (hosts.UNKNOWN, AGY_SHELL_SURFACE,
-                "`agy --version` reported %r (series %r %s)"
-                % (ver_out, ver_key, agy_home.UNPINNED_VOCABULARY))
+                "%s`agy --version` reported %r (series %r has no pinned tool vocabulary in "
+                "runners.agy_home.TOOL_VOCABULARY)"
+                % (agy_home.UNPINNED_MARKER, ver_out, ver_key))
 
     expected_by_agent = {}
     faults = []

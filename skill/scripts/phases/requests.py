@@ -522,6 +522,13 @@ UNPINNED_ACK_NOTE = (
     "has no pinned tool vocabulary, so the registered shells were not checked against the "
     "tools it offers. The operator accepted this with --allow-unenforced (#3962); the "
     "probe's detail is recorded below.")
+BELOW_FLOOR_ACK_NOTE = (
+    "Tool policy enforcement is UNKNOWN for this run: the installed agy is below the first "
+    "release from which its pinned tool vocabulary is proven (a hook's deny is honoured "
+    "headless on every tool from there). The operator accepted this with --allow-unenforced "
+    "(#3962); the probe's detail is recorded below.")
+_VOCABULARY_ACK_NOTES = {agy_home.UNPINNED: UNPINNED_ACK_NOTE,
+                         agy_home.BELOW_FLOOR: BELOW_FLOOR_ACK_NOTE}
 # #1737: `--setup` has a gate of its own -- `phases/setup_ack.
 # require_unenforced_scan_ack`. Same primitive (`_merge_ack` below),
 # different capability (TOOL_POLICY_ENFORCED, not the write guard) and a
@@ -609,7 +616,7 @@ def require_unenforced_ack(review_root, manifest, entries):
     # reviewer runs, so there is nothing to disclose and no plan to bind to.
     # #3962: and an agy series with no pinned vocabulary, which the preflight refuses
     # without the flag (`host_posture._unpinned_series_refusal`): accepted, it is recorded.
-    unpinned = agy_home.unpinned_series(evidence.get(hosts.TOOL_POLICY_ENFORCED))
+    unpinned = agy_home.vocabulary_gap(evidence.get(hosts.TOOL_POLICY_ENFORCED)) is not None
     overrode_tool_policy = bool(
         allow and entries
         and (posture[hosts.TOOL_POLICY_ENFORCED] == hosts.REFUTED or unpinned))
@@ -697,8 +704,9 @@ def _record_unenforced_ack(review_root, manifest, entries, evidence, posture, se
             and (not row.self_write_requires_tool_policy
                  or posture[hosts.TOOL_POLICY_ENFORCED] == hosts.PROVEN)),
         "note": (hosts.SESSION_GAP_ACK_NOTE if session_gap else
-                 UNPINNED_ACK_NOTE
-                 if agy_home.unpinned_series(evidence.get(hosts.TOOL_POLICY_ENFORCED)) else
+                 _VOCABULARY_ACK_NOTES.get(
+                     agy_home.vocabulary_gap(evidence.get(hosts.TOOL_POLICY_ENFORCED)))
+                 if agy_home.vocabulary_gap(evidence.get(hosts.TOOL_POLICY_ENFORCED)) else
                  "Tool policy enforcement is REFUTED for this run and the "
                  "operator overrode the spec 7.3 refusal with "
                  "--allow-unenforced. The artifact_write_guard posture remains "
@@ -709,7 +717,7 @@ def _record_unenforced_ack(review_root, manifest, entries, evidence, posture, se
         hosts.TOOL_POLICY_ENFORCED: posture[hosts.TOOL_POLICY_ENFORCED],
     }
     if (posture[hosts.TOOL_POLICY_ENFORCED] == hosts.REFUTED
-            or agy_home.unpinned_series(evidence.get(hosts.TOOL_POLICY_ENFORCED))):
+            or agy_home.vocabulary_gap(evidence.get(hosts.TOOL_POLICY_ENFORCED))):
         # §7.3's "the ack file records the shadowing paths"; #3962's, the unpinned series. The detail is the
         # probe's own sentence, which names every scope-directory hit.
         body["tool_policy_detail"] = (

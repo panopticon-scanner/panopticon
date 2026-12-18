@@ -264,7 +264,7 @@ class TestThePostureIsEstablishedEveryInvocation(unittest.TestCase):
         import scripts.probes.agy as agy_probes
         import scripts.runners.agy_home as agy_home
         unpinned = self._artifact(hosts.UNKNOWN, host="agy", detail=(
-            "`agy --version` reported '1.6.0' (series '1.6' %s)" % agy_home.UNPINNED_VOCABULARY))
+            agy_home.UNPINNED_MARKER + "`agy --version` reported '1.6.0'"))
         unpinned["capabilities"][hosts.TOOL_POLICY_ENFORCED]["by"] = agy_probes.AGY_SHELL_SURFACE
         for allow, refused in ((False, True), (True, False)):
             with self.subTest(allow_unenforced=allow):
