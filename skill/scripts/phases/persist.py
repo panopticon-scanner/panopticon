@@ -145,6 +145,27 @@ def production_probe_schema(host):
     return targeted
 
 
+def hands_targeted(schema_path):
+    """Whether a launch handing `schema_path` hands the targeted review projection."""
+    return (isinstance(schema_path, str)
+            and os.path.basename(schema_path) == TARGETED_REVIEW_GENERATION_SCHEMA)
+
+
+def shape_proofs(host):
+    """#3958: `(stamp key, schema, targeted)` for each schema a production launch hands.
+
+    The base review projection is what every ordinary cell is proven by; the targeted one,
+    only on a strict host where it is a different file, is a cell handed a list. Each is
+    proven and stamped on its own, so neither stands in for the other."""
+    base = launch_schema({"out_file": "findings-probe-SEC.json"}, host)
+    proofs = [(run_manifest.OUTPUT_SCHEMA_SHAPE, base, False)]
+    targeted = launch_schema({"out_file": "findings-probe-SEC.json",
+                              "targeted_review": ["probe.c"]}, host)
+    if targeted and targeted != base:
+        proofs.append((run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED, targeted, True))
+    return proofs
+
+
 # D10 ruling 2: what the retry is told to return, one line per role. The
 # refusal reason says what was wrong; this says what right looks like, in the
 # shape the role's own acceptance checks -- `accepts` below is the authority

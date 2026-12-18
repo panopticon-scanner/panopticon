@@ -818,6 +818,35 @@ class TestOutputSchemaIsStampedOnTheEntry(unittest.TestCase):
                                               hosts.SHAPE_DETAIL: "failed in 120 ms"})
         self.assertNotIn("output_schema", self._written(cell))
 
+    def test_each_refuted_stamp_takes_the_flag_off_only_its_own_entries(self):
+        # #3958 T1: a refuted base stamp leaves the flag off every entry but a targeted one;
+        # a refuted targeted stamp, off targeted entries only.
+        plain = {"id": "review-app-COD", "prompt": "p", "delivery": "return_json",
+                 "out_file": runio._pano(self.root, "findings-app-COD.json")}
+        aimed = {"id": "review-app-SEC", "prompt": "p", "delivery": "return_json",
+                 "out_file": runio._pano(self.root, "findings-app-SEC.json"),
+                 "targeted_review": ["src/a.c"]}
+        verify = {"id": "verify-app-SEC", "prompt": "p", "delivery": "return_json",
+                  "out_file": runio._pano(self.root, "verdicts", "verdicts-app-SEC.json")}
+        codex_flags = {hosts.OUTPUT_SCHEMA: {
+            "flag": "--output-schema", "advertised": True, "detail": "fixture"}}
+        for key, kept in ((run_manifest.OUTPUT_SCHEMA_SHAPE, {"review-app-SEC"}),
+                          (run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED,
+                           {"review-app-COD", "verify-app-SEC"})):
+            with self.subTest(key=key):
+                if os.path.exists(run_manifest.manifest_path(self.root)):
+                    os.remove(run_manifest.manifest_path(self.root))
+                run_manifest.write_manifest(self.root, {"run_id": "RID", "host": "codex"})
+                write_host_evidence(self.root, {}, host="codex", cli_flags=codex_flags)
+                self.assertTrue(all("output_schema" in self._written(entry)
+                                    for entry in (plain, aimed, verify)))
+                run_manifest.record_artifact_stamp(
+                    self.root, None, key,
+                    **{hosts.SHAPE: hosts.SHAPE_REFUTED, hosts.SHAPE_DETAIL: "refused"})
+                carried = {entry["id"] for entry in (plain, aimed, verify)
+                           if "output_schema" in self._written(entry)}
+                self.assertEqual(kept, carried)
+
     def test_every_other_shape_stamps_exactly_as_before(self):
         # proven is the measurement that says yes; unmeasured is the probe
         # saying it could not ask, and a fact nobody measured may not take a

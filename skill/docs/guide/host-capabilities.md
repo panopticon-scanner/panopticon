@@ -196,13 +196,23 @@ of those finite shipped projections. A Codex launch only repeats the target-writ
 published-schema containment check; it does not parse and walk the same shipped schema again for
 every entry (#3272 cut 15).
 
-The once-per-run output-schema proof uses the largest production projection (targeted review, or
-review on an install without that file), not the toy shape. Its run stamp names the schema file it
-proved and its sha256, so a run resumed after that file changed proves the new one once; a `refuted`
-stamp is never measured again (#3958). A provider refusal records `refuted`, removes every
-generation schema before that batch launches and leaves fenced JSON plus receipt validation. An
-unmeasured proof changes nothing. The review projection is kept below 64 KiB so complexity cannot
-silently turn into a per-entry outage.
+The output-schema proof uses each production projection a batch hands, not the toy shape: the base
+review projection for ordinary cells, and on Codex the targeted review projection for a cell handed
+a `targeted_review` list. Each is proven by its own launch and stamped on its own
+(`output_schema_shape`, `output_schema_shape_targeted`), so neither stands in for the other, and
+each stamp names the schema file it proved and the sha256 of the bytes the provider read. Those
+bytes are a private snapshot: the loop copies each schema it hands into
+`$PANOPTICON_STATE_DIR/schemas/<sha256>.json` (directory 0700, file 0400) and hands the probe and
+every launch that copy, so a change to the published file after the read cannot reach a provider
+under an old proof. The argv boundary admits that one directory and nothing else in the state
+directory: a regular, unlinked file no larger than 64 KiB whose name is the sha256 of its bytes, in
+a directory that is not a link and is the operator's own with no group or other bits. A run resumed
+after a file changed proves the new bytes once; a `refuted` stamp is never measured again (#3958). A
+refused base projection removes the flag from every entry but a targeted one; a refused targeted
+projection, from targeted entries only; either way the reply falls back to fenced JSON plus receipt
+validation. A Codex `turn.failed` event whose error carries `invalid_json_schema` is a refusal, not
+an accepted argv. An unmeasured proof changes nothing. The review projection is kept below 64 KiB so
+complexity cannot silently turn into a per-entry outage.
 
 Kimi claims all five. They are measured by the family's own probes (#1344): `kimi-shell-surface`
 (the registered shells; every tool name they allow or forbid verified against the installed CLI's
@@ -469,10 +479,11 @@ Four surfaces carry it, and all four are mandatory:
    first batch that carries a schema-stamped `return_json` entry — after `Guards.arm`, so it is
    confined by that batch's own read scope and write allowlist and the settings file its argv names
    has been written, and it goes out under a real cell's `agent`/`enforced`/`model` so it measures
-   the argv a cell will really launch with. Codex uses the largest production projection (targeted review)
-   for this launch, so a provider change that refuses a real projection is caught before it can
-   burn every cell; other families retain the tiny shape. Its `out_file` is deliberately outside the write
-   allowlist: a probe that wrote anything would be a probe with a side effect. Before that batch
+   the argv a cell will really launch with. Codex proves each production projection a batch hands
+   (review, and targeted review for a cell handed a list), each by its own launch, so a provider
+   change that refuses a real projection is caught before it can burn every cell; other families
+   retain the tiny shape. Its `out_file` is deliberately outside the write allowlist: a probe that
+   wrote anything would be a probe with a side effect. Before that batch
    this line says the shape is unmeasured *until the first batch launches*; afterwards the verdict
    is on `host-capabilities.json`, so a later invocation — a resume, or the next turn of the loop —
    reads it back rather than spending another launch, and `--reset` measures again. Run 14 is why

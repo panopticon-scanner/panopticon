@@ -348,8 +348,8 @@ def test_a_malformed_list_selects_no_targeted_projection():
 
 
 def test_the_projection_count_the_prose_states_is_the_count_there_is():
-    # #3958 G2/G5: the disclosure and both guides name how many strict projections a
-    # Codex entry can be handed. Held to `persist.GENERATION_PROJECTIONS`, so adding one
+    # #3958 G2/G5: both guides name how many strict projections a Codex entry can be
+    # handed (the disclosure names each stamped schema instead of a count). Held to `persist.GENERATION_PROJECTIONS`, so adding one
     # without updating the prose fails here.
     projections = persist.GENERATION_PROJECTIONS
     assert len(set(projections)) == len(projections)
@@ -359,13 +359,11 @@ def test_the_projection_count_the_prose_states_is_the_count_there_is():
     words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
     word = words[len(projections)]
     stale = [other for count, other in words.items() if count != len(projections)]
-    disclosure = (ROOT / "skill" / "scripts" / "host_disclosure.py").read_text(encoding="utf-8")
     loop_guide = (ROOT / "skill" / "docs" / "guide" / "driver-run-loop.md").read_text(encoding="utf-8")
     hosts_guide = (ROOT / "skill" / "docs" / "guide" / "host-capabilities.md").read_text(encoding="utf-8")
-    assert disclosure.count("largest of %s strict generation projections" % word) == 2
     assert "one of %s strict generation projections" % word in loop_guide
     assert "use %s provider-facing projections" % word in hosts_guide
-    for text in (disclosure, loop_guide, hosts_guide):
+    for text in (loop_guide, hosts_guide):
         for other in stale:
             assert "%s strict generation projections" % other not in text
             assert "%s provider-facing projections" % other not in text

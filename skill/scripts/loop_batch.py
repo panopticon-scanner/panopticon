@@ -11,7 +11,6 @@ A flat module rather than `runners/loop_batch.py`: `runners/*` may not import
 `scripts.phases.*` (tests/test_layout.py rule 3) and every function here
 does. Same shape, and the same reason, as `money.py` and `ledger.py`.
 """
-import hashlib
 import os
 import re
 import stat
@@ -31,6 +30,7 @@ import scripts.run_manifest as run_manifest
 import scripts.runners.batch as batch_mod
 import scripts.runners.base as runner_base
 import scripts.runners.outage as outage
+import scripts.runners.schema as runners_schema
 
 SETUP_NAMESPACE = runner_base.SETUP_NAMESPACE
 
@@ -798,18 +798,6 @@ SHAPE_REFUTED_NOTICE = (
 SHAPE_SCHEMA, SHAPE_SCHEMA_SHA256 = "schema", "schema_sha256"
 
 
-def _schema_identity(path):
-    """`{schema, schema_sha256}` of the schema file at `path`, or None if unreadable."""
-    if not path:
-        return None
-    try:
-        with open(path, "rb") as stream:
-            digest = hashlib.sha256(stream.read()).hexdigest()
-    except OSError:
-        return None
-    return {SHAPE_SCHEMA: os.path.basename(path), SHAPE_SCHEMA_SHA256: digest}
-
-
 def shape_stamp_superseded(prior, identity):
     """Whether this run's shape stamp `prior` is about a different schema than `identity`.
 
@@ -863,46 +851,101 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
     manifest = load(review_root)
     if not isinstance(fact, dict):
         return None                       # never asked
-    production_schema = persist.production_probe_schema(host)
-    identity = _schema_identity(production_schema)
-    prior = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE)
-    if prior and not shape_stamp_superseded(prior, identity):
-        return None                       # already answered, for this schema
     if fact.get("advertised") is not True:
         return None
     if not (getattr(runner, "OUTPUT_SCHEMA_FLAG", ()) or ()):
         return None
-    template = next((e for e in pending or ()
-                     if isinstance(e, dict) and e.get("delivery") == "return_json"
-                     and e.get("output_schema")), None)
-    if template is None:
+    first = None
+    # #3958: each schema a launch will hand is proven on its own and stamped on its own --
+    # the base review projection for ordinary cells, the targeted one for a cell handed a
+    # list. A healthy targeted proof says nothing about the base file, and the reverse.
+    for key, schema, targeted in persist.shape_proofs(host):
+        hands = [e for e in pending or ()
+                 if isinstance(e, dict) and e.get("delivery") == "return_json"
+                 and e.get("output_schema")
+                 and persist.hands_targeted(e["output_schema"]) == targeted]
+        snapshot, identity = _hand_snapshot(schema, hands)
+        verdict = _prove_one(run_dir, host, runner, hands, env_for, review_root, namespace,
+                             manifest, fact, key, snapshot, identity, targeted)
+        if verdict is None:
+            continue
+        first = first or verdict
+        try:
+            runio._write_json(path, body)
+        except (OSError, ValueError) as exc:   # noqa: BLE001 -- see `_prove_one`
+            print("driver loop: the output-schema shape verdict was not recorded (%s: %s)"
+                  % (type(exc).__name__, exc), file=sys.stderr, flush=True)
+    return first
+
+
+SNAPSHOT_REFUSED_NOTICE = (
+    "driver loop: %s could not be snapshotted into the private schema directory, so the "
+    "%d entr(y/ies) handing it launch without the flag this batch -- a proof is bound to "
+    "the bytes it launched, and these would have none")
+
+
+def _hand_snapshot(schema, hands):
+    """#3958: hand every entry naming `schema` a private, content-addressed snapshot of it.
+
+    `(snapshot path, identity)`, where the identity is the published name and the sha256 of
+    the bytes the snapshot holds -- the bytes the probe AND every launch read, whatever
+    happens to the published file afterwards. When no snapshot can be made, those entries
+    lose the flag (the receipt check still validates their replies), and `(None, None)`."""
+    if not schema:
+        return None, None
+    real = os.path.realpath(schema)
+    named = [e for e in hands if os.path.realpath(e["output_schema"]) == real]
+    made = runners_schema.snapshot_schema(schema)
+    if made is None:
+        for entry in named:
+            entry.pop("output_schema", None)
+        if named:
+            print(SNAPSHOT_REFUSED_NOTICE % (os.path.basename(schema), len(named)),
+                  file=sys.stderr, flush=True)
+        return None, None
+    snapshot, digest = made
+    for entry in named:
+        entry["output_schema"] = snapshot
+    return snapshot, {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest}
+
+
+def _prove_one(run_dir, host, runner, hands, env_for, review_root, namespace, manifest, fact,
+               key, schema, identity, targeted):
+    """Prove the snapshot `schema` once, for the entries `hands`; None if nothing owed.
+
+    On `refuted` the flag comes off exactly those entries -- for the base stamp that is every
+    entry but a targeted one, as before #3958 it was every entry."""
+    hands = [e for e in hands if e.get("output_schema")]
+    if not hands or not schema:
         return None
+    prior = run_manifest.artifact_stamp(manifest, key)
+    if prior and not shape_stamp_superseded(prior, identity):
+        return None                       # already answered, for this schema
     # #3954: the targeted review projection requires the echo, so its answer carries one.
-    targeted = (os.path.basename(production_schema or "")
-                == persist.TARGETED_REVIEW_GENERATION_SCHEMA)
     entry = shape_probe.probe_entry(
-        template, run_dir, schema=production_schema,
+        hands[0], run_dir, schema=schema,
         prompt=((shape_probe.PRODUCTION_TARGETED_PROBE_PROMPT if targeted
-                 else shape_probe.PRODUCTION_PROBE_PROMPT) if production_schema else None))
+                 else shape_probe.PRODUCTION_PROBE_PROMPT) if schema else None))
     if entry is None:
         return None                       # the probe schema is not published
     verdict = shape_probe.prove(host, runner, entry, env_for(entry))
-    fact.update(verdict)
+    stamped = dict(verdict, **(identity or {}))
+    if targeted:
+        fact[hosts.SHAPE_TARGETED] = stamped
+    else:
+        fact.update(stamped)
     try:
         run_manifest.record_artifact_stamp(
-            review_root, manifest, run_manifest.OUTPUT_SCHEMA_SHAPE, namespace=namespace,
-            replace_if=lambda old: shape_stamp_superseded(old, identity),
-            **dict(verdict, **(identity or {})))
-        runio._write_json(path, body)
+            review_root, manifest, key, namespace=namespace,
+            replace_if=lambda old: shape_stamp_superseded(old, identity), **stamped)
     except (OSError, ValueError) as exc:   # noqa: BLE001 -- a lost record costs
         # one repeated launch next invocation; raising costs the run.
         print("driver loop: the output-schema shape verdict was not recorded (%s: %s)"
               % (type(exc).__name__, exc), file=sys.stderr, flush=True)
     if verdict.get(hosts.SHAPE) != hosts.SHAPE_REFUTED:
         return verdict
-    for candidate in pending or ():
-        if isinstance(candidate, dict):
-            candidate.pop("output_schema", None)
+    for candidate in hands:
+        candidate.pop("output_schema", None)
     print(SHAPE_REFUTED_NOTICE
           % (host, fact.get("flag") or "an output-schema flag",
              verdict.get(hosts.SHAPE_DETAIL) or "no detail recorded"),

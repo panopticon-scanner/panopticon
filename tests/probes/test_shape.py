@@ -182,7 +182,7 @@ class ShapeProofTest(unittest.TestCase):
             }},
         })
         self.assertEqual(1, len(lines))
-        self.assertIn("shape REFUTED by one launch", lines[0])
+        self.assertIn("REFUTED by one launch", lines[0])
         self.assertIn("stderr only", lines[0])
         self.assertIn("unexpected argument", lines[0])
         self.assertNotIn("shape proven", lines[0])
@@ -224,6 +224,53 @@ class ShapeProofTest(unittest.TestCase):
         stdout = json.dumps({"type": "error", "message": "tool execution failed"})
         verdict = self._codex_prove(stdout=stdout)
         self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    # ---- #3958: the provider's structured schema refusal -----------------------
+
+    _SCHEMA_REFUSAL = {"message": "Invalid schema for response_format 'codex_output_schema': "
+                                  "In context=(), 'required' is required to be supplied",
+                       "type": "invalid_request_error", "param": "text.format.schema",
+                       "code": "invalid_json_schema"}
+
+    def test_a_codex_structured_schema_refusal_alone_is_refuted(self):
+        # The event alone, slow enough that every other rule would call it accepted.
+        for event in ({"type": "turn.failed", "error": self._SCHEMA_REFUSAL},
+                      {"type": "turn.failed",
+                       "error": {"message": json.dumps({"error": self._SCHEMA_REFUSAL})}},
+                      {"type": "error", "message": json.dumps({"error": self._SCHEMA_REFUSAL})}):
+            with self.subTest(event=event["type"]):
+                stdout = "\n".join(json.dumps(item) for item in (
+                    {"type": "thread.started", "thread_id": "shape-session"}, event))
+                verdict = self._codex_prove(
+                    stdout=stdout, elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 10)
+                self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+                self.assertIn("invalid_json_schema", verdict[hosts.SHAPE_DETAIL])
+
+    def test_a_structured_refusal_is_not_taken_from_stderr(self):
+        # Control: the same code on stderr only keeps the stderr rule (slow: unmeasured).
+        verdict = self._codex_prove(stderr="error: invalid_json_schema",
+                                    elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS)
+        self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])
+        self.assertIn("stderr only", verdict[hosts.SHAPE_DETAIL])
+
+    def test_another_structured_failure_still_proves_the_argv(self):
+        stdout = json.dumps({"type": "turn.failed",
+                             "error": {"message": "context window exceeded",
+                                       "code": "context_length_exceeded"}})
+        verdict = self._codex_prove(stdout=stdout)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_the_refusal_reader_is_bounded_and_typed(self):
+        refusal = shape_probe._schema_refusal
+        self.assertTrue(refusal({"code": "invalid_json_schema"}))
+        self.assertTrue(refusal({"error": {"code": "invalid_json_schema"}}))
+        self.assertFalse(refusal({"code": "other"}))
+        self.assertFalse(refusal(None))
+        self.assertFalse(refusal(["invalid_json_schema"]))
+        deep = {"code": "invalid_json_schema"}
+        for _ in range(shape_probe._SCHEMA_REFUSAL_DEPTH + 1):
+            deep = {"error": deep}
+        self.assertFalse(refusal(deep))
 
     def test_the_refutation_detail_is_redacted(self):
         runner = _Runner(result=_failed("exit 1", stderr="key sk-ant-api03-AAAABBBBCCCCDDDD"))
