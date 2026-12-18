@@ -413,3 +413,70 @@ def test_a_reply_echoing_the_list_passes_generation_and_receipt():
     entry = _targeted_entry(targets)
     stamped = persist._controller_stamp(entry, copy.deepcopy(reply))
     jsonschema.validate(stamped, _load("findings-envelope-schema.json"))
+
+
+# --- #3961: the echo is pinned to the list the cell was handed --------------------------
+def _pinned(targets):
+    return persist.pinned_targeted_schema(_load(TARGETED), targets)
+
+
+def test_an_empty_echo_for_a_handed_list_is_refused_by_the_projection():
+    # The run that failed: a one-path list answered `findings: []`, `targeted_review: []`.
+    reply = dict(_sec_reply(["src/a.c"]), findings=[])
+    pinned = jsonschema.Draft7Validator(_pinned(["src/a.c"]))
+    assert pinned.is_valid(reply)
+    assert not pinned.is_valid(dict(reply, targeted_review=[]))
+    # The published template alone allowed it -- which is why the cell exhausted.
+    assert jsonschema.Draft7Validator(_load(TARGETED)).is_valid(dict(reply, targeted_review=[]))
+
+
+def test_the_projection_for_an_n_path_list_pins_exactly_those_paths():
+    targets = ["src/a.c", "lib/b.c", "lib/c.c"]
+    echo = _pinned(targets)["properties"]["targeted_review"]
+    assert echo == {"type": "array", "minItems": 3, "maxItems": 3,
+                    "items": {"type": "string", "enum": targets}}
+    pinned = jsonschema.Draft7Validator(_pinned(targets))
+    reply = _sec_reply(targets)
+    assert pinned.is_valid(reply)
+    for wrong in (targets[:2], targets + ["lib/d.c"], ["src/a.c", "lib/b.c", "lib/x.c"], []):
+        assert not pinned.is_valid(dict(reply, targeted_review=wrong)), wrong
+    # Only the echo changes; everything else is the template's, byte for byte.
+    rest = _pinned(targets)
+    rest["properties"] = dict(rest["properties"],
+                              targeted_review=_load(TARGETED)["properties"]["targeted_review"])
+    assert rest == _load(TARGETED)
+
+
+def test_a_pinned_projection_passes_the_provider_screen():
+    for targets in (["src/a.c"], ["src/a.c", "lib/b.c"], ["f%03d.c" % i for i in range(251)]):
+        data = json.dumps(_pinned(targets), separators=(",", ":")).encode()
+        path, _digest = runners_schema.store_snapshot(data)
+        assert strict_output_schema(path) == path, len(targets)
+
+
+def test_past_the_large_enum_limits_only_the_count_is_pinned():
+    many = ["f%03d.c" % i for i in range(persist.PIN_MAX_PATHS + 1)]
+    echo = _pinned(many)["properties"]["targeted_review"]
+    assert (echo["minItems"], echo["maxItems"]) == (len(many),) * 2
+    assert echo["items"] == _load(TARGETED)["properties"]["targeted_review"]["items"]
+    assert "enum" in _pinned(many[:-1])["properties"]["targeted_review"]["items"]
+    long = ["d/" + "x" * 2000 + "%d.c" % i for i in range(8)]
+    assert "enum" not in _pinned(long)["properties"]["targeted_review"]["items"]
+    assert "enum" in _pinned(long[:7])["properties"]["targeted_review"]["items"]
+    # Exactly at the text limit the values are pinned; one character past it, only the count.
+    def paths_of(text):                       # distinct repository paths, `text` as JSON
+        paths = ["p%d/" % i + "/".join(["x" * 99] * 20) for i in range(7)]
+        paths[-1] += "y" * (text - len(json.dumps(paths)))
+        assert len(json.dumps(paths)) == text and all(len(p) <= 4096 for p in paths)
+        return paths
+    assert "enum" in _pinned(paths_of(persist.PIN_MAX_ENUM_TEXT))[
+        "properties"]["targeted_review"]["items"]
+    assert "enum" not in _pinned(paths_of(persist.PIN_MAX_ENUM_TEXT + 1))[
+        "properties"]["targeted_review"]["items"]
+
+
+def test_a_list_no_echo_could_match_pins_nothing():
+    for targets in ([], ["src/a.c", "src/a.c"], [""], ["../a.c"], [None]):
+        assert _pinned(targets) is None, targets
+    assert persist.pinned_targeted_schema(_load(GENERATION_NAMES["review"]), ["src/a.c"]) is None
+    assert persist.pinned_targeted_schema(None, ["src/a.c"]) is None

@@ -11,6 +11,7 @@ A flat module rather than `runners/loop_batch.py`: `runners/*` may not import
 `scripts.phases.*` (tests/test_layout.py rule 3) and every function here
 does. Same shape, and the same reason, as `money.py` and `ledger.py`.
 """
+import json
 import os
 import re
 import stat
@@ -864,7 +865,7 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
                  if isinstance(e, dict) and e.get("delivery") == "return_json"
                  and e.get("output_schema")
                  and persist.hands_targeted(e["output_schema"]) == targeted]
-        snapshot, identity, refused = _hand_snapshot(schema, hands)
+        snapshot, identity, refused = _hand_snapshot(schema, hands, targeted)
         if refused:
             _record_snapshot_refused(schema, review_root, namespace, manifest, fact)
             _write_fact(path, body)
@@ -906,31 +907,70 @@ SNAPSHOT_REFUSED_NOTICE = (
     "the bytes it launched, and these would have none")
 
 
-def _hand_snapshot(schema, hands):
+def _hand_snapshot(schema, hands, targeted=False):
     """#3958: hand every entry naming `schema` a private, content-addressed snapshot of it.
 
     `(snapshot path, identity, refused)`, where the identity is the published name and the sha256 of
     the bytes the snapshot holds -- the bytes the probe AND every launch read, whatever
     happens to the published file afterwards, and how many entries lost the flag: when no
     snapshot can be made, those entries launch without it (the receipt check still
-    validates their replies) and `(None, None, <how many>)` is returned."""
+    validates their replies) and `(None, None, <how many>)` is returned.
+
+    #3961: the targeted projection is handed PINNED. Each entry gets its own snapshot of
+    the template pinned to the list it was handed (`persist.pinned_targeted_schema`), and
+    the path returned -- the one the proof launches -- is the template pinned to
+    `persist.PROBE_TARGETS`. The shape is proven once, on that; each cell's paths ride on
+    it. An entry whose pinned copy cannot be made loses the flag and is counted."""
     if not schema:
         return None, None, 0
     real = os.path.realpath(schema)
     named = [e for e in hands if os.path.realpath(e["output_schema"]) == real]
     made = runners_schema.snapshot_schema(schema)
+    template = None
+    if made is not None and targeted:
+        template = _snapshot_template(made[0])
+        made = _store_pinned(template, persist.PROBE_TARGETS)
     if made is None:
-        for entry in named:
-            entry.pop("output_schema", None)
-        if named:
-            print(SNAPSHOT_REFUSED_NOTICE % (os.path.basename(schema), len(named)),
-                  file=sys.stderr, flush=True)
-        return None, None, len(named)
+        return None, None, _drop_flag(schema, named)
     snapshot, digest = made
+    refused = []
     for entry in named:
-        entry["output_schema"] = snapshot
+        handed = _store_pinned(template, persist.handed_targets(entry)) if targeted else made
+        if handed is None:
+            refused.append(entry)
+        else:
+            entry["output_schema"] = handed[0]
     return (snapshot, {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest},
-            0)
+            _drop_flag(schema, refused))
+
+
+def _snapshot_template(snapshot):
+    """What an intact snapshot holds, parsed, or None (#3961). `pinned_targeted_schema`
+    pins only a JSON object with a `targeted_review` property, so nothing else is checked here."""
+    data = runners_schema.snapshot_bytes(snapshot)
+    try:
+        return json.loads(data) if data is not None else None
+    except ValueError:
+        return None
+
+
+def _store_pinned(template, paths):
+    """`template` pinned to `paths`, stored as its own snapshot: `(path, sha256)`, or None."""
+    pinned = persist.pinned_targeted_schema(template, paths)
+    if pinned is None:
+        return None
+    return runners_schema.store_snapshot(
+        json.dumps(pinned, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+
+
+def _drop_flag(schema, entries):
+    """Take the flag off `entries`, which could not be handed a snapshot; how many."""
+    for entry in entries:
+        entry.pop("output_schema", None)
+    if entries:
+        print(SNAPSHOT_REFUSED_NOTICE % (os.path.basename(schema), len(entries)),
+              file=sys.stderr, flush=True)
+    return len(entries)
 
 
 def _prove_one(run_dir, host, runner, hands, env_for, review_root, namespace, manifest, fact,

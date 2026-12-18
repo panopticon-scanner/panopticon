@@ -428,6 +428,21 @@ class TestTheSchemaSnapshotBoundary(unittest.TestCase):
         self.assertEqual([], schema_rules.schema_argv(("--output-schema",),
                                                       {"output_schema": path}))
 
+    def test_derived_bytes_are_stored_under_the_same_boundary(self):
+        # #3961: the loop's pinned projections go through the one writer snapshots use.
+        data = b'{"type":"object","title":"pinned"}'
+        path, digest = schema_rules.store_snapshot(data)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+        self.assertEqual(path, schema_rules.admitted_snapshot(path))
+        self.assertEqual(data, schema_rules.snapshot_bytes(path))
+        self.assertEqual(0o400, os.stat(path).st_mode & 0o777)
+        self.assertEqual((path, digest), schema_rules.store_snapshot(data))   # reused
+        self.assertIsNone(schema_rules.store_snapshot(b" " * (schema_rules.INLINE_SCHEMA_MAX + 1)))
+        self.assertIsNotNone(schema_rules.store_snapshot(b" " * schema_rules.INLINE_SCHEMA_MAX))
+        for wrong in (None, "{}", bytearray(b"{}")):
+            self.assertIsNone(schema_rules.store_snapshot(wrong), wrong)
+        self.assertIsNone(schema_rules.snapshot_bytes(self.published))     # not a snapshot
+
     def test_a_snapshot_is_the_published_bytes_named_by_their_digest(self):
         path, digest = self._snapshot()
         self.assertEqual(self.digest, digest)

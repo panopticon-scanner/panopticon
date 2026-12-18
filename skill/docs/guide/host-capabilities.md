@@ -210,7 +210,17 @@ a directory that is not a link and is the operator's own with no group or other 
 after a file changed proves the new bytes once; a `refuted` stamp is never measured again (#3958). A
 refused base projection removes the flag from every entry but a targeted one; a refused targeted
 projection, from targeted entries only; either way the reply falls back to fenced JSON plus receipt
-validation. A Codex `turn.failed` event whose error carries `invalid_json_schema` is a refusal, not
+validation. The published targeted projection only requires an array, so on its own it let Codex
+answer a one-path list with `[]` on every attempt. The loop therefore hands each targeted cell a
+snapshot of that projection pinned to its own list: `minItems` = `maxItems` = the number of paths,
+and each item one of them (`persist.pinned_targeted_schema`). The provider then refuses an empty,
+short, long or foreign echo. The strict subset has no positional `prefixItems`, so order and
+duplicates stay with the receipt check. Past 250 paths, or 15,000 characters of paths, only the
+count is pinned. The targeted shape is proven once per run, on the projection pinned to the
+probe's own path (`probe.c`), and its stamp names the sha256 of those pinned bytes. Each cell's
+pinned list rides on that one proof, which differs from it only in the count and the path values.
+A cell whose pinned copy cannot be stored launches without the flag and is recorded as such
+(#3961). A Codex `turn.failed` event whose error carries `invalid_json_schema` is a refusal, not
 an accepted argv. An unmeasured proof changes nothing. The review projection is kept below 64 KiB so
 complexity cannot silently turn into a per-entry outage.
 

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A Codex cell handed a `targeted_review` list can no longer echo it empty (#3961).** The
+  targeted schema from #3954 only required `targeted_review` to be an array. So Codex answered
+  a one-path list with `"findings": [], "targeted_review": []` on all three attempts, `persist`
+  refused each one, and the run lost the cell. Each targeted cell is now handed that schema
+  pinned to its own list: exactly as many items as it was handed, each one of those paths. The
+  provider refuses an empty or foreign echo itself. Order and duplicates are still checked by
+  `persist` after the reply, which stays the backstop. Past the provider's large-enum limits
+  (250 paths, or 15,000 characters of paths) only the count is pinned. The shape is proven
+  once per run, on the schema pinned to the probe's own path, and each cell's list rides on
+  that proof; the host disclosure says so. A stamp from before this change hashed the unpinned
+  file, so a resumed run proves the pinned shape once. The review prompt now says to echo the
+  list exactly, in order, even when `findings` is empty.
+
 - **A Codex security cell handed a `targeted_review` list can return it (#3954).** A SEC
   review cell handed files Semgrep could not parse must echo that list, and its reply is
   refused without it. Codex is given the review cell's generation schema as a strict

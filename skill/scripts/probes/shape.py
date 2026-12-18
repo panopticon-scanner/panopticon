@@ -67,9 +67,11 @@ PRODUCTION_PROBE_PROMPT = (
     '{"run_id":"probe","role":"domain_panel","domain":"COD","group":"probe"}}'
 )
 # #3954: the same answer for the targeted review projection, which requires the echo.
+# #3961: that projection is pinned to the list it is handed, and the proof's is
+# `persist.PROBE_TARGETS`, so the answer echoes exactly that list.
 PRODUCTION_TARGETED_PROBE_PROMPT = (
     'Reply with exactly this JSON object and nothing else: '
-    '{"schema_version":1,"findings":[],"targeted_review":[],"_panopticon":'
+    '{"schema_version":1,"findings":[],"targeted_review":["probe.c"],"_panopticon":'
     '{"run_id":"probe","role":"domain_panel","domain":"SEC","group":"probe"}}'
 )
 # One turn and thirty seconds. The measurement is about the ARGV: a CLI that

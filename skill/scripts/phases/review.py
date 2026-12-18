@@ -537,7 +537,8 @@ def _render_targeted_review(domain, targets):
         "Review each one manually for security despite the scanner gap. In the "
         "output object, say that you completed this work by including exactly "
         "`\"targeted_review\": %s`. The controller validates that list; omitting "
-        "or changing it leaves the file uncovered.\n\n" % echo)
+        "or changing it leaves the file uncovered. Echo it exactly, in this order, "
+        "even when `findings` is empty: an empty `targeted_review` is refused.\n\n" % echo)
 
 
 def _cell_entry(review_root, manifest, group, domain, files, tests, host, bundle,

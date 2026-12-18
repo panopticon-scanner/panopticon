@@ -735,6 +735,10 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
                       lines[0])
         self.assertIn("targeted review projection (review-cell-targeted-generation-schema.json) "
                       "was proven by its own launch (accepted in 11 ms)", lines[0])
+        # #3961: the proof decision -- one launch for the pinned shape, not one per list.
+        self.assertIn("pinned to one probe path; each cell is handed that projection pinned "
+                      "to its own list", lines[0])
+        self.assertIn("rides on this one proof", lines[0])
 
     def test_codex_fallback_names_the_base_schema_and_claims_nothing_for_a_targeted_cell(self):
         # The targeted file is missing: only the base projection was stamped, and a cell
