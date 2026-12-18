@@ -383,6 +383,12 @@ def _carry_output_schema_shape(fresh, manifest):
     if isinstance(targeted, dict) and targeted.get(hosts.SHAPE):
         fact[hosts.SHAPE_TARGETED] = {key: targeted.get(key) for key in
                                       (hosts.SHAPE, hosts.SHAPE_DETAIL, "schema")}
+    elif (fresh.get("host") in persist.STRICT_GENERATION_HOSTS
+          and not persist.targeted_schema_published()):
+        # The disclosure is pure (no file reads), so the fact it needs is put here: a cell
+        # handed a list on this install launches with no output schema at all.
+        fact[hosts.SHAPE_TARGETED] = {"schema": persist.TARGETED_REVIEW_GENERATION_SCHEMA,
+                                      hosts.SHAPE_PUBLISHED: False}
 
 
 def _gating_states(states):

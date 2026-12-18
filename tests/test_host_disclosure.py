@@ -739,9 +739,9 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
     def test_codex_fallback_names_the_base_schema_and_claims_nothing_for_a_targeted_cell(self):
         # The targeted file is missing: only the base projection was stamped, and a cell
         # handed a list launches with no --output-schema.
-        with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA",
-                               "absent-targeted-generation-schema.json"):
-            lines = host_disclosure.notes(self._envelope(self._codex_fact(), host="codex"))
+        lines = host_disclosure.notes(self._envelope(self._codex_fact(
+            {"schema": "review-cell-targeted-generation-schema.json",
+             hosts.SHAPE_PUBLISHED: False}), host="codex"))
         self.assertEqual(1, len(lines))
         line = lines[0]
         self.assertIn("base review projection (review-cell-generation-schema.json) was proven",
@@ -766,14 +766,14 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
             "at": "t"}}
         envelope = self._envelope({"flag": "--output-schema", "advertised": True,
                                    "detail": "advertised"}, host="codex")
-        host_posture._carry_output_schema_shape(envelope, manifest)
         with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA",
                                "absent-targeted-generation-schema.json"):
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                host_posture._emit_posture_disclosure(envelope)
-            report = html_mod.unescape(html_report._render_host_capabilities(
-                {"host_capabilities": envelope}))
+            host_posture._carry_output_schema_shape(envelope, manifest)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            host_posture._emit_posture_disclosure(envelope)
+        report = html_mod.unescape(html_report._render_host_capabilities(
+            {"host_capabilities": envelope}))
         for rendered in (err.getvalue(), report):
             with self.subTest(rendered=rendered[:40]):
                 self.assertIn("base review projection (review-cell-generation-schema.json) "
@@ -799,6 +799,29 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
         self.assertEqual((hosts.SHAPE_REFUTED, "b.json"), (fact[hosts.SHAPE], fact["schema"]))
         self.assertEqual({hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "t",
                           "schema": "t.json"}, fact[hosts.SHAPE_TARGETED])
+
+    def test_the_posture_records_an_unpublished_targeted_file_on_a_strict_host_only(self):
+        # The disclosure reads no files; the carry step records the fact it needs.
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        stamped = {run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED: {
+            hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "t", "schema": "t.json"}}
+        cases = (("codex", True, {}, None),
+                 ("codex", False, {}, {"schema": "absent-targeted-generation-schema.json",
+                                       hosts.SHAPE_PUBLISHED: False}),
+                 ("codex", False, stamped, {hosts.SHAPE: hosts.SHAPE_PROVEN,
+                                            hosts.SHAPE_DETAIL: "t", "schema": "t.json"}),
+                 ("claude", False, {}, None))
+        for host, published, manifest, expected in cases:
+            with self.subTest(host=host, published=published, stamped=bool(manifest)):
+                envelope = self._envelope({"flag": "--output-schema", "advertised": True,
+                                           "detail": "advertised"}, host=host)
+                name = (persist.TARGETED_REVIEW_GENERATION_SCHEMA if published
+                        else "absent-targeted-generation-schema.json")
+                with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA", name):
+                    host_posture._carry_output_schema_shape(envelope, manifest)
+                fact = envelope[hosts.CLI_FLAGS][hosts.OUTPUT_SCHEMA]
+                self.assertEqual(expected, fact.get(hosts.SHAPE_TARGETED))
 
     def test_codex_names_a_refuted_targeted_projection(self):
         lines = host_disclosure.notes(self._envelope(self._codex_fact(

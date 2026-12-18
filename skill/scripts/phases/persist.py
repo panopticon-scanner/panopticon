@@ -151,6 +151,11 @@ def hands_targeted(schema_path):
             and os.path.basename(schema_path) == TARGETED_REVIEW_GENERATION_SCHEMA)
 
 
+def targeted_schema_published():
+    """Whether this install publishes the targeted review projection (#3958)."""
+    return os.path.isfile(version.reference_path(TARGETED_REVIEW_GENERATION_SCHEMA))
+
+
 def shape_proofs(host):
     """#3958: `(stamp key, schema, targeted)` for each schema a production launch hands.
 

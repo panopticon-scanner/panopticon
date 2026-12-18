@@ -12,7 +12,6 @@ the fix for it.
 the remedy. 'unenforced' alone is not a disclosure; it is a mood."
 """
 import hashlib
-import os
 
 from scripts import hosts
 
@@ -426,12 +425,9 @@ def _codex_shape_line(row, host, shape, flag, detail):
 
 def _targeted_clause(sub, flag):
     """`(constrained, clause)` for the targeted review projection's own verdict."""
-    import scripts._version as version          # deferred: a light module, read per call
-    import scripts.phases.persist as persist    # deferred: persist imports far more than this
-    name = persist.TARGETED_REVIEW_GENERATION_SCHEMA
     sub = sub if isinstance(sub, dict) else {}
     state, detail = sub.get(hosts.SHAPE), sub.get(hosts.SHAPE_DETAIL) or "no detail recorded"
-    named = sub.get("schema") or name
+    named = sub.get("schema") or "a schema this stamp does not name"
     if state == hosts.SHAPE_PROVEN:
         return True, ("the targeted review projection (%s) was proven by its own launch (%s)"
                       % (named, detail))
@@ -439,15 +435,15 @@ def _targeted_clause(sub, flag):
         return False, ("the targeted review projection (%s) was REFUTED by its own launch (%s), "
                        "so a cell handed a targeted_review list launches without %s"
                        % (named, detail, flag))
-    if not os.path.isfile(version.reference_path(name)):
+    if sub.get(hosts.SHAPE_PUBLISHED) is False:
         return False, ("the targeted review projection (%s) is not published on this install, "
                        "so a cell handed a targeted_review list launches without %s and is not "
-                       "provider-constrained" % (name, flag))
+                       "provider-constrained" % (named, flag))
     if state == hosts.SHAPE_UNMEASURED:
         return False, ("the targeted review projection's own launch was unmeasured (%s)"
                        % detail)
-    return False, ("the targeted review projection (%s) awaits its own proof, on the first "
-                   "batch that hands it" % name)
+    return False, ("the targeted review projection awaits its own proof, on the first batch "
+                   "that hands it")
 
 
 def disclosure_digest(envelope):

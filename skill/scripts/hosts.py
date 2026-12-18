@@ -97,6 +97,7 @@ SHAPE = "shape"
 SHAPE_DETAIL = "shape_detail"
 # #3958: the targeted review projection's own verdict, nested in the output-schema fact.
 SHAPE_TARGETED = "targeted"
+SHAPE_PUBLISHED = "published"      # False when this install lacks the targeted file
 SHAPE_PROVEN, SHAPE_REFUTED, SHAPE_UNMEASURED = "proven", "refuted", "unmeasured"
 
 # --- capability states (F3 consumes these; defined here so one module owns
