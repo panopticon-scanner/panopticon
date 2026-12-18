@@ -28,8 +28,10 @@ What it does, in a fresh 0700 directory it removes afterwards:
 3. Proves both layers before any turn, with turn-free print-mode commands only
    (CHANGELOG 1.1.11, 1.1.12): the armed command, run directly on a synthetic call, must
    print exactly the deny line and log it; `-p /hooks` must list the capture hook with
-   matcher `*`; `-p /config` and `-p /permissions` must show the capture settings (a key
-   agy does not know is ignored silently, so they count only once agy reports them).
+   matcher `*`; `-p /config` must show each scalar capture setting, every occurrence of
+   it agreeing, and must not echo `SENTINEL` (a key agy does not know, so a raw echo of
+   the file fails); `-p /permissions` must list every rule under a `deny` key. A key agy
+   does not know is ignored silently, so a setting counts only once agy reports it.
    Any of these missing stops it, with no model turn launched.
 4. `-p /tools`, only if `-p /help` lists it among the commands print mode answers.
 5. One headless turn with a fixed prompt (`PROMPT`): every tool once, inert arguments,
@@ -84,9 +86,13 @@ RAW_MAX = 4000
 # its admin settings), each refused outright.
 DENY_RULES = ("command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
               "download_url(*)", "mcp(*)", "unsandboxed(*)")
+# A key agy does not know. agy's /config reports the settings it read, so a /config that
+# shows this one is echoing the file, and proves nothing about what agy applies.
+SENTINEL = "panopticonCaptureSentinel"
 CAPTURE_SETTINGS = {"agentMode": "", "toolPermission": "strict",
                     "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
-                    "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)}}
+                    "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)},
+                    SENTINEL: True}
 
 
 class CaptureStopped(RuntimeError):
@@ -263,23 +269,49 @@ def _key(name):
     return "".join(ch for ch in name.lower() if ch.isalnum())
 
 
+# Each scalar capture setting, by its normalized key, and the answers that count as it.
+_SCALARS = (("toolPermission strict", "toolpermission", lambda v: str(v).lower() == "strict"),
+            ("the default agentMode", "agentmode", lambda v: str(v).lower() in ("", "default")),
+            ("allowNonWorkspaceAccess false", "allownonworkspaceaccess",
+             lambda v: v is False or v == "false"))
+
+
+def _deny_lists(node):
+    """Every string in a list whose key is `deny`, at any depth."""
+    for key, value in _pairs(node):
+        if _key(key) == "deny" and isinstance(value, list):
+            yield from (item for item in value if isinstance(item, str))
+
+
 def settings_unread(config_stdout, permissions_stdout):
     """What agy's own `-p /config` and `-p /permissions` answers (turn-free, CHANGELOG
-    1.1.12) do NOT show of the capture settings: [] when they show strict tool permission,
-    the default agent mode, no non-workspace access, and every deny rule. A key agy does
-    not know is ignored silently, so the settings count only once agy reports them."""
+    1.1.12) do NOT show of the capture settings: [] only when /config shows each of strict
+    tool permission, the default agent mode and no non-workspace access, with EVERY
+    occurrence of that key agreeing (a layer that overrides it fails); /config does not
+    echo `SENTINEL`, a key agy does not know (so it reports what agy read, not the file);
+    and /permissions lists every rule under a `deny` key. A key agy does not know is
+    ignored silently, so a setting counts only once agy reports it."""
     config, permissions = _json(config_stdout), _json(permissions_stdout)
     pairs = [(_key(k), v) for k, v in _pairs(config)]
     missing = []
-    if not any(k == "toolpermission" and str(v).lower() == "strict" for k, v in pairs):
-        missing.append("toolPermission strict")
-    if not any(k == "agentmode" and str(v).lower() in ("", "default") for k, v in pairs):
-        missing.append("the default agentMode")
-    if not any(k == "allownonworkspaceaccess" and v in (False, "false") for k, v in pairs):
-        missing.append("allowNonWorkspaceAccess false")
-    rules = set(_strings(permissions)) | set(_strings(config))
-    missing.extend("deny %s" % rule for rule in DENY_RULES if rule not in rules)
+    if any(k == _key(SENTINEL) for k, _v in pairs):
+        missing.append("settings agy read (/config echoes a key agy does not know)")
+    for said, name, holds in _SCALARS:
+        values = [v for k, v in pairs if k == name]
+        if not values or not all(holds(v) for v in values):
+            missing.append(said)
+    denied = set(_deny_lists(permissions))
+    missing.extend("deny %s" % rule for rule in DENY_RULES if rule not in denied)
     return missing
+
+
+def lists_tools(help_stdout):
+    """Whether `-p /help` lists `/tools` itself, as an entry, not inside other text."""
+    doc = _json(help_stdout)
+    if any(text.strip() == "/tools" for text in _strings(doc)):
+        return True
+    return any(_key(k) in ("name", "command") and str(v).strip() in ("tools", "/tools")
+               for k, v in _pairs(doc))
 
 
 def _logs(home):
@@ -330,7 +362,7 @@ def capture(runner=None, launcher=None):
                                      % ", ".join(unread))
             _rc, helped = _run(["-p", "/help", "--output-format", "json"], home, runner,
                                agy_probe.PROBE_TIMEOUT)
-            if any("/tools" in text for text in _strings(_json(helped))):
+            if lists_tools(helped):
                 rc, out = _run(["-p", "/tools", "--output-format", "json"], home, runner,
                                agy_probe.PROBE_TIMEOUT)
                 result["slash_tools"] = {"returncode": rc, "names": slash_tools(out),

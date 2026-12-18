@@ -1212,7 +1212,8 @@ class TestTheCaptureHelper(unittest.TestCase):
                 "enableTerminalSandbox": True,
                 "permissions": {"allow": [], "ask": [], "deny": [
                     "command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
-                    "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]}}
+                    "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]},
+                "panopticonCaptureSentinel": True}
 
     tools_noise = None
 
@@ -1246,7 +1247,8 @@ class TestTheCaptureHelper(unittest.TestCase):
                             "command": hook["command"]}] if hooks_listed else []
                 return reply(cmd, {"command": {"data": {"hooks": [{"actions": actions}]}}})
             if prompt == "/config":
-                shown = {k: v for k, v in settings.items() if k not in ("permissions", config_drop)}
+                shown = {k: v for k, v in settings.items()
+                         if k not in ("permissions", config_drop, "panopticonCaptureSentinel")}
                 return reply(cmd, {"command": {"data": {"settings": shown}}})
             if prompt == "/permissions":
                 rules = [] if config_drop == "permissions" else settings["permissions"]["deny"]
@@ -1403,6 +1405,46 @@ class TestTheCaptureHelper(unittest.TestCase):
                     capture.capture(runner=self._fake(seen),
                                     launcher=lambda argv, **kw: answer)
                 self.assertEqual([], [cmd for cmd in seen if "-p" in cmd])
+
+    def test_the_settings_check_is_not_fooled(self):
+        import scripts.probes.agy_capture as capture
+        rules = list(capture.DENY_RULES)
+        good = {"toolPermission": "strict", "agentMode": "", "allowNonWorkspaceAccess": False}
+        good_permissions = json.dumps({"deny": rules})
+        self.assertEqual([], capture.settings_unread(json.dumps(good), good_permissions))
+        for name, config, permissions, said in (
+                ("the rules under allow", good, {"allow": rules, "deny": []}, "deny command(*)"),
+                ("a raw echo of the file, /permissions empty",
+                 dict(good, permissions={"deny": rules}, panopticonCaptureSentinel=True), {},
+                 "/config echoes a key agy does not know"),
+                ("a raw echo with the rules", dict(good, panopticonCaptureSentinel=True),
+                 {"deny": rules}, "/config echoes"),
+                ("an effective layer that overrides the user one",
+                 {"user": good, "effective": {"toolPermission": "default", "agentMode": "auto",
+                                              "allowNonWorkspaceAccess": True}},
+                 {"deny": rules}, "toolPermission strict"),
+                ("the rules under an unrelated key", good, {"examples": rules}, "deny mcp(*)"),
+                ("the rules only in /config", dict(good, deny=rules), {}, "deny command(*)"),
+                ("not JSON", "not json", "not json", "toolPermission strict")):
+            with self.subTest(name):
+                config_out = config if isinstance(config, str) else json.dumps(config)
+                permissions_out = (permissions if isinstance(permissions, str)
+                                   else json.dumps(permissions))
+                unread = capture.settings_unread(config_out, permissions_out)
+                self.assertTrue(any(said in item for item in unread), unread)
+
+    def test_help_must_list_tools_exactly(self):
+        import scripts.probes.agy_capture as capture
+        for body, listed in (({"commands": ["/hooks", "/tools"]}, True),
+                             ({"commands": [{"name": "tools", "summary": "x"}]}, True),
+                             ({"commands": [" /tools "]}, True),
+                             ({"commands": ["/toolsets"]}, False),
+                             ({"note": "/tools is interactive-only"}, False),
+                             ({"commands": [{"name": "toolsets"}]}, False),
+                             ("not json", False)):
+            with self.subTest(body=body):
+                self.assertIs(listed, capture.lists_tools(
+                    body if isinstance(body, str) else json.dumps(body)))
 
     def test_tools_is_asked_only_when_help_lists_it(self):
         import scripts.probes.agy_capture as capture
