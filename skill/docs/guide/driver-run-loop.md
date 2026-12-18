@@ -406,8 +406,8 @@ recursively, every property must also be required and each object must set
 `definitions`, unsupported composition, external references, malformed or unknown keywords, and
 shapes over the documented provider limits are refused. Before building an argv, the runner checks
 the published schema named by the entry. An incompatible schema stays on the entry but is omitted
-from the Codex argv. Codex entries select one of four strict generation projections (review,
-primary verify, backup verify and tool-advisor); Claude keeps the original role schema byte-for-byte.
+from the Codex argv. Codex entries select one of five strict generation projections (review,
+targeted review, primary verify, backup verify and tool-advisor); Claude keeps the original role schema byte-for-byte.
 After the controller stamps any omitted cell identity, `phases.persist.write_reply` independently
 validates every returned role against the unmodified Draft-7 `role_schema(entry)` before writing it.
 The generation projection is an optimization and the broad receipt contract remains authoritative

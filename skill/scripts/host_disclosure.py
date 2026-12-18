@@ -367,43 +367,97 @@ def _shape_line(row, host):
     """
     shape, flag = row.get(hosts.SHAPE), row.get("flag") or "its output-schema flag"
     detail = row.get(hosts.SHAPE_DETAIL) or "no detail recorded"
+    refused = row.get(hosts.SHAPE_SNAPSHOT_REFUSED)
+    if host == "codex":
+        return [_codex_shape_line(row, host, shape, flag, detail) + _snapshot_caveat(refused, flag)]
     if shape == hosts.SHAPE_PROVEN:
-        if host == "codex":
-            return [("production replies are provider-schema-constrained on host %r -- %s "
-                     + "advertised and the largest of four strict generation projections "
-                     + "was proven by one launch (%s); persist.write_reply separately "
-                     + "validates each returned role against its broad receipt schema")
-                    % (host, flag, detail)]
-        return [("replies are schema-constrained this run on host %r -- %s advertised, "
-                 + "shape proven by one launch (%s)") % (host, flag, detail)]
+        return [("replies are %sschema-constrained this run on host %r -- %s advertised, "
+                 + "shape proven by one launch (%s)%s")
+                % ("only partly " if refused else "", host, flag, detail,
+                   _snapshot_caveat(refused, flag))]
     if shape == hosts.SHAPE_REFUTED:
         return [("replies are not schema-constrained this run on host %r -- %s "
                  + "advertised, shape REFUTED by one launch (%s) -- entries launch "
                  + "without the flag and reply in fenced JSON, which the driver "
                  + "validates against the role's receipt schema") % (host, flag, detail)]
     if shape == hosts.SHAPE_UNMEASURED:
-        if host == "codex":
-            return [("production replies may be provider-schema-constrained on host %r -- %s "
-                     + "advertised (shape unmeasured: %s); the largest strict generation "
-                     + "projection was not proven, entries retain their projections, and "
-                     + "persist.write_reply still validates each role against its broad "
-                     + "receipt schema") % (host, flag, detail)]
         return [("replies may be schema-constrained this run on host %r -- %s "
                  + "advertised (shape unmeasured: %s); entries carry the flag as "
                  + "before, and the driver validates every returned role with a "
-                 + "published schema either way")
-                % (host, flag, detail)]
-    if host == "codex":
-        return [("production projections await their once-per-run proof on host %r -- %s "
-                 + "advertised (shape unmeasured until the first batch launches); the loop "
-                 + "proves the largest of four strict generation projections under that "
-                 + "batch's own guards before launching it, and persist.write_reply "
-                 + "separately validates every reply against its broad receipt schema")
-                % (host, flag)]
+                 + "published schema either way%s")
+                % (host, flag, detail, _snapshot_caveat(refused, flag))]
     return [("replies may be schema-constrained this run on host %r -- %s "
              + "advertised (shape unmeasured until the first batch launches); the "
              + "loop proves it once, under that batch's own guards, and says so here "
              + "from then on") % (host, flag)]
+
+
+_RECEIPT = "persist.write_reply separately validates each returned role against its broad receipt schema"
+
+
+def _codex_shape_line(row, host, shape, flag, detail):
+    """#3958: Codex hands two review projections, and each is proven and stamped on its own.
+
+    The line names the file each stamp proved, and claims provider constraint for a cell
+    handed a `targeted_review` list only when the targeted projection's own launch proved
+    it -- an install without that file launches such a cell with no `--output-schema`."""
+    base = row.get("schema") or "a schema this stamp does not name"
+    targeted_ok, clause = _targeted_clause(row.get(hosts.SHAPE_TARGETED), flag)
+    who = "production replies" if targeted_ok else (
+        "production replies other than a cell handed a targeted_review list")
+    if row.get(hosts.SHAPE_SNAPSHOT_REFUSED):
+        who = "only some " + who
+    if shape == hosts.SHAPE_PROVEN:
+        return ("%s are provider-schema-constrained on host %r -- %s advertised and the "
+                "base review projection (%s) was proven by one launch (%s); %s; %s"
+                % (who, host, flag, base, detail, clause, _RECEIPT))
+    if shape == hosts.SHAPE_REFUTED:
+        return ("ordinary production replies are not provider-schema-constrained on host %r "
+                "-- %s advertised, the base review projection (%s) was REFUTED by one launch "
+                "(%s), so every entry but a targeted one launches without the flag and replies "
+                "in fenced JSON; %s; %s" % (host, flag, base, detail, clause, _RECEIPT))
+    if shape == hosts.SHAPE_UNMEASURED:
+        return ("%s may be provider-schema-constrained on host %r -- %s advertised (shape "
+                "unmeasured: %s); the base review projection (%s) was not proven, entries "
+                "retain their projections; %s; %s"
+                % (who, host, flag, detail, base, clause, _RECEIPT))
+    return ("production projections await their proofs on host %r -- %s advertised (shape "
+            "unmeasured until the first batch launches); the loop proves each projection a "
+            "batch hands -- the base review projection, and the targeted review projection "
+            "for a cell handed a list -- under that batch's own guards before launching it; "
+            "%s; %s" % (host, flag, clause, _RECEIPT))
+
+
+def _snapshot_caveat(refused, flag):
+    """#3958 review: a batch that could not snapshot its schema launched without the flag."""
+    if not refused:
+        return ""
+    return ("; but %s could not be snapshotted for at least one batch, so that batch's "
+            "entries handing it launched without %s and were not provider-constrained"
+            % (refused, flag))
+
+
+def _targeted_clause(sub, flag):
+    """`(constrained, clause)` for the targeted review projection's own verdict."""
+    sub = sub if isinstance(sub, dict) else {}
+    state, detail = sub.get(hosts.SHAPE), sub.get(hosts.SHAPE_DETAIL) or "no detail recorded"
+    named = sub.get("schema") or "a schema this stamp does not name"
+    if state == hosts.SHAPE_PROVEN:
+        return True, ("the targeted review projection (%s) was proven by its own launch (%s)"
+                      % (named, detail))
+    if state == hosts.SHAPE_REFUTED:
+        return False, ("the targeted review projection (%s) was REFUTED by its own launch (%s), "
+                       "so a cell handed a targeted_review list launches without %s"
+                       % (named, detail, flag))
+    if sub.get(hosts.SHAPE_PUBLISHED) is False:
+        return False, ("the targeted review projection (%s) is not published on this install, "
+                       "so a cell handed a targeted_review list launches without %s and is not "
+                       "provider-constrained" % (named, flag))
+    if state == hosts.SHAPE_UNMEASURED:
+        return False, ("the targeted review projection's own launch was unmeasured (%s)"
+                       % detail)
+    return False, ("the targeted review projection awaits its own proof, on the first batch "
+                   "that hands it")
 
 
 def disclosure_digest(envelope):

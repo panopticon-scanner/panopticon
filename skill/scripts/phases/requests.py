@@ -209,9 +209,11 @@ def _materialize_prompts(review_root, entries, namespace=None, *, run_id):
     # because a fact nobody could measure may not remove a capability.
     manifest = _manifest_of(review_root, namespace)
     fact = runio.host_cli_flags(review_root).get(hosts.OUTPUT_SCHEMA, {})
-    shape = run_manifest.artifact_stamp(manifest,                               # #3280 S4
-                                        run_manifest.OUTPUT_SCHEMA_SHAPE) or {}
-    advertised = fact.get("advertised") is True and shape.get(hosts.SHAPE) != hosts.SHAPE_REFUTED
+    # #3958: one stamp per schema a launch hands. A refuted base drops the flag from every
+    # entry but a targeted one; a refuted targeted stamp, from targeted entries only.
+    refuted = {key: (run_manifest.artifact_stamp(manifest, key) or {}).get(hosts.SHAPE)  # #3280 S4
+               == hosts.SHAPE_REFUTED for key in run_manifest.SHAPE_STAMPS}
+    advertised = fact.get("advertised") is True
     host = manifest.get("host") if isinstance(manifest, dict) else None
     # Pre-manifest phase fixtures (and old flat artifacts) still carry the
     # measured flag. `--output-schema` is Codex's declared token; this fallback
@@ -234,6 +236,10 @@ def _materialize_prompts(review_root, entries, namespace=None, *, run_id):
         # path exists to keep out of the loop.
         schema = (persist.launch_schema(entry, host)
                   if advertised and entry.get("delivery") == "return_json" else None)
+        if schema and refuted[run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED
+                              if persist.hands_targeted(schema)
+                              else run_manifest.OUTPUT_SCHEMA_SHAPE]:
+            schema = None
         if schema:
             entry["output_schema"] = schema
         prompt = entry.get("prompt")

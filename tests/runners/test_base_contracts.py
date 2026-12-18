@@ -1,5 +1,6 @@
 import ast
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -396,6 +397,213 @@ class TestTheOutputSchemaSeam(unittest.TestCase):
                     self.assertIsNone(strict_schema_rules.strict_output_schema(path))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestTheSchemaSnapshotBoundary(unittest.TestCase):
+    """#3958 T4a: the argv boundary admits one more directory -- the private,
+    content-addressed `$PANOPTICON_STATE_DIR/schemas` -- and nothing in it but an intact
+    snapshot named for its own sha256. The published-reference rule is unchanged."""
+
+    BASE = "review-cell-generation-schema.json"
+
+    def setUp(self):
+        self.state = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.state, ignore_errors=True)
+        patcher = mock.patch.dict(os.environ, {"PANOPTICON_STATE_DIR": self.state})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.published = os.path.abspath(version.reference_path(self.BASE))
+        with open(self.published, "rb") as stream:
+            self.data = stream.read()
+        self.digest = hashlib.sha256(self.data).hexdigest()
+
+    def _snapshot(self):
+        made = schema_rules.snapshot_schema(self.published)
+        self.assertIsNotNone(made)
+        return made
+
+    def _refused(self, path):
+        self.assertIsNone(schema_rules.admitted_snapshot(path))
+        self.assertIsNone(schema_rules.published_schema(path))
+        self.assertEqual([], schema_rules.schema_argv(("--output-schema",),
+                                                      {"output_schema": path}))
+
+    def test_a_snapshot_is_the_published_bytes_named_by_their_digest(self):
+        path, digest = self._snapshot()
+        self.assertEqual(self.digest, digest)
+        self.assertEqual(os.path.join(schema_rules.snapshot_dir(), digest + ".json"), path)
+        with open(path, "rb") as stream:
+            self.assertEqual(self.data, stream.read())
+        self.assertEqual(0o400, os.stat(path).st_mode & 0o777)
+        self.assertEqual(0o700, os.stat(schema_rules.snapshot_dir()).st_mode & 0o777)
+        self.assertEqual(path, schema_rules.published_schema(path))
+        self.assertEqual(["--output-schema", path],
+                         schema_rules.schema_argv(("--output-schema",), {"output_schema": path}))
+        self.assertEqual((path, digest), self._snapshot())           # reused, not rewritten
+        self.assertEqual([digest + ".json"], os.listdir(schema_rules.snapshot_dir()))
+
+    def test_the_boundary_is_checked_before_any_read(self):
+        outside = os.path.join(self.state, "outside.json")
+        with open(outside, "wb") as stream:
+            stream.write(self.data)
+        with mock.patch.object(schema_rules, "_bounded_bytes",
+                               side_effect=AssertionError("read before the boundary")):
+            self.assertIsNone(schema_rules.snapshot_schema(outside))
+        self.assertFalse(os.path.exists(schema_rules.snapshot_dir()))
+
+    def test_a_symlinked_snapshot_is_refused(self):
+        path, digest = self._snapshot()
+        real = os.path.join(self.state, "elsewhere.json")
+        shutil.copyfile(path, real)
+        os.unlink(path)
+        os.symlink(real, path)
+        self._refused(path)
+        # ... and snapshotting again refuses it rather than replacing it.
+        self.assertIsNone(schema_rules.snapshot_schema(self.published))
+        self.assertTrue(os.path.islink(path))
+
+    def test_a_symlinked_snapshot_directory_is_refused(self):
+        private = os.path.join(self.state, "private")
+        os.mkdir(private, 0o700)
+        os.symlink(private, os.path.join(self.state, schema_rules.SNAPSHOT_DIRNAME))
+        name = self.digest + ".json"
+        with open(os.path.join(private, name), "wb") as stream:
+            stream.write(self.data)
+        for path in (os.path.join(self.state, schema_rules.SNAPSHOT_DIRNAME, name),
+                     os.path.join(private, name)):
+            with self.subTest(path=path):
+                self._refused(path)
+        self.assertIsNone(schema_rules.snapshot_schema(self.published))
+
+    def test_a_wrong_hash_name_is_refused(self):
+        path, _digest = self._snapshot()
+        # On a case-insensitive filesystem (macOS) the case variants ARE the snapshot.
+        folds_case = os.path.exists(os.path.join(schema_rules.snapshot_dir(),
+                                                 self.digest.upper() + ".JSON"))
+        for name in ("0" * 64 + ".json", self.digest.upper() + ".json",
+                     self.digest + ".JSON", self.digest[:63] + ".json", "x.json"):
+            if folds_case and name.lower() == os.path.basename(path):
+                continue
+            with self.subTest(name=name):
+                other = os.path.join(schema_rules.snapshot_dir(), name)
+                shutil.copyfile(path, other)
+                self._refused(other)
+                if name != "0" * 64 + ".json":
+                    # Refused by its name alone: a file named like no snapshot is never read.
+                    with mock.patch.object(schema_rules, "_bounded_bytes",
+                                           side_effect=AssertionError("read a misnamed file")):
+                        self.assertIsNone(schema_rules.admitted_snapshot(other))
+                os.unlink(other)
+
+    def test_an_existing_snapshot_with_other_bytes_is_refused_and_kept(self):
+        root = schema_rules.snapshot_dir()
+        os.makedirs(root, 0o700)
+        target = os.path.join(root, self.digest + ".json")
+        with open(target, "wb") as stream:
+            stream.write(b'{"type": "object"}')
+        os.chmod(target, 0o400)
+        self.assertIsNone(schema_rules.snapshot_schema(self.published))
+        with open(target, "rb") as stream:
+            self.assertEqual(b'{"type": "object"}', stream.read())
+        self._refused(target)
+
+    def test_only_the_canonical_spelling_is_admitted(self):
+        # #3958 review: the check, the read and the argv must name one file. `lnk/..`
+        # normalizes to the right spelling, but the OS resolves `lnk` first.
+        path, digest = self._snapshot()
+        name = digest + ".json"
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        os.makedirs(os.path.join(outside, "sub"))
+        os.makedirs(os.path.join(outside, schema_rules.SNAPSHOT_DIRNAME), 0o700)
+        shutil.copyfile(path, os.path.join(outside, schema_rules.SNAPSHOT_DIRNAME, name))
+        os.symlink(os.path.join(outside, "sub"), os.path.join(self.state, "lnk"))
+        root = schema_rules.snapshot_dir()
+        for spelling in (os.path.join(self.state, "lnk", "..", schema_rules.SNAPSHOT_DIRNAME, name),
+                         os.path.join(root, ".", name),
+                         root + "//" + name,
+                         os.path.join(root, "..", schema_rules.SNAPSHOT_DIRNAME, name)):
+            with self.subTest(spelling=spelling):
+                self._refused(spelling)
+        os.unlink(path)                       # the lnk/.. case must not lean on this file
+        self._refused(os.path.join(self.state, "lnk", "..", schema_rules.SNAPSHOT_DIRNAME, name))
+
+    def test_a_short_write_still_makes_a_whole_snapshot(self):
+        real_write = os.write
+        with mock.patch.object(schema_rules.os, "write",
+                               side_effect=lambda fd, data: real_write(fd, bytes(data[:7]))):
+            path, digest = self._snapshot()
+        self.assertEqual(path, schema_rules.admitted_snapshot(path))
+        with open(path, "rb") as stream:
+            self.assertEqual(self.data, stream.read())
+
+    def test_a_write_that_makes_no_progress_leaves_no_snapshot(self):
+        with mock.patch.object(schema_rules.os, "write", return_value=0):
+            self.assertIsNone(schema_rules.snapshot_schema(self.published))
+        self.assertEqual([], os.listdir(schema_rules.snapshot_dir()))
+
+    def test_a_loose_or_foreign_directory_is_refused(self):
+        path, _digest = self._snapshot()
+        for mode in (0o750, 0o705, 0o770):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(schema_rules.snapshot_dir(), mode)
+                self._refused(path)
+                self.assertIsNone(schema_rules.snapshot_schema(self.published))
+        os.chmod(schema_rules.snapshot_dir(), 0o700)
+        self.assertEqual(path, schema_rules.admitted_snapshot(path))
+        with mock.patch.object(schema_rules.os, "getuid", return_value=os.getuid() + 1):
+            self._refused(path)
+
+    def test_a_valid_name_outside_the_directory_is_refused(self):
+        path, digest = self._snapshot()
+        for where in (self.state, os.path.join(self.state, "schemas-other"),
+                      os.path.join(schema_rules.snapshot_dir(), "nested")):
+            with self.subTest(where=where):
+                os.makedirs(where, 0o700, exist_ok=True)
+                os.chmod(where, 0o700)
+                other = os.path.join(where, digest + ".json")
+                shutil.copyfile(path, other)
+                self._refused(other)
+        self._refused(os.path.join(schema_rules.snapshot_dir(), "..", schema_rules.SNAPSHOT_DIRNAME,
+                                   "nested", digest + ".json"))
+        self._refused(digest + ".json")                              # relative
+
+    def test_an_oversized_or_irregular_file_is_refused(self):
+        root = schema_rules.snapshot_dir()
+        os.makedirs(root, 0o700)
+        big = b" " * (schema_rules.INLINE_SCHEMA_MAX + 1)
+        path = os.path.join(root, hashlib.sha256(big).hexdigest() + ".json")
+        with open(path, "wb") as stream:
+            stream.write(big)
+        self._refused(path)
+        fifo = os.path.join(root, hashlib.sha256(b"").hexdigest() + ".json")
+        os.mkfifo(fifo, 0o600)
+        self._refused(fifo)
+
+    def test_the_published_reference_rule_is_unchanged(self):
+        self.assertEqual(os.path.realpath(self.published),
+                         schema_rules.published_schema(self.published))
+        stray = os.path.join(self.state, "stray.json")
+        with open(stray, "wb") as stream:
+            stream.write(self.data)
+        self.assertIsNone(schema_rules.published_schema(stray))
+
+    def test_the_codex_argv_check_uses_the_same_rule(self):
+        import scripts.codex_host as codex_host
+        path, _digest = self._snapshot()
+        with mock.patch.object(schema_rules, "published_schema",
+                               wraps=schema_rules.published_schema) as rule:
+            with self.assertRaisesRegex(ValueError, "output schema"):
+                codex_host.validate_command(["codex", "exec", codex_host.SCHEMA_FLAG,
+                                             "/etc/passwd"], {}, ".")
+            self.assertIn(mock.call("/etc/passwd"), rule.call_args_list)
+            # An intact snapshot passes that check (whatever the argv's other checks say).
+            try:
+                codex_host.validate_command(["codex", "exec", codex_host.SCHEMA_FLAG, path],
+                                            {}, ".")
+            except ValueError as exc:
+                self.assertNotIn("output schema", str(exc))
+            self.assertIn(mock.call(path), rule.call_args_list)
 
 
 class TestTheRegisteredAgentAllowlist(unittest.TestCase):

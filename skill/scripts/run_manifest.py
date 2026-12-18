@@ -622,7 +622,13 @@ OUT_FILE_SNAPSHOT = "out_file_snapshot"
 # #3280 S4: the run's ONE output-schema shape verdict ({shape, shape_detail}, #1732).
 # Readers decide from this stamp; host-capabilities.json only displays it.
 OUTPUT_SCHEMA_SHAPE = "output_schema_shape"
-ARTIFACT_STAMPS = (DRIVER_PLAN, OUT_FILE_SNAPSHOT, OUTPUT_SCHEMA_SHAPE)
+# #3958: the targeted review projection's own proof, beside the base one.
+OUTPUT_SCHEMA_SHAPE_TARGETED = "output_schema_shape_targeted"
+SHAPE_STAMPS = (OUTPUT_SCHEMA_SHAPE, OUTPUT_SCHEMA_SHAPE_TARGETED)
+# #3958 review: a batch whose schema could not be snapshotted launched its entries without
+# the flag. One-way like the plan stamp: once any did, the run was not wholly constrained.
+OUTPUT_SCHEMA_SNAPSHOT_REFUSED = "output_schema_snapshot_refused"
+ARTIFACT_STAMPS = (DRIVER_PLAN, OUT_FILE_SNAPSHOT) + SHAPE_STAMPS + (OUTPUT_SCHEMA_SNAPSHOT_REFUSED,)
 # #3741: {"at": <iso>} -- the driver's record that it BEGAN writing an owed-once
 # artifact, made before the file is opened and kept apart from the stamp, which
 # follows the file. Begun and not stamped is a write of the driver's own that was
@@ -761,7 +767,8 @@ def record_discarded_batch(review_root, manifest, number, at=None, *, namespace=
     return _rewrite(review_root, manifest, namespace=namespace)
 
 
-def record_artifact_stamp(review_root, manifest, key, at=None, *, namespace=None, **fields):
+def record_artifact_stamp(review_root, manifest, key, at=None, *, namespace=None, replace_if=None,
+                          **fields):
     """Record that this run WROTE the owed-once artifact `key` (SEC-377944137).
 
     The FIFTH deliberate rewrite, and the only MONOTONE one: an existing stamp is never replaced.
@@ -783,14 +790,27 @@ def record_artifact_stamp(review_root, manifest, key, at=None, *, namespace=None
 
     `fields` is the stamp evidence: `sha256=` for the plan; `cells=` and the
     exact serialized `sha256=` returned by the snapshot writer (#2115).
+
+    ONE CARVE-OUT from monotonicity (#3958), and only for the shape stamps (`SHAPE_STAMPS`):
+    `replace_if(prior)` may let a new stamp replace the old one. The shape stamp
+    records a measurement of ONE schema file (it names the file and its sha256),
+    so a run resumed after the schema the batch hands changed holds a verdict
+    about a different file -- re-measuring it is a new measurement, not the
+    laundering SEC-377944137 forbids. The caller's predicate
+    (`loop_batch.shape_stamp_superseded`) never lets a REFUTED stamp go, and
+    never replaces a stamp that names the same schema. The plan and snapshot
+    stamps stay strictly one-way: `replace_if` with any other key raises.
     """
     if key not in ARTIFACT_STAMPS:
         raise ValueError("unknown run artifact: %r" % key)
+    if replace_if is not None and key not in SHAPE_STAMPS:
+        raise ValueError("only the output-schema shape stamp may be replaced: %r" % key)
     if manifest is None and namespace is None:
         manifest = load_manifest(review_root)
     if manifest is None or not os.path.isfile(manifest_path(review_root, namespace)):
         return None
-    if artifact_stamp(manifest, key):
+    prior = artifact_stamp(manifest, key)
+    if prior and not (replace_if is not None and replace_if(prior)):
         return manifest                  # monotone -- see above
     manifest[key] = dict(fields, at=at or _now_iso())
     return _rewrite(review_root, manifest, namespace=namespace)

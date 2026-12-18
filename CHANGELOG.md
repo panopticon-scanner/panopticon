@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **A Codex security cell handed a `targeted_review` list can return it (#3954).** A SEC
+  review cell handed files Semgrep could not parse must echo that list, and its reply is
+  refused without it. Codex is given the review cell's generation schema as a strict
+  `--output-schema`, and that schema was closed with no `targeted_review` property. So a Codex
+  reviewer could never echo the list, every attempt was refused, and the run ended with the
+  cell exhausted. A cell handed a list now gets a second published schema,
+  `review-cell-targeted-generation-schema.json`: the same projection plus a required
+  `targeted_review` array. The receipt check in `persist` still decides whether the paths and
+  their order match. A cell handed no list keeps today's schema, byte for byte, and Claude's
+  schema is unchanged. Codex's once-per-run schema proof now launches the targeted schema, the
+  largest it can be handed. The retry note's stated envelope also named no `targeted_review`, so
+  a reply that followed it was refused again. For a cell with a list, it now includes the field
+  with the paths, up to 384 bytes, or a pointer to the prompt's list past that. A list is a
+  targeted one only if it passes the rule its echo is held to (repository paths, no
+  duplicates): a malformed list selects neither the targeted schema nor the targeted note. The
+  review and verify notes now also name `_panopticon.role`, which the Codex projections
+  require, so a reply that follows a note to the letter passes the schema it was launched under.
+  The retry note's bound (`retry_block_max_bytes`, and so the verify phase's reserve) grows
+  from 3,155 to 3,769 bytes.
+  The output-schema proof now proves each schema a batch hands: the base review projection for
+  ordinary cells, and on Codex the targeted one for a cell handed a list. Each gets its own run
+  stamp, so a healthy targeted schema no longer vouches for a base one the provider refuses. A
+  refused base takes the flag off every entry but a targeted one, and a refused targeted schema
+  takes it off targeted entries only. Each stamp names the schema file and the sha256 of the bytes
+  the provider read. The loop hands the probe and every launch a private snapshot of each schema,
+  `$PANOPTICON_STATE_DIR/schemas/<sha256>.json`, so a published file changed after the read can
+  no longer reach a provider under an old proof. The argv boundary now admits that one directory,
+  and only an intact, regular, unlinked file in it whose name is the sha256 of its bytes, in a
+  directory that is the operator's own and closed to everyone else. A run resumed after a schema
+  changed proves the new bytes once; a refuted stamp is never measured again. A Codex `turn.failed`
+  event whose error carries `invalid_json_schema` now refutes the proof; it used to count as an
+  accepted argv, so the stamp said proven and every retry was spent. The host-capabilities line
+  names the schema each stamp proved, and it claims provider constraint for a cell handed a list
+  only when the targeted projection's own launch proved it. An install without that file says
+  such a cell launches with no `--output-schema`.
 - **A retired model name is recorded when launched, and a refusal says it is retired (#3895).**
   Google retires Gemini 4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers
   requests for it. On agy's API-key route the Carbon roles fall back to `gemini-4-argon-high`.

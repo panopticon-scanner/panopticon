@@ -549,7 +549,7 @@ def validate_command(argv, env, review_root):
         index = argv.index(SCHEMA_FLAG) + 1
         if index >= len(argv) or not runners_schema.published_schema(argv[index]):
             raise ValueError("Codex command names an output schema that is not published "
-                             "under skill/reference/")
+                             "under skill/reference/ nor an intact private snapshot of one")
     overrides = [argv[i + 1] for i, value in enumerate(argv[:-1]) if value == "-c"]
     config = tomllib.loads("\n".join(overrides))
     expected = safety_config()

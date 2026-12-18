@@ -66,6 +66,12 @@ PRODUCTION_PROBE_PROMPT = (
     '{"schema_version":1,"findings":[],"_panopticon":'
     '{"run_id":"probe","role":"domain_panel","domain":"COD","group":"probe"}}'
 )
+# #3954: the same answer for the targeted review projection, which requires the echo.
+PRODUCTION_TARGETED_PROBE_PROMPT = (
+    'Reply with exactly this JSON object and nothing else: '
+    '{"schema_version":1,"findings":[],"targeted_review":[],"_panopticon":'
+    '{"run_id":"probe","role":"domain_panel","domain":"SEC","group":"probe"}}'
+)
 # One turn and thirty seconds. The measurement is about the ARGV: a CLI that
 # accepted it has said so by the time it starts its first turn, and a model
 # that wants longer than this has already answered the question.
@@ -90,6 +96,28 @@ _TIMED_OUT = "timed out"
 _REFUSED = runners_base.LaunchRefused.__name__
 # "this attribute was not there" -- distinct from a real None.
 _UNSET = object()
+
+
+# #3958: the provider's own word that it refused the schema. Codex relays the API error
+# on a `turn.failed`/`error` JSONL event -- as an object, or as the API body's JSON text
+# inside its message -- so a launch that "failed with a structured event" may be exactly
+# the refusal the probe exists to catch.
+SCHEMA_REFUSAL_CODE = "invalid_json_schema"
+_SCHEMA_REFUSAL_DEPTH = 4
+
+
+def _schema_refusal(host_error, depth=0):
+    """Whether the host's structured error says the provider refused the schema."""
+    if depth > _SCHEMA_REFUSAL_DEPTH:
+        return False
+    if isinstance(host_error, str):
+        return SCHEMA_REFUSAL_CODE in host_error
+    if isinstance(host_error, dict):
+        if host_error.get("code") == SCHEMA_REFUSAL_CODE:
+            return True
+        return any(_schema_refusal(host_error.get(key), depth + 1)
+                   for key in ("error", "message", "code"))
+    return False
 
 
 def _verdict(state, detail):
@@ -233,6 +261,15 @@ def prove(host, runner, entry, env):
         return _verdict(hosts.SHAPE_PROVEN,
                         "one `%s` launch was accepted by the CLI and answered in %d ms%s"
                         % (PROBE_ENTRY_ID, duration_ms, _spend(result)))
+    structured = getattr(result, "host_error", None)
+    if (structured is not None and not getattr(result, "host_error_from_stderr", False)
+            and _schema_refusal(structured)):
+        # Checked before the host-class and "an envelope means accepted" rules: the CLI
+        # parsed its argv, and the provider then refused the very schema it carried.
+        return _verdict(
+            hosts.SHAPE_REFUTED,
+            "one `%s` launch was refused by the provider for its schema (%s) after %d ms: %s"
+            % (PROBE_ENTRY_ID, SCHEMA_REFUSAL_CODE, duration_ms, error))
     if getattr(result, "failure_class", None) == outage.HOST_FAILURE:
         return _verdict(hosts.SHAPE_UNMEASURED,
                         "the probe launch failed host-class (the host, not the argv): %s"

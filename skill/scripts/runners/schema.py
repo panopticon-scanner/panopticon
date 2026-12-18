@@ -14,15 +14,20 @@ argv shape, while tests prove the finite generation-schema set we ship. `base`
 does not re-export these names (layout rule 4 -- one name, one module, one
 patch target), so every caller names this module instead.
 """
+import hashlib
 import json
 import os
+import re
+import stat
 
 import scripts._version as version
+import scripts.run_stamp as run_stamp
 
 
 def published_schema(path):
     """`path` resolved, when it is one of the JSON Schemas panopticon PUBLISHES
-    under `skill/reference/`; None for anything else.
+    under `skill/reference/`, or an intact snapshot of one (`admitted_snapshot`, #3958);
+    None for anything else.
 
     The containment rule for the one argv value a target could otherwise
     choose. An entry travels through `.panopticon/dispatch-request.json`, which
@@ -35,6 +40,9 @@ def published_schema(path):
     """
     if not isinstance(path, str) or not path:
         return None
+    snapshot = admitted_snapshot(path)          # #3958: the one other admitted directory
+    if snapshot is not None:
+        return snapshot
     root = os.path.realpath(version.reference_path())
     real = os.path.realpath(path)
     if not real.startswith(root + os.sep) or not os.path.isfile(real):
@@ -108,3 +116,152 @@ def schema_argv(flag, entry, inline=False):
         if schema is None:
             return []
     return [*flag, schema]
+
+
+# #3958: the ONE other directory a schema on an argv may come from. The shape proof
+# hashes the bytes it launches, and a published file can change between that read and
+# the provider's: so the loop snapshots each schema it hands into this private,
+# content-addressed directory and hands the snapshot instead. A snapshot is admitted
+# only as exactly what its name says it is -- `<sha256 of its bytes>.json`, a regular
+# file no larger than INLINE_SCHEMA_MAX, in a directory that is the operator's own and
+# closed to everyone else. Nothing else under the state directory is admitted.
+SNAPSHOT_DIRNAME = "schemas"
+_SNAPSHOT_NAME = re.compile(r"\A[0-9a-f]{64}\.json\Z")
+
+
+def snapshot_dir():
+    """The realpath of the one snapshot directory, `$PANOPTICON_STATE_DIR/schemas`."""
+    return os.path.realpath(os.path.join(run_stamp.state_dir(), SNAPSHOT_DIRNAME))
+
+
+def _private_dir(path):
+    """Whether `path` is a real directory, the current user's, with no group/other bits."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077)
+
+
+def _snapshot_root():
+    """`snapshot_dir()` when it may admit anything: `$PANOPTICON_STATE_DIR/schemas` is
+    itself no symlink and is private. The state directory above it may sit behind a
+    link (macOS's /tmp); the one directory that admits files may not."""
+    configured = os.path.join(run_stamp.state_dir(), SNAPSHOT_DIRNAME)
+    root = os.path.realpath(configured)
+    if os.path.islink(configured) or not _private_dir(root):
+        return None
+    return root
+
+
+def _bounded_bytes(path):
+    """The bytes of the regular file `path`, opened without following a link, or None
+    when it is not one or exceeds INLINE_SCHEMA_MAX."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > INLINE_SCHEMA_MAX:
+            return None
+        chunks, size = [], 0
+        while size <= INLINE_SCHEMA_MAX:
+            chunk = os.read(fd, INLINE_SCHEMA_MAX + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+        return data if len(data) <= INLINE_SCHEMA_MAX else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def admitted_snapshot(path):
+    """`path` when it is an intact snapshot in the one snapshot directory; else None.
+
+    Checked on the path AS GIVEN, never repaired. It must already be spelled canonically
+    -- normalized, and its realpath exactly `<snapshot dir>/<name>` -- so the file read,
+    hashed and returned is the very file the argv names: `$STATE/lnk/../schemas/<sha>.json`
+    normalizes to the right spelling but the OS resolves `lnk` first (#3958 review). Then
+    the directory must be private, the name `<64 lowercase hex>.json`, the file regular and
+    not a link, within INLINE_SCHEMA_MAX, and the sha256 of a bounded read equal to its name."""
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
+        return None
+    if os.path.normpath(path) != path:
+        return None
+    root = _snapshot_root()
+    parent, name = os.path.split(path)
+    if root is None or parent != root or not _SNAPSHOT_NAME.match(name):
+        return None
+    canonical = os.path.join(root, name)
+    if os.path.realpath(path) != canonical:
+        return None
+    try:
+        if not stat.S_ISREG(os.lstat(canonical).st_mode):
+            return None
+    except OSError:
+        return None
+    data = _bounded_bytes(canonical)
+    if data is None or hashlib.sha256(data).hexdigest() + ".json" != name:
+        return None
+    return canonical
+
+
+def snapshot_schema(path):
+    """Snapshot the published schema at `path`: `(snapshot path, sha256)`, or None.
+
+    The boundary is checked BEFORE any read (`published_schema`); the bytes are read
+    once, bounded, and the digest is of exactly those bytes. An existing snapshot of the
+    same name is reused only when it is admitted as intact, and is never overwritten:
+    one whose bytes differ is refused. None means no snapshot, and the caller launches
+    without the flag rather than hand bytes no proof is bound to."""
+    source = published_schema(path)
+    if source is None:
+        return None
+    data = _bounded_bytes(source)
+    if data is None:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        os.makedirs(snapshot_dir(), mode=0o700, exist_ok=True)
+    except OSError:
+        return None
+    root = _snapshot_root()
+    if root is None:
+        return None
+    target = os.path.join(root, digest + ".json")
+    if os.path.lexists(target):
+        return (target, digest) if admitted_snapshot(target) else None
+    temporary = os.path.join(root, ".%s.%d.tmp" % (digest, os.getpid()))
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            view = memoryview(data)
+            while view:                       # a short write must not become a snapshot
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("no progress writing the schema snapshot")
+                view = view[written:]
+            os.fchmod(fd, 0o400)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(temporary, target)        # never replaces: EEXIST if one appeared
+        except FileExistsError:
+            pass
+    except OSError:
+        return None
+    finally:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+    return (target, digest) if admitted_snapshot(target) else None

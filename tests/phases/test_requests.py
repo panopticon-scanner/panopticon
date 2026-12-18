@@ -725,6 +725,26 @@ class TestOutputSchemaIsStampedOnTheEntry(unittest.TestCase):
         self.assertEqual(codex["output_schema"], persist.generation_schema(cell))
         self.assertNotEqual(codex["output_schema"], claude["output_schema"])
 
+    def test_a_sec_cell_handed_a_list_gets_the_targeted_projection_on_codex_only(self):
+        # #3954: today's closed projection had no `targeted_review`, so Codex could never
+        # echo the list and every attempt was refused.
+        cell = {"id": "review-app-SEC", "prompt": "p", "delivery": "return_json",
+                "out_file": runio._pano(self.root, "findings-app-SEC.json"),
+                "targeted_review": ["src/a.c"]}
+        write_host_evidence(self.root, {}, host="claude", cli_flags=self.ADVERTISED)
+        self.assertEqual(self._written(cell)["output_schema"], persist.role_schema(cell))
+        codex_flags = {hosts.OUTPUT_SCHEMA: {
+            "flag": "--output-schema", "advertised": True, "detail": "fixture"}}
+        write_host_evidence(self.root, {}, host="codex", cli_flags=codex_flags)
+        written = self._written(cell)
+        self.assertEqual("review-cell-targeted-generation-schema.json",
+                         os.path.basename(written["output_schema"]))
+        self.assertEqual(["src/a.c"], written["targeted_review"])
+        plain = dict(cell)
+        plain.pop("targeted_review")
+        self.assertEqual("review-cell-generation-schema.json",
+                         os.path.basename(self._written(plain)["output_schema"]))
+
     def test_codex_omits_a_generation_schema_for_an_unknown_verify_stage(self):
         codex_flags = {hosts.OUTPUT_SCHEMA: {
             "flag": "--output-schema", "advertised": True, "detail": "fixture"}}
@@ -797,6 +817,35 @@ class TestOutputSchemaIsStampedOnTheEntry(unittest.TestCase):
                                            **{hosts.SHAPE: hosts.SHAPE_REFUTED,
                                               hosts.SHAPE_DETAIL: "failed in 120 ms"})
         self.assertNotIn("output_schema", self._written(cell))
+
+    def test_each_refuted_stamp_takes_the_flag_off_only_its_own_entries(self):
+        # #3958 T1: a refuted base stamp leaves the flag off every entry but a targeted one;
+        # a refuted targeted stamp, off targeted entries only.
+        plain = {"id": "review-app-COD", "prompt": "p", "delivery": "return_json",
+                 "out_file": runio._pano(self.root, "findings-app-COD.json")}
+        aimed = {"id": "review-app-SEC", "prompt": "p", "delivery": "return_json",
+                 "out_file": runio._pano(self.root, "findings-app-SEC.json"),
+                 "targeted_review": ["src/a.c"]}
+        verify = {"id": "verify-app-SEC", "prompt": "p", "delivery": "return_json",
+                  "out_file": runio._pano(self.root, "verdicts", "verdicts-app-SEC.json")}
+        codex_flags = {hosts.OUTPUT_SCHEMA: {
+            "flag": "--output-schema", "advertised": True, "detail": "fixture"}}
+        for key, kept in ((run_manifest.OUTPUT_SCHEMA_SHAPE, {"review-app-SEC"}),
+                          (run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED,
+                           {"review-app-COD", "verify-app-SEC"})):
+            with self.subTest(key=key):
+                if os.path.exists(run_manifest.manifest_path(self.root)):
+                    os.remove(run_manifest.manifest_path(self.root))
+                run_manifest.write_manifest(self.root, {"run_id": "RID", "host": "codex"})
+                write_host_evidence(self.root, {}, host="codex", cli_flags=codex_flags)
+                self.assertTrue(all("output_schema" in self._written(entry)
+                                    for entry in (plain, aimed, verify)))
+                run_manifest.record_artifact_stamp(
+                    self.root, None, key,
+                    **{hosts.SHAPE: hosts.SHAPE_REFUTED, hosts.SHAPE_DETAIL: "refused"})
+                carried = {entry["id"] for entry in (plain, aimed, verify)
+                           if "output_schema" in self._written(entry)}
+                self.assertEqual(kept, carried)
 
     def test_every_other_shape_stamps_exactly_as_before(self):
         # proven is the measurement that says yes; unmeasured is the probe

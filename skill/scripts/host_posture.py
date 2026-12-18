@@ -370,12 +370,29 @@ def _carry_output_schema_shape(fresh, manifest):
     shape a replaced artifact could set.
     """
     fact = (fresh.get(hosts.CLI_FLAGS) or {}).get(hosts.OUTPUT_SCHEMA)
-    prior = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE)
-    if not isinstance(fact, dict) or not isinstance(prior, dict):
+    if not isinstance(fact, dict):
         return
-    if prior.get(hosts.SHAPE):
+    prior = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE)
+    if isinstance(prior, dict) and prior.get(hosts.SHAPE):
         fact[hosts.SHAPE] = prior[hosts.SHAPE]
         fact[hosts.SHAPE_DETAIL] = prior.get(hosts.SHAPE_DETAIL)
+        if prior.get("schema"):
+            fact["schema"] = prior["schema"]
+    # #3958 review: a batch that could not snapshot its schema launched without the flag.
+    refused = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
+    if isinstance(refused, dict):
+        fact[hosts.SHAPE_SNAPSHOT_REFUSED] = refused.get("schema") or "a schema"
+    # #3958: the targeted review projection's own verdict, carried the same way.
+    targeted = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED)
+    if isinstance(targeted, dict) and targeted.get(hosts.SHAPE):
+        fact[hosts.SHAPE_TARGETED] = {key: targeted.get(key) for key in
+                                      (hosts.SHAPE, hosts.SHAPE_DETAIL, "schema")}
+    elif (fresh.get("host") in persist.STRICT_GENERATION_HOSTS
+          and not persist.targeted_schema_published()):
+        # The disclosure is pure (no file reads), so the fact it needs is put here: a cell
+        # handed a list on this install launches with no output schema at all.
+        fact[hosts.SHAPE_TARGETED] = {"schema": persist.TARGETED_REVIEW_GENERATION_SCHEMA,
+                                      hosts.SHAPE_PUBLISHED: False}
 
 
 def _gating_states(states):

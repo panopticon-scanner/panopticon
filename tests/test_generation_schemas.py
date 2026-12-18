@@ -8,6 +8,7 @@ from pathlib import Path
 import jsonschema
 
 import scripts.phases.persist as persist
+import scripts.runners.schema as runners_schema
 from tests.strict_output_schema import strict_output_schema
 
 
@@ -20,6 +21,12 @@ GENERATION_NAMES = {
     "backup": "verify-backup-generation-schema.json",
     "tool": "tool-advisor-generation-schema.json",
 }
+
+# #3954: the review projection for a SEC cell handed a `targeted_review` list. Codex
+# strict mode needs every property required, so it is a second published file.
+TARGETED = "review-cell-targeted-generation-schema.json"
+# The base review projection's bytes, pinned: an entry handed no list keeps it exactly.
+REVIEW_SHA256 = "c903cc2275fa182be34a523233c888054d15ea046a04d83d39ef4d775ad78963"
 
 VERSION = "schema_version"
 # #3482: which output examples ask for `"schema_version": 1`, as their first
@@ -110,9 +117,11 @@ def test_the_review_projection_is_exhaustive_and_below_the_approved_budget():
 
 
 def test_each_probe_schema_matches_its_hosts_production_review_schema():
-    paths = [REFERENCE / name for name in GENERATION_NAMES.values()]
+    # #3954: the once-per-run proof takes the largest of the five projections Codex
+    # can be handed, which is now the targeted review one.
+    paths = [REFERENCE / name for name in (*GENERATION_NAMES.values(), TARGETED)]
     largest = max(paths, key=lambda path: path.stat().st_size)
-    assert largest.name == GENERATION_NAMES["review"]
+    assert largest.name == TARGETED
     assert persist.production_probe_schema("codex") == os.path.realpath(largest)
     assert persist.production_probe_schema("claude") == persist.role_schema(_entry("review"))
 
@@ -293,3 +302,114 @@ def test_each_codex_projection_requires_the_version_as_pinned():
             assert VERSION not in schema["properties"], name
             assert validator.is_valid(bare), name
             assert not validator.is_valid({VERSION: 1, **bare}), name
+
+
+# --- #3954: a cell handed a `targeted_review` list can return it -----------------------
+def _targeted_entry(targets):
+    entry = _entry("review")
+    entry["out_file"] = entry["out_file"].replace("-COD.json", "-SEC.json")
+    entry["targeted_review"] = targets
+    return entry
+
+
+def _sec_reply(targets):
+    reply = _review_reply()
+    reply["findings"][0].update(domain="SEC", code="SEC-X0X")
+    reply["_panopticon"]["domain"] = "SEC"
+    return {VERSION: 1, "findings": reply["findings"], "targeted_review": list(targets),
+            "_panopticon": reply["_panopticon"]}
+
+
+def test_a_cell_handed_a_list_selects_the_targeted_projection():
+    targeted = persist.generation_schema(_targeted_entry(["src/a.c", "lib/b.c"]))
+    assert os.path.basename(targeted) == TARGETED
+    assert targeted == os.path.abspath(targeted)
+    # Codex is handed it; Claude keeps its receipt schema, byte for byte.
+    entry = _targeted_entry(["src/a.c"])
+    assert persist.launch_schema(entry, "codex") == targeted
+    assert persist.launch_schema(entry, "claude") == persist.role_schema(entry)
+    # The runner's path rule admits it, as it admits every published schema.
+    assert runners_schema.published_schema(targeted) == os.path.realpath(targeted)
+
+
+def test_three_or_more_valid_paths_still_select_the_targeted_projection():
+    # #3958 G4 M06: the selector is not "one or two paths".
+    for targets in (["src/a.c", "lib/b.c", "inc/c.h"],
+                    ["p%d/x.c" % index for index in range(12)]):
+        assert os.path.basename(persist.generation_schema(_targeted_entry(targets))) == TARGETED
+
+
+def test_a_malformed_list_selects_no_targeted_projection():
+    # #3958 G1/G2/G5: a list no echo could be accepted against is not a targeted cell.
+    base = persist.generation_schema(_entry("review"))
+    for targets in ([None], [1], ["a", 1], [""], ["../a.py"], ["/etc/x"],
+                    ["src/a.c", "src/a.c"]):
+        assert persist.generation_schema(_targeted_entry(targets)) == base, targets
+
+
+def test_the_projection_count_the_prose_states_is_the_count_there_is():
+    # #3958 G2/G5: both guides name how many strict projections a Codex entry can be
+    # handed (the disclosure names each stamped schema instead of a count). Held to `persist.GENERATION_PROJECTIONS`, so adding one
+    # without updating the prose fails here.
+    projections = persist.GENERATION_PROJECTIONS
+    assert len(set(projections)) == len(projections)
+    for name in projections:
+        assert (REFERENCE / name).is_file(), name
+    assert set(projections) == set(GENERATION_NAMES.values()) | {TARGETED}
+    words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
+    word = words[len(projections)]
+    stale = [other for count, other in words.items() if count != len(projections)]
+    loop_guide = (ROOT / "skill" / "docs" / "guide" / "driver-run-loop.md").read_text(encoding="utf-8")
+    hosts_guide = (ROOT / "skill" / "docs" / "guide" / "host-capabilities.md").read_text(encoding="utf-8")
+    assert "one of %s strict generation projections" % word in loop_guide
+    assert "use %s provider-facing projections" % word in hosts_guide
+    for text in (loop_guide, hosts_guide):
+        for other in stale:
+            assert "%s strict generation projections" % other not in text
+            assert "%s provider-facing projections" % other not in text
+
+
+def test_a_cell_handed_no_list_keeps_todays_projection():
+    base = persist.generation_schema(_entry("review"))
+    assert os.path.basename(base) == GENERATION_NAMES["review"]
+    for targets in ([], None, "src/a.c", {"src/a.c": 1}):
+        entry = _targeted_entry(targets)
+        if targets is None:
+            entry.pop("targeted_review")
+        assert persist.generation_schema(entry) == base, targets
+    import hashlib
+    assert hashlib.sha256((REFERENCE / GENERATION_NAMES["review"]).read_bytes()
+                          ).hexdigest() == REVIEW_SHA256
+
+
+def test_the_targeted_projection_is_the_review_projection_plus_the_echo():
+    base, targeted = _load(GENERATION_NAMES["review"]), _load(TARGETED)
+    assert targeted["properties"]["targeted_review"] == {
+        "type": "array", "items": {"$ref": "#/$defs/s"}}
+    assert targeted["required"] == ["schema_version", "findings", "targeted_review",
+                                    "_panopticon"]
+    assert list(targeted["properties"]) == targeted["required"]
+    assert targeted["title"] != base["title"]
+    rest = copy.deepcopy(targeted)
+    del rest["properties"]["targeted_review"]
+    rest["required"].remove("targeted_review")
+    rest["title"] = base["title"]
+    assert rest == base
+    path = REFERENCE / TARGETED
+    assert path.read_bytes() == (json.dumps(targeted, separators=(",", ":")) + "\n").encode()
+    assert strict_output_schema(os.path.realpath(path)) == os.path.realpath(path)
+    assert path.stat().st_size <= 64 * 1024
+
+
+def test_a_reply_echoing_the_list_passes_generation_and_receipt():
+    targets = ["src/a.c", "lib/b.c"]
+    reply = _sec_reply(targets)
+    targeted = jsonschema.Draft7Validator(_load(TARGETED))
+    assert targeted.is_valid(reply)
+    # Without the field it is not a reply the projection allows ...
+    assert not targeted.is_valid({k: v for k, v in reply.items() if k != "targeted_review"})
+    # ... and today's closed projection still refuses the field outright.
+    assert not jsonschema.Draft7Validator(_load(GENERATION_NAMES["review"])).is_valid(reply)
+    entry = _targeted_entry(targets)
+    stamped = persist._controller_stamp(entry, copy.deepcopy(reply))
+    jsonschema.validate(stamped, _load("findings-envelope-schema.json"))

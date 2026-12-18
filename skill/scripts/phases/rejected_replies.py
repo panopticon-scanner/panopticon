@@ -46,7 +46,8 @@ def retry_block_max_bytes():
 
     Everything in the block is fixed or capped: the attempt number at
     `ATTEMPT_CAP`, the reason at `persist.REASON_CAP` characters, the shape at the
-    longest of `persist.ENVELOPE_SHAPES`. The reason is quoted with `json.dumps`,
+    longest `persist.envelope_shape` can return (`persist.widest_envelope_shape`: a
+    review cell's `targeted_review` list is capped at `persist.TARGETED_SHAPE_CAP`). The reason is quoted with `json.dumps`,
     which writes a character outside ASCII as `\\uXXXX`, and one outside the BMP
     as two of those: twelve bytes at most for one character. An ASCII character
     is one byte, or two when `json.dumps` or a runner escapes it, or six as a
@@ -56,8 +57,7 @@ def retry_block_max_bytes():
     (`verify.retry_feedback_reserve`): the block is appended AFTER the
     phase built the prompt, on the dispatch that follows a refused reply
     (`requests._materialize_prompts`)."""
-    shapes = list(persist.ENVELOPE_SHAPES.values()) + ["a single JSON object"]
-    widest = max(shapes, key=lambda shape: len(shape.encode("utf-8")))
+    widest = persist.widest_envelope_shape()      # #3954: a targeted review shape too
     return len((RETRY_PROMPT_BLOCK % {
         "attempt_phrase": " %d" % ATTEMPT_CAP,
         "reason": "x" * (12 * persist.REASON_CAP + 2),

@@ -9,6 +9,7 @@ from unittest import mock
 
 from tests._test_helpers import only
 from scripts import host_disclosure, hosts
+import scripts.phases.persist as persist
 import scripts.driver as driver
 import scripts.html_report as html_report
 import scripts.probes.codex as codex_probes
@@ -657,8 +658,8 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
             host="codex"))
         self.assertEqual(1, len(lines))
         self.assertIn("shape unmeasured until the first batch launches", lines[0])
-        self.assertIn("production projections await", lines[0])
-        self.assertIn("largest of four strict generation projections", lines[0])
+        self.assertIn("production projections await their proofs", lines[0])
+        self.assertIn("proves each projection a batch hands", lines[0])
         self.assertIn("persist.write_reply", lines[0])
 
     # ---- #1732: the SHAPE of an advertised flag ---------------------------
@@ -685,8 +686,10 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
     def test_codex_proven_shape_says_production_replies_are_generation_constrained(self):
         lines = self._shaped(hosts.SHAPE_PROVEN, host="codex")
         self.assertEqual(1, len(lines))
-        self.assertIn("production replies are provider-schema-constrained", lines[0])
-        self.assertIn("largest of four strict generation projections", lines[0])
+        # #3958: no targeted verdict yet, so the claim excludes a cell handed a list.
+        self.assertIn("production replies other than a cell handed a targeted_review list "
+                      "are provider-schema-constrained", lines[0])
+        self.assertIn("base review projection", lines[0])
         self.assertIn("broad receipt schema", lines[0])
         self.assertIn("persist.write_reply", lines[0])
 
@@ -708,9 +711,157 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
         lines = self._shaped(hosts.SHAPE_UNMEASURED, "no `codex` on PATH", host="codex")
         self.assertEqual(1, len(lines))
         self.assertIn("shape unmeasured: no `codex` on PATH", lines[0])
-        self.assertIn("production replies may be provider-schema-constrained", lines[0])
-        self.assertIn("largest strict generation projection", lines[0])
+        self.assertIn("may be provider-schema-constrained", lines[0])
+        self.assertIn("base review projection", lines[0])
         self.assertIn("persist.write_reply", lines[0])
+
+    # ---- #3958 T3: the line names what each stamp proved --------------------------
+
+    def _codex_fact(self, targeted=None, schema="review-cell-generation-schema.json"):
+        fact = {"flag": "--output-schema", "advertised": True, "detail": "advertised",
+                hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 9 ms",
+                "schema": schema}
+        if targeted is not None:
+            fact[hosts.SHAPE_TARGETED] = targeted
+        return fact
+
+    def test_codex_names_each_stamped_schema_when_both_are_proven(self):
+        lines = host_disclosure.notes(self._envelope(self._codex_fact(
+            {hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 11 ms",
+             "schema": "review-cell-targeted-generation-schema.json"}), host="codex"))
+        self.assertEqual(1, len(lines))
+        self.assertTrue(lines[0].startswith("production replies are provider-schema-constrained"))
+        self.assertIn("base review projection (review-cell-generation-schema.json) was proven",
+                      lines[0])
+        self.assertIn("targeted review projection (review-cell-targeted-generation-schema.json) "
+                      "was proven by its own launch (accepted in 11 ms)", lines[0])
+
+    def test_codex_fallback_names_the_base_schema_and_claims_nothing_for_a_targeted_cell(self):
+        # The targeted file is missing: only the base projection was stamped, and a cell
+        # handed a list launches with no --output-schema.
+        lines = host_disclosure.notes(self._envelope(self._codex_fact(
+            {"schema": "review-cell-targeted-generation-schema.json",
+             hosts.SHAPE_PUBLISHED: False}), host="codex"))
+        self.assertEqual(1, len(lines))
+        line = lines[0]
+        self.assertIn("base review projection (review-cell-generation-schema.json) was proven",
+                      line)
+        self.assertIn("production replies other than a cell handed a targeted_review list",
+                      line)
+        self.assertIn("is not published on this install, so a cell handed a targeted_review "
+                      "list launches without --output-schema and is not provider-constrained",
+                      line)
+        self.assertNotIn("largest", line)
+        self.assertFalse(line.startswith("production replies are"))
+
+    def test_both_renderers_say_the_fallback_and_never_the_overclaim(self):
+        # T3, as ruled: the stderr block and the HTML report, from a run whose stamps were
+        # carried onto the posture -- the base proven and named, no targeted stamp at all.
+        import html as html_mod
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        manifest = {run_manifest.OUTPUT_SCHEMA_SHAPE: {
+            hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 9 ms",
+            "schema": "review-cell-generation-schema.json", "schema_sha256": "a" * 64,
+            "at": "t"}}
+        envelope = self._envelope({"flag": "--output-schema", "advertised": True,
+                                   "detail": "advertised"}, host="codex")
+        with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA",
+                               "absent-targeted-generation-schema.json"):
+            host_posture._carry_output_schema_shape(envelope, manifest)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            host_posture._emit_posture_disclosure(envelope)
+        report = html_mod.unescape(html_report._render_host_capabilities(
+            {"host_capabilities": envelope}))
+        for rendered in (err.getvalue(), report):
+            with self.subTest(rendered=rendered[:40]):
+                self.assertIn("base review projection (review-cell-generation-schema.json) "
+                              "was proven", rendered)
+                self.assertIn("a cell handed a targeted_review list launches without "
+                              "--output-schema and is not provider-constrained", rendered)
+                self.assertNotIn("largest", rendered)
+                self.assertNotIn("production replies are provider", rendered)
+
+    def test_both_renderers_say_a_batch_launched_unconstrained(self):
+        # #3958 review: a proven stamp plus a refused snapshot must not read as a fully
+        # constrained run, on either surface, for Codex or another family.
+        import html as html_mod
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        for host, flag in (("codex", "--output-schema"), ("claude", "--json-schema")):
+            manifest = {
+                run_manifest.OUTPUT_SCHEMA_SHAPE: {
+                    hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 9 ms",
+                    "schema": "review-cell-generation-schema.json", "at": "t"},
+                run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED: {
+                    "schema": "review-cell-generation-schema.json", "at": "t"}}
+            envelope = self._envelope({"flag": flag, "advertised": True,
+                                       "detail": "advertised"}, host=host)
+            host_posture._carry_output_schema_shape(envelope, manifest)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                host_posture._emit_posture_disclosure(envelope)
+            report = html_mod.unescape(html_report._render_host_capabilities(
+                {"host_capabilities": envelope}))
+            for rendered in (err.getvalue(), report):
+                with self.subTest(host=host, surface=rendered[:30]):
+                    self.assertIn("review-cell-generation-schema.json could not be snapshotted "
+                                  "for at least one batch, so that batch's entries handing it "
+                                  "launched without %s and were not provider-constrained" % flag,
+                                  rendered)
+                    self.assertNotIn("production replies are provider", rendered)
+                    self.assertNotIn("replies are schema-constrained this run", rendered)
+                    self.assertIn("only some production replies" if host == "codex"
+                                  else "replies are only partly schema-constrained", rendered)
+
+    def test_the_posture_carries_each_stamp(self):
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        manifest = {
+            run_manifest.OUTPUT_SCHEMA_SHAPE: {hosts.SHAPE: hosts.SHAPE_REFUTED,
+                                               hosts.SHAPE_DETAIL: "b", "schema": "b.json"},
+            run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED: {hosts.SHAPE: hosts.SHAPE_PROVEN,
+                                                        hosts.SHAPE_DETAIL: "t",
+                                                        "schema": "t.json"}}
+        envelope = self._envelope({"flag": "--output-schema", "advertised": True,
+                                   "detail": "advertised"}, host="codex")
+        host_posture._carry_output_schema_shape(envelope, manifest)
+        fact = envelope[hosts.CLI_FLAGS][hosts.OUTPUT_SCHEMA]
+        self.assertEqual((hosts.SHAPE_REFUTED, "b.json"), (fact[hosts.SHAPE], fact["schema"]))
+        self.assertEqual({hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "t",
+                          "schema": "t.json"}, fact[hosts.SHAPE_TARGETED])
+
+    def test_the_posture_records_an_unpublished_targeted_file_on_a_strict_host_only(self):
+        # The disclosure reads no files; the carry step records the fact it needs.
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        stamped = {run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED: {
+            hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "t", "schema": "t.json"}}
+        cases = (("codex", True, {}, None),
+                 ("codex", False, {}, {"schema": "absent-targeted-generation-schema.json",
+                                       hosts.SHAPE_PUBLISHED: False}),
+                 ("codex", False, stamped, {hosts.SHAPE: hosts.SHAPE_PROVEN,
+                                            hosts.SHAPE_DETAIL: "t", "schema": "t.json"}),
+                 ("claude", False, {}, None))
+        for host, published, manifest, expected in cases:
+            with self.subTest(host=host, published=published, stamped=bool(manifest)):
+                envelope = self._envelope({"flag": "--output-schema", "advertised": True,
+                                           "detail": "advertised"}, host=host)
+                name = (persist.TARGETED_REVIEW_GENERATION_SCHEMA if published
+                        else "absent-targeted-generation-schema.json")
+                with mock.patch.object(persist, "TARGETED_REVIEW_GENERATION_SCHEMA", name):
+                    host_posture._carry_output_schema_shape(envelope, manifest)
+                fact = envelope[hosts.CLI_FLAGS][hosts.OUTPUT_SCHEMA]
+                self.assertEqual(expected, fact.get(hosts.SHAPE_TARGETED))
+
+    def test_codex_names_a_refuted_targeted_projection(self):
+        lines = host_disclosure.notes(self._envelope(self._codex_fact(
+            {hosts.SHAPE: hosts.SHAPE_REFUTED, hosts.SHAPE_DETAIL: "invalid_json_schema",
+             "schema": "review-cell-targeted-generation-schema.json"}), host="codex"))
+        self.assertIn("other than a cell handed a targeted_review list", lines[0])
+        self.assertIn("was REFUTED by its own launch (invalid_json_schema), so a cell handed a "
+                      "targeted_review list launches without --output-schema", lines[0])
 
     def test_the_shape_never_reaches_the_capability_headline(self):
         # The flag is not a capability, so five stay five whatever the shape
