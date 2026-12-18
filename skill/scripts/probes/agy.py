@@ -228,7 +228,7 @@ def probe_agy_shell_surface(host, registration_dir=None, *, runner=None):
     floor = agy_home.VOCABULARY_MIN_PATCH.get(ver_key)
     patch = int(m.group(2)) if m and m.group(2) else None
     if vocab is not None and floor is not None and (patch is None or patch < floor):
-        # #3962: below the floor, the pin vouches for nothing: agy could ignore a deny.
+        # #3962: below the floor, the pin vouches for nothing (VOCABULARY_MIN_PATCH).
         return (hosts.UNKNOWN, AGY_SHELL_SURFACE,
                 "`agy --version` reported %r (below %s.%d, where agy began honouring a "
                 "hook's deny on every tool, series %r %s)"

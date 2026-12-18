@@ -56,10 +56,10 @@ TOOL_VOCABULARY = {
     }),
 }
 
-# #3962: the first patch of a series whose pinned vocabulary proves anything. agy
-# before 1.5.27 silently ALLOWED a PreToolUse hook's `deny` on tools without static
-# permission resources (agy CHANGELOG, 1.5.27), so a pin cannot vouch for the guard
-# there. A series without a floor here is proven from its first patch.
+# #3962: the first patch of a series whose pinned vocabulary proves anything. From
+# 1.5.27 a PreToolUse hook's `deny` is honoured headless on every tool (agy CHANGELOG,
+# 1.5.27), so the "1.5" pin vouches for the guard from there. A series without a floor
+# here is proven from its first patch.
 VOCABULARY_MIN_PATCH = {"1.5": 27}
 
 # #3962: the probe's sentence when the installed agy's series has no entry above, and

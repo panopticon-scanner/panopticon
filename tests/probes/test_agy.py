@@ -1098,8 +1098,8 @@ class TestTheHookDeniesEveryNameItDoesNotAllow(unittest.TestCase):
 
 
 class TestAPinVouchesOnlyFromItsFloor(unittest.TestCase):
-    """#3962: agy before 1.5.27 silently allowed a hook's deny on tools without static
-    permission resources (its CHANGELOG, 1.5.27). "1.5" is proven from 1.5.27 only."""
+    """#3962: a hook's deny is honoured headless on every tool from agy 1.5.27 (its
+    CHANGELOG, 1.5.27). "1.5" is proven from 1.5.27 only."""
 
     def _probe(self, version_out):
         def fake(cmd, **kw):
