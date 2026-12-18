@@ -375,6 +375,9 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         self.assertIn('"targeted_review":["probe.c"]', aimed["prompt"])
         self.assertEqual(hashlib.sha256(self._bytes(aimed["output_schema"])).hexdigest(),
                          self._shape_stamp(d, targeted=True)["schema_sha256"])
+        # #3961 review: the pin is recorded at proof time, on the targeted stamp only.
+        self.assertIs(True, self._shape_stamp(d, targeted=True)[hosts.SHAPE_PINNED])
+        self.assertNotIn(hosts.SHAPE_PINNED, self._shape_stamp(d))
         for probe in probes:
             self.assertIn('"findings"', probe["prompt"])
             _assert_the_probe_answer_fits(self, probe)
@@ -544,6 +547,27 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         stamp = run_manifest.artifact_stamp(run_manifest.load_manifest(d),
                                             run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
         self.assertEqual(persist.TARGETED_REVIEW_GENERATION_SCHEMA, stamp["schema"])
+
+    def test_a_pinned_copy_too_large_to_store_pins_the_count_instead(self):
+        # #3961 review: escaped paths can outgrow the snapshot cap inside the enum-text
+        # limit; the cell keeps a count-pinned constraint rather than losing the flag.
+        d, run_dir, cell = self._codex_run()
+        targets = ["src/a.c", "src/b.c"]
+        one = self._targeted_cell(run_dir, targets)
+        template = json.loads(self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA))
+
+        def size(values):
+            return len(json.dumps(persist.pinned_targeted_schema(template, targets,
+                                                                 values=values),
+                                  ensure_ascii=True, separators=(",", ":")))
+        self.assertLess(size(False), size(True))
+        with mock.patch.object(runners_schema, "INLINE_SCHEMA_MAX", size(True) - 1):
+            self._prove(d, run_dir, cell, one)
+            handed = json.loads(self._bytes(one["output_schema"]))
+        self.assertEqual(persist.pinned_targeted_schema(template, targets, values=False), handed)
+        echo = handed["properties"]["targeted_review"]
+        self.assertEqual((2, 2), (echo["minItems"], echo["maxItems"]))
+        self.assertNotIn("enum", echo["items"])
 
     def test_a_proof_that_cannot_be_pinned_takes_the_flag_off_every_targeted_cell(self):
         d, run_dir, cell = self._codex_run()

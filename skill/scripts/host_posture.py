@@ -391,6 +391,8 @@ def _carry_output_schema_shape(fresh, manifest):
     if isinstance(targeted, dict) and targeted.get(hosts.SHAPE):
         fact[hosts.SHAPE_TARGETED] = {key: targeted.get(key) for key in
                                       (hosts.SHAPE, hosts.SHAPE_DETAIL, "schema")}
+        if targeted.get(hosts.SHAPE_PINNED) is True:     # #3961 review: only when proven so
+            fact[hosts.SHAPE_TARGETED][hosts.SHAPE_PINNED] = True
     elif (fresh.get("host") in persist.STRICT_GENERATION_HOSTS
           and not persist.targeted_schema_published()):
         # The disclosure is pure (no file reads), so the fact it needs is put here: a cell

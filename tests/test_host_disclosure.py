@@ -728,7 +728,8 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
     def test_codex_names_each_stamped_schema_when_both_are_proven(self):
         lines = host_disclosure.notes(self._envelope(self._codex_fact(
             {hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 11 ms",
-             "schema": "review-cell-targeted-generation-schema.json"}), host="codex"))
+             "schema": "review-cell-targeted-generation-schema.json",
+             hosts.SHAPE_PINNED: True}), host="codex"))
         self.assertEqual(1, len(lines))
         self.assertTrue(lines[0].startswith("production replies are provider-schema-constrained"))
         self.assertIn("base review projection (review-cell-generation-schema.json) was proven",
@@ -818,6 +819,36 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
                     self.assertNotIn("replies are schema-constrained this run", rendered)
                     self.assertIn("only some production replies" if host == "codex"
                                   else "replies are only partly schema-constrained", rendered)
+
+    def test_a_targeted_stamp_from_before_the_pin_claims_no_pin(self):
+        # #3961 review: a resumed run whose later batches hand no list keeps the #3958
+        # stamp, which proved the UNPINNED file; the disclosure must not say "pinned".
+        for marker in ({}, {hosts.SHAPE_PINNED: False}, {hosts.SHAPE_PINNED: "yes"}):
+            with self.subTest(marker=marker):
+                lines = host_disclosure.notes(self._envelope(self._codex_fact(
+                    dict({hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "old",
+                          "schema": "review-cell-targeted-generation-schema.json"}, **marker)),
+                    host="codex"))
+                self.assertNotIn("pinned to", lines[0])
+                self.assertNotIn("rides on this one proof", lines[0])
+                self.assertIn("was proven by its own launch (old), unpinned", lines[0])
+                self.assertTrue(lines[0].startswith(
+                    "production replies are provider-schema-constrained"))
+
+    def test_the_posture_carries_the_pin_marker_only_when_the_stamp_has_it(self):
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        for marker, expected in (({hosts.SHAPE_PINNED: True}, True), ({}, None),
+                                 ({hosts.SHAPE_PINNED: "true"}, None)):
+            with self.subTest(marker=marker):
+                manifest = {run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED: dict(
+                    {hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "t",
+                     "schema": "t.json"}, **marker)}
+                envelope = self._envelope({"flag": "--output-schema", "advertised": True,
+                                           "detail": "advertised"}, host="codex")
+                host_posture._carry_output_schema_shape(envelope, manifest)
+                targeted = envelope[hosts.CLI_FLAGS][hosts.OUTPUT_SCHEMA][hosts.SHAPE_TARGETED]
+                self.assertEqual(expected, targeted.get(hosts.SHAPE_PINNED))
 
     def test_the_posture_carries_each_stamp(self):
         import scripts.host_posture as host_posture

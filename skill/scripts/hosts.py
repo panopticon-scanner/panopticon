@@ -99,6 +99,7 @@ SHAPE_DETAIL = "shape_detail"
 SHAPE_TARGETED = "targeted"
 SHAPE_PUBLISHED = "published"      # False when this install lacks the targeted file
 SHAPE_SNAPSHOT_REFUSED = "snapshot_refused"   # a schema some batch launched without
+SHAPE_PINNED = "pinned"            # #3961: True when the targeted proof launched a pinned copy
 SHAPE_PROVEN, SHAPE_REFUTED, SHAPE_UNMEASURED = "proven", "refuted", "unmeasured"
 
 # --- capability states (F3 consumes these; defined here so one module owns
