@@ -72,7 +72,8 @@ def _emit_agy_shells(directory):
 
 
 class TestAgyShellSurfaceProbe(unittest.TestCase):
-    def _runner(self, version_out="1.5.2\n", agents_out=AGENTS_STDOUT, rc=0):
+    # #3962: a 1.5 at or above the series' floor (1.5.27), which the pin vouches for.
+    def _runner(self, version_out="1.5.32\n", agents_out=AGENTS_STDOUT, rc=0):
         seen = []
 
         def fake(cmd, **kw):
@@ -1038,3 +1039,250 @@ class TestTheHomesHookCommandIsExact(unittest.TestCase):
                     self._home(change), "probe", self.scope, self.allowlist)
                 self.assertEqual((hosts.REFUTED, "probe"), (state, probe_id))
                 self.assertIn("is not exactly", detail)
+
+
+# #3962: the tools agy's own CHANGELOG names (1.0 to 1.6.0) that are not in the pinned
+# "1.5" set. A changelog names only what it mentions, so this is not a vocabulary.
+CHANGELOG_TOOLS = ("run_workflow", "update_steps", "generate_image", "read_board", "swarm_wait",
+                   "call_mcp_tool", "read_resource", "read_url_content", "manage_inbox",
+                   "view_file", "write_to_file")
+
+
+class TestTheHookDeniesEveryNameItDoesNotAllow(unittest.TestCase):
+    """#3962 item 1: the guard hook is an allowlist, so a tool agy adds is denied
+    whatever `TOOL_VOCABULARY` pins. That it is also ENFORCED is agy's half: see the
+    patch floor below."""
+
+    PROMPT = "<!-- panopticon-entry: e1 -->\nReview."
+
+    def _decide(self, name, mode=None):
+        payload = {"lastUserInput": self.PROMPT, "toolCall": {"name": name, "args": {}}}
+        kwargs = {"mode": mode} if mode else {}
+        return agy_guard_hook.adjudicate(payload, "/nonexistent/scope.json",
+                                         "/nonexistent/allow.json",
+                                         env={"PANOPTICON_ENTRY_ID": "e1"}, **kwargs)
+
+    def test_every_name_outside_the_allowlist_is_denied_in_every_mode(self):
+        pinned = set().union(*agy_home.TOOL_VOCABULARY.values())
+        names = (sorted(pinned - agy_guard_hook.ALLOWED_TOOLS) + list(CHANGELOG_TOOLS)
+                 + ["Read_File", "read_file ", " write_file", "write_file\x00", "list_dir/",
+                    "rеad_file"])                       # a Cyrillic "e"
+        for name in names:
+            for mode in (None, "read", "write"):
+                with self.subTest(name=name, mode=mode):
+                    allowed, reason = self._decide(name, mode)
+                    self.assertFalse(allowed)
+                    self.assertIn("is denied", reason)
+
+    def test_a_missing_or_non_string_name_is_denied(self):
+        for name in ("", None, 7, ["read_file"], {"name": "read_file"}):
+            with self.subTest(name=name):
+                self.assertEqual(False, self._decide(name)[0])
+
+    def test_the_armed_hook_denies_run_workflow_as_a_subprocess(self):
+        # The hook as agy runs it (`<python> -I -B agy_guard_hook.py ...`).
+        allowed, reason = agy_probes._invoke_hook(
+            ["/nonexistent/scope.json", "/nonexistent/allow.json"],
+            {"lastUserInput": self.PROMPT,
+             "toolCall": {"name": "run_workflow", "args": {"Script": "x.py"}}},
+            {"PANOPTICON_ENTRY_ID": "e1"})
+        self.assertIs(False, allowed)
+        self.assertIn("run_workflow is denied", reason)
+
+    def test_every_allowed_tool_is_in_every_pinned_vocabulary(self):
+        # A tool the hook allows that a series does not offer would be a renamed tool
+        # the reviewers can no longer call: caught here, not in a review.
+        for series, vocabulary in agy_home.TOOL_VOCABULARY.items():
+            with self.subTest(series=series):
+                self.assertLessEqual(agy_guard_hook.ALLOWED_TOOLS, vocabulary)
+
+
+class TestAPinVouchesOnlyFromItsFloor(unittest.TestCase):
+    """#3962: agy before 1.5.27 silently allowed a hook's deny on tools without static
+    permission resources (its CHANGELOG, 1.5.27). "1.5" is proven from 1.5.27 only."""
+
+    def _probe(self, version_out):
+        def fake(cmd, **kw):
+            out = version_out if "--version" in cmd else AGENTS_STDOUT
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        with tempfile.TemporaryDirectory() as d:
+            _emit_agy_shells(d)
+            return agy_probes.probe_agy_shell_surface("agy", registration_dir=d, runner=fake)
+
+    def test_from_the_floor_the_series_is_proven(self):
+        for version in ("1.5.27\n", "1.5.32\n", "agy 1.5.40 (build abc)\n"):
+            with self.subTest(version=version):
+                self.assertEqual(hosts.PROVEN, self._probe(version)[0])
+
+    def test_below_the_floor_or_without_a_patch_it_is_unknown_and_says_why(self):
+        for version in ("1.5.26\n", "1.5.0\n", "1.5\n"):
+            with self.subTest(version=version):
+                state, by, detail = self._probe(version)
+                self.assertEqual((hosts.UNKNOWN, agy_probes.AGY_SHELL_SURFACE), (state, by))
+                self.assertIn("below 1.5.27", detail)
+                self.assertTrue(agy_home.unpinned_series(
+                    {"state": state, "by": by, "detail": detail}))
+
+    def test_an_unpinned_series_is_unknown_and_recognised_as_unpinned(self):
+        for version in ("1.6.0\n", "1.7.2\n", "no version here\n"):
+            with self.subTest(version=version):
+                state, by, detail = self._probe(version)
+                self.assertEqual(hosts.UNKNOWN, state)
+                self.assertTrue(agy_home.unpinned_series(
+                    {"state": state, "by": by, "detail": detail}))
+
+    def test_only_agys_own_probe_saying_so_counts(self):
+        detail = "series '1.6' " + agy_home.UNPINNED_VOCABULARY
+        for row in ({"state": hosts.REFUTED, "by": agy_probes.AGY_SHELL_SURFACE, "detail": detail},
+                    {"state": hosts.UNKNOWN, "by": "shadow-shell-scan", "detail": detail},
+                    {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
+                     "detail": "invocation of `agy agents` failed"},
+                    None, "unknown", []):
+            with self.subTest(row=row):
+                self.assertFalse(agy_home.unpinned_series(row))
+
+
+class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
+    """#3962 item 2 (decided): an agy run stops when its series has no pinned
+    vocabulary, unless --allow-unenforced is given; any other UNKNOWN is unchanged."""
+
+    UNPINNED = {"state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE,
+                "detail": "`agy --version` reported '1.6.0' (series '1.6' %s)"
+                          % agy_home.UNPINNED_VOCABULARY}
+
+    @staticmethod
+    def _refusal(host, row, allow=False):
+        import scripts.host_posture as host_posture
+        fresh = {"capabilities": {hosts.TOOL_POLICY_ENFORCED: row}}
+        return host_posture._unpinned_series_refusal(
+            host, fresh, {"flags": {"allow_unenforced": allow}})
+
+    def test_it_stops_and_names_the_capture_and_the_flag(self):
+        refusal = self._refusal("agy", self.UNPINNED)
+        self.assertTrue(refusal.startswith("refusing to run: tool_policy_enforced is unknown"))
+        self.assertIn("'1.6.0'", refusal)
+        self.assertIn("skill/scripts/probes/agy_capture.py", refusal)
+        self.assertIn("--allow-unenforced", refusal)
+
+    def test_the_flag_lets_it_run(self):
+        self.assertIsNone(self._refusal("agy", self.UNPINNED, allow=True))
+
+    def test_nothing_else_stops(self):
+        for host, row in (
+                ("gemini", self.UNPINNED),
+                ("agy", dict(self.UNPINNED, detail="invocation of `agy agents` failed")),
+                ("agy", {"state": hosts.REFUTED, "by": agy_probes.AGY_SHELL_SURFACE,
+                         "detail": "no shell registration directory"}),
+                ("agy", {"state": hosts.PROVEN, "by": agy_probes.AGY_SHELL_SURFACE,
+                         "detail": "verified"}),
+                ("agy", None)):
+            with self.subTest(host=host, row=row):
+                self.assertIsNone(self._refusal(host, row))
+
+
+class TestTheCaptureHelper(unittest.TestCase):
+    """#3962 item 3: `agy_capture` with a fake agy. The fake runs the hook the helper
+    armed, as agy would, so the log, the deny and the parse are the real ones."""
+
+    CALLS = (("run_workflow", {"Script": "/secret/value.py", "Args": ["x"]}),
+             ("read_file", {"Path": "/also/secret"}),
+             ("generate_image", {"Prompt": "a cat", "aspect_ratio": "1:1"}),
+             ("run_workflow", {"Script": "again.py"}))
+
+    def _fake(self, seen, version="1.6.0\n", tools=None):
+        def run(cmd, **kw):
+            cmd = list(cmd)
+            seen.append(cmd)
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=version, stderr="")
+            gemini = cmd[cmd.index("--gemini_dir") + 1]
+            with open(os.path.join(gemini, "config", agy_home.HOOKS_FILE), encoding="utf-8") as fh:
+                hooks = json.load(fh)
+            if "/tools" in cmd:
+                body = {"command": {"data": {"tools": tools}}} if tools is not None else {}
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
+            (entry,) = hooks["panopticon-capture"]["PreToolUse"]
+            self.assertEqual("*", entry["matcher"])
+            (hook,) = entry["hooks"]
+            # The armed command is exactly `<python> -I -B <capture hook> <log>`; it is
+            # then run in-process, as that interpreter would run it.
+            import scripts.probes.agy_capture as capture
+            import scripts.probes.agy_capture_hook as capture_hook
+            python, isolated, no_bytecode, script, log = shlex.split(hook["command"])
+            self.assertEqual((agy_home._interpreter(), "-I", "-B", capture.HOOK_SCRIPT),
+                             (python, isolated, no_bytecode, script))
+            for name, args in self.CALLS:
+                out = io.StringIO()
+                capture_hook.main([log], io.StringIO(json.dumps(
+                    {"toolCall": {"name": name, "args": args}})), out)
+                self.assertEqual("deny", json.loads(out.getvalue())["decision"])
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"status": "ok"}',
+                                               stderr="agy: signed in as someone@example.invalid")
+        return run
+
+    def test_it_records_names_and_keys_and_denies_every_call(self):
+        import scripts.probes.agy_capture as capture
+        seen = []
+        result = capture.capture(runner=self._fake(seen, tools=[{"name": "read_file"},
+                                                                {"name": "update_steps"}]))
+        self.assertEqual(("1.6.0", "1.6", None),
+                         (result["version"], result["series"], result["pinned_for_series"]))
+        self.assertEqual({"generate_image": ["Prompt", "aspect_ratio"], "read_file": ["Path"],
+                          "run_workflow": ["Args", "Script"]}, result["turn"]["calls"])
+        self.assertEqual(["read_file", "update_steps"], result["slash_tools"]["names"])
+        self.assertEqual("1.5", result["compared_with"])
+        self.assertEqual(["generate_image", "run_workflow", "update_steps"], result["new_names"])
+        self.assertIn("grep_search", result["not_seen"])
+        text = capture.render(result) + json.dumps(result)
+        for secret in ("/secret/value.py", "/also/secret", "a cat", "someone@example.invalid"):
+            self.assertNotIn(secret, text)
+        # Every launch carries a --gemini_dir; the run's home is gone afterwards.
+        homes = [cmd[cmd.index("--gemini_dir") + 1] for cmd in seen if "-p" in cmd]
+        self.assertEqual(2, len(homes))
+        self.assertFalse(any(os.path.exists(os.path.dirname(home)) for home in homes))
+
+    def test_an_agy_without_tools_says_so(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake([]))
+        self.assertIsNone(result["slash_tools"]["names"])
+        self.assertIn("/tools (exit 0): no tool list in its answer", capture.render(result))
+
+    def test_a_pinned_series_is_compared_with_its_own_pin(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake([], version="1.5.32\n"))
+        self.assertEqual("1.5", result["compared_with"])
+        self.assertEqual(sorted(agy_home.TOOL_VOCABULARY["1.5"]), result["pinned_for_series"])
+
+    def test_the_series_order_is_numeric(self):
+        import scripts.probes.agy_capture as capture
+        with mock.patch.dict(agy_home.TOOL_VOCABULARY, {"1.10": frozenset(), "1.9": frozenset()}):
+            self.assertEqual("1.10", capture.latest_pinned_series())
+
+
+class TestTheCaptureHook(unittest.TestCase):
+    def _run(self, stdin, argv):
+        import scripts.probes.agy_capture_hook as hook
+        out = io.StringIO()
+        self.assertEqual(0, hook.main(argv, io.StringIO(stdin), out))
+        return json.loads(out.getvalue())
+
+    def test_it_logs_the_name_and_keys_only_and_denies(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log.jsonl")
+            answer = self._run(json.dumps({"toolCall": {"name": "run_workflow",
+                                                        "args": {"Script": "/etc/passwd"}}}), [log])
+            with open(log, encoding="utf-8") as fh:
+                line = fh.read()
+        self.assertEqual("deny", answer["decision"])
+        self.assertEqual({"name": "run_workflow", "arg_keys": ["Script"]}, json.loads(line))
+        self.assertNotIn("passwd", line)
+
+    def test_anything_it_cannot_read_is_still_a_deny(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log.jsonl")
+            for stdin in ("not json", "[]", '{"toolCall": 7}', '{"toolCall": {"name": ""}}'):
+                with self.subTest(stdin=stdin):
+                    self.assertEqual("deny", self._run(stdin, [log])["decision"])
+            self.assertFalse(os.path.exists(log))
+            self.assertEqual("deny", self._run('{"toolCall": {"name": "x"}}',
+                                               [os.path.join(d, "no", "such", "dir")])["decision"])

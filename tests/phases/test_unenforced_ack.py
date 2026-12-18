@@ -674,3 +674,39 @@ class TestTheRefusalNamesTheGap(unittest.TestCase):
                 requests.require_unenforced_ack(
                     review_root, manifest, [{"id": "cell-1"}])
             self.assertNotIn(hosts.TOOL_POLICY_ENFORCED, str(caught.exception))
+
+
+class TestAnAcceptedUnpinnedAgySeriesIsRecorded(unittest.TestCase):
+    """#3962: the preflight stops an agy run whose series has no pinned tool vocabulary;
+    with --allow-unenforced it runs, and the acceptance is written down here."""
+
+    def _root(self, detail):
+        import scripts.probes.agy as agy_probes
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        os.makedirs(os.path.join(root, ".panopticon"), exist_ok=True)
+        write_host_evidence(root, {hosts.ARTIFACT_WRITE_GUARD: hosts.PROVEN}, host="agy")
+        path = runio._pano(root, runio.HOST_CAPABILITIES)
+        body = runio._load_json(path)
+        body["capabilities"][hosts.TOOL_POLICY_ENFORCED] = {
+            "state": hosts.UNKNOWN, "by": agy_probes.AGY_SHELL_SURFACE, "detail": detail}
+        runio._write_json(path, body)
+        return root
+
+    def test_the_flag_records_the_unpinned_series(self):
+        import scripts.runners.agy_home as agy_home
+        detail = "`agy --version` reported '1.6.0' (series '1.6' %s)" % agy_home.UNPINNED_VOCABULARY
+        path = requests.require_unenforced_ack(
+            self._root(detail), _manifest("agy", allow=True, dispatch="headless"), ENTRIES)
+        self.assertIsNotNone(path)
+        with open(path, encoding="utf-8") as fh:
+            ack = json.load(fh)
+        self.assertEqual(hosts.UNKNOWN, ack[hosts.TOOL_POLICY_ENFORCED])
+        self.assertEqual(requests.UNPINNED_ACK_NOTE, ack["note"])
+        self.assertEqual(detail, ack["tool_policy_detail"])
+
+    def test_any_other_unknown_writes_no_ack(self):
+        root = self._root("invocation of `agy agents` failed")
+        self.assertIsNone(requests.require_unenforced_ack(
+            root, _manifest("agy", allow=True, dispatch="headless"), ENTRIES))
+        self.assertFalse(os.path.exists(runio._pano(root, requests.UNENFORCED_ACK)))

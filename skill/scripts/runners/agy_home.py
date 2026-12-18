@@ -56,6 +56,29 @@ TOOL_VOCABULARY = {
     }),
 }
 
+# #3962: the first patch of a series whose pinned vocabulary proves anything. agy
+# before 1.5.27 silently ALLOWED a PreToolUse hook's `deny` on tools without static
+# permission resources (agy CHANGELOG, 1.5.27), so a pin cannot vouch for the guard
+# there. A series without a floor here is proven from its first patch.
+VOCABULARY_MIN_PATCH = {"1.5": 27}
+
+# #3962: the probe's sentence when the installed agy's series has no entry above, and
+# the test of a recorded `tool_policy_enforced` row for it. A fresh run stops on it
+# unless --allow-unenforced is given (`host_posture._unpinned_series_refusal`), and that
+# acceptance is recorded (`requests.require_unenforced_ack`).
+UNPINNED_VOCABULARY = "has no pinned tool vocabulary in runners.agy_home.TOOL_VOCABULARY"
+
+
+def unpinned_series(row):
+    """Whether a recorded `tool_policy_enforced` row is UNKNOWN because the installed
+    agy's series has no pinned vocabulary: decided by agy's own registry-mapped probe."""
+    spec = hosts.spec("agy")
+    probe = (spec.probes or {}).get(hosts.TOOL_POLICY_ENFORCED) if spec else None
+    return bool(isinstance(row, dict) and probe
+                and row.get("state") == hosts.UNKNOWN and row.get("by") == probe
+                and UNPINNED_VOCABULARY in str(row.get("detail") or ""))
+
+
 HOOK_MATCHER = "*"
 HOOK_TIMEOUT_SECONDS = 30
 

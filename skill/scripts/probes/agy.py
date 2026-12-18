@@ -42,7 +42,7 @@ AGY_USAGE_ENVELOPE = "agy-usage-envelope"
 
 DEFAULT_RUNNER = children.launch
 PROBE_TIMEOUT = 45
-_VERSION_RE = re.compile(r"\b(\d+\.\d+)(?:\.\d+)?\b")
+_VERSION_RE = re.compile(r"\b(\d+\.\d+)(?:\.(\d+))?\b")
 
 
 def _frontmatter_field(path, key):
@@ -225,11 +225,18 @@ def probe_agy_shell_surface(host, registration_dir=None, *, runner=None):
     m = _VERSION_RE.search(ver_out)
     ver_key = m.group(1) if m else ""
     vocab = agy_home.TOOL_VOCABULARY.get(ver_key)
+    floor = agy_home.VOCABULARY_MIN_PATCH.get(ver_key)
+    patch = int(m.group(2)) if m and m.group(2) else None
+    if vocab is not None and floor is not None and (patch is None or patch < floor):
+        # #3962: below the floor, the pin vouches for nothing: agy could ignore a deny.
+        return (hosts.UNKNOWN, AGY_SHELL_SURFACE,
+                "`agy --version` reported %r (below %s.%d, where agy began honouring a "
+                "hook's deny on every tool, series %r %s)"
+                % (ver_out, ver_key, floor, ver_key, agy_home.UNPINNED_VOCABULARY))
     if vocab is None:
         return (hosts.UNKNOWN, AGY_SHELL_SURFACE,
-                "`agy --version` reported %r (series %r has no pinned tool "
-                "vocabulary in runners.agy_home.TOOL_VOCABULARY)"
-                % (ver_out, ver_key))
+                "`agy --version` reported %r (series %r %s)"
+                % (ver_out, ver_key, agy_home.UNPINNED_VOCABULARY))
 
     expected_by_agent = {}
     faults = []
