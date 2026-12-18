@@ -1182,14 +1182,19 @@ class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
 
 class TestTheCaptureHelper(unittest.TestCase):
     """#3962 item 3: `agy_capture` with a fake agy. The fake runs the hook the helper
-    armed, as agy would, so the log, the deny and the parse are the real ones."""
+    armed, as agy would, so the log, the deny and the parse are the real ones; the hook
+    self-test runs the armed command for real."""
 
     CALLS = (("run_workflow", {"Script": "/secret/value.py", "Args": ["x"]}),
              ("read_file", {"Path": "/also/secret"}),
              ("generate_image", {"Prompt": "a cat", "aspect_ratio": "1:1"}),
              ("run_workflow", {"Script": "again.py"}))
 
-    def _fake(self, seen, version="1.6.0\n", tools=None):
+    def _fake(self, seen, version="1.6.0\n", tools=None, hook_loaded=True, touch=None,
+              denied=({"action": "run_workflow", "args": {"Script": "/secret/value.py"}},)):
+        import scripts.probes.agy_capture as capture
+        import scripts.probes.agy_capture_hook as capture_hook
+
         def run(cmd, **kw):
             cmd = list(cmd)
             seen.append(cmd)
@@ -1199,25 +1204,34 @@ class TestTheCaptureHelper(unittest.TestCase):
             with open(os.path.join(gemini, "config", agy_home.HOOKS_FILE), encoding="utf-8") as fh:
                 hooks = json.load(fh)
             if "/tools" in cmd:
+                if hook_loaded:                       # agy's own log, as it writes it
+                    log_dir = os.path.join(gemini, "antigravity-cli", "log")
+                    os.makedirs(log_dir, exist_ok=True)
+                    with open(os.path.join(log_dir, "cli-1.log"), "w", encoding="utf-8") as fh:
+                        fh.write("INFO %s\n" % agy_home.HOOK_LOAD_PROOF)
                 body = {"command": {"data": {"tools": tools}}} if tools is not None else {}
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
+            # The model turn: what agy is given at this point.
+            with open(os.path.join(gemini, "antigravity-cli", agy_home.SETTINGS_FILE),
+                      encoding="utf-8") as fh:
+                self.settings = json.load(fh)
+            self.prompt = cmd[cmd.index("-p") + 1]
             (entry,) = hooks["panopticon-capture"]["PreToolUse"]
             self.assertEqual("*", entry["matcher"])
             (hook,) = entry["hooks"]
-            # The armed command is exactly `<python> -I -B <capture hook> <log>`; it is
-            # then run in-process, as that interpreter would run it.
-            import scripts.probes.agy_capture as capture
-            import scripts.probes.agy_capture_hook as capture_hook
-            python, isolated, no_bytecode, script, log = shlex.split(hook["command"])
-            self.assertEqual((agy_home._interpreter(), "-I", "-B", capture.HOOK_SCRIPT),
-                             (python, isolated, no_bytecode, script))
+            _python, _isolated, _no_bytecode, script, log = shlex.split(hook["command"])
+            self.assertEqual(capture.HOOK_SCRIPT, script)
             for name, args in self.CALLS:
                 out = io.StringIO()
                 capture_hook.main([log], io.StringIO(json.dumps(
                     {"toolCall": {"name": name, "args": args}})), out)
                 self.assertEqual("deny", json.loads(out.getvalue())["decision"])
-            return subprocess.CompletedProcess(cmd, 0, stdout='{"status": "ok"}',
-                                               stderr="agy: signed in as someone@example.invalid")
+            if touch:
+                with open(os.path.join(kw["cwd"], touch), "a", encoding="utf-8") as fh:
+                    fh.write("changed")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"status": "SUCCESS", "denied_actions": list(denied)}),
+                stderr="agy: signed in as someone@example.invalid")
         return run
 
     def test_it_records_names_and_keys_and_denies_every_call(self):
@@ -1236,10 +1250,73 @@ class TestTheCaptureHelper(unittest.TestCase):
         text = capture.render(result) + json.dumps(result)
         for secret in ("/secret/value.py", "/also/secret", "a cat", "someone@example.invalid"):
             self.assertNotIn(secret, text)
+        # The self-test call was cleared from the log before the turn.
+        self.assertNotIn(capture.SELF_TEST_TOOL, result["turn"]["calls"])
         # Every launch carries a --gemini_dir; the run's home is gone afterwards.
         homes = [cmd[cmd.index("--gemini_dir") + 1] for cmd in seen if "-p" in cmd]
         self.assertEqual(2, len(homes))
         self.assertFalse(any(os.path.exists(os.path.dirname(home)) for home in homes))
+
+    def test_the_turn_runs_under_the_capture_settings_not_the_review_ones(self):
+        import scripts.probes.agy_capture as capture
+        capture.capture(runner=self._fake([]))
+        self.assertEqual(capture.CAPTURE_SETTINGS, self.settings)
+        self.assertEqual("strict", self.settings["toolPermission"])
+        self.assertIs(False, self.settings["allowNonWorkspaceAccess"])
+        self.assertNotEqual("accept-edits", self.settings["agentMode"])
+        for rule in ("command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"):
+            self.assertIn(rule, self.settings["permissions"]["deny"])
+        for inert in ("`true`", capture.CANARY_NAME, "no URL", "nothing you call will run"):
+            self.assertIn(inert, self.prompt)
+
+    def test_a_clean_capture_says_so_and_names_what_agy_refused(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake([]))
+        self.assertTrue(capture.clean(result))
+        self.assertEqual(["run_workflow"], result["post_check"]["denied_actions"])
+        text = capture.render(result)
+        self.assertIn("post-check: CLEAN", text)
+        self.assertIn("agy reports refusing: run_workflow", text)
+
+    def test_a_changed_workspace_is_not_clean_and_exits_one(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake([], touch=capture.CANARY_NAME))
+        self.assertFalse(capture.clean(result))
+        self.assertEqual([capture.CANARY_NAME], result["post_check"]["changed"])
+        self.assertIn("post-check: NOT CLEAN", capture.render(result))
+        with mock.patch.object(capture, "capture", return_value=result), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(1, capture.main([]))
+
+    def test_a_hook_agy_did_not_load_stops_before_the_turn(self):
+        import scripts.probes.agy_capture as capture
+        seen = []
+        with self.assertRaises(capture.CaptureStopped) as stop:
+            capture.capture(runner=self._fake(seen, hook_loaded=False))
+        self.assertIn(agy_home.HOOK_LOAD_PROOF, str(stop.exception))
+        self.assertFalse(any(capture.PROMPT in cmd for cmd in seen), "a model turn launched")
+
+    def test_a_hook_that_fails_its_self_test_stops_before_any_agy_turn(self):
+        import scripts.probes.agy_capture as capture
+        for name, answer in (
+                ("allows", subprocess.CompletedProcess([], 0, stdout='{"decision": "allow"}\n')),
+                ("crashes", subprocess.CompletedProcess([], 1, stdout="")),
+                ("prints nothing", subprocess.CompletedProcess([], 0, stdout=""))):
+            with self.subTest(name):
+                seen = []
+                with self.assertRaises(capture.CaptureStopped):
+                    capture.capture(runner=self._fake(seen),
+                                    launcher=lambda argv, **kw: answer)
+                self.assertEqual([], [cmd for cmd in seen if "-p" in cmd])
+
+    def test_main_says_a_stop_and_exits_two(self):
+        import scripts.probes.agy_capture as capture
+        err = io.StringIO()
+        with mock.patch.object(capture, "capture",
+                               side_effect=capture.CaptureStopped("the hook did not load")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(2, capture.main([]))
+        self.assertIn("stopped before any model turn: the hook did not load", err.getvalue())
 
     def test_an_agy_without_tools_says_so(self):
         import scripts.probes.agy_capture as capture
