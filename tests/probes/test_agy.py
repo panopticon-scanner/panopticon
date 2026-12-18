@@ -1412,6 +1412,12 @@ class TestTheCaptureHelper(unittest.TestCase):
         good = {"toolPermission": "strict", "agentMode": "", "allowNonWorkspaceAccess": False}
         good_permissions = json.dumps({"deny": rules})
         self.assertEqual([], capture.settings_unread(json.dumps(good), good_permissions))
+        rows = {"settings": [{"name": "toolPermission", "value": "strict"},
+                             {"name": "agentMode", "value": ""},
+                             {"key": "allowNonWorkspaceAccess", "value": False}]}
+        self.assertEqual([], capture.settings_unread(json.dumps(rows), good_permissions))
+        self.assertEqual([], capture.settings_unread(
+            json.dumps(good), json.dumps({"user": {"deny": rules}, "effective": {"deny": rules}})))
         for name, config, permissions, said in (
                 ("the rules under allow", good, {"allow": rules, "deny": []}, "deny command(*)"),
                 ("a raw echo of the file, /permissions empty",
@@ -1425,6 +1431,17 @@ class TestTheCaptureHelper(unittest.TestCase):
                  {"deny": rules}, "toolPermission strict"),
                 ("the rules under an unrelated key", good, {"examples": rules}, "deny mcp(*)"),
                 ("the rules only in /config", dict(good, deny=rules), {}, "deny command(*)"),
+                ("an effective deny list that is empty",
+                 good, {"user": {"deny": rules}, "effective": {"deny": []}}, "deny command(*)"),
+                ("a second deny list missing one rule",
+                 good, {"user": {"deny": rules}, "effective": {"deny": rules[1:]}},
+                 "deny command(*)"),
+                ("an overriding name/value row",
+                 {"settings": [{"name": "toolPermission", "value": "strict"},
+                               {"name": "agentMode", "value": ""},
+                               {"name": "allowNonWorkspaceAccess", "value": False},
+                               {"key": "toolPermission", "value": "default"}]},
+                 {"deny": rules}, "toolPermission strict"),
                 ("not JSON", "not json", "not json", "toolPermission strict")):
             with self.subTest(name):
                 config_out = config if isinstance(config, str) else json.dumps(config)
@@ -1441,6 +1458,11 @@ class TestTheCaptureHelper(unittest.TestCase):
                              ({"commands": ["/toolsets"]}, False),
                              ({"note": "/tools is interactive-only"}, False),
                              ({"commands": [{"name": "toolsets"}]}, False),
+                             ({"interactiveOnly": ["/tools"], "commands": ["/hooks"]}, False),
+                             ({"interactive_only": [{"name": "tools"}]}, False),
+                             ({"printMode": ["/tools"], "interactiveOnly": ["/clear"]}, True),
+                             ({"nonInteractive": ["/tools"]}, True),
+                             (["/hooks", "/tools"], True),
                              ("not json", False)):
             with self.subTest(body=body):
                 self.assertIs(listed, capture.lists_tools(

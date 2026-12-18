@@ -277,10 +277,28 @@ _SCALARS = (("toolPermission strict", "toolpermission", lambda v: str(v).lower()
 
 
 def _deny_lists(node):
-    """Every string in a list whose key is `deny`, at any depth."""
+    """Each list whose key is `deny`, at any depth, as a set of its strings."""
     for key, value in _pairs(node):
         if _key(key) == "deny" and isinstance(value, list):
-            yield from (item for item in value if isinstance(item, str))
+            yield {item for item in value if isinstance(item, str)}
+
+
+def _settings(node):
+    """Every (normalized key, value) a document gives a setting: plain keys, and rows that
+    name one (`{"name": "toolPermission", "value": ...}` or `"key"`)."""
+    for key, value in _pairs(node):
+        yield _key(key), value
+        if isinstance(value, list):
+            for row in value:
+                if isinstance(row, dict) and "value" in row:
+                    name = row.get("name", row.get("key"))
+                    if isinstance(name, str):
+                        yield _key(name), row["value"]
+    if isinstance(node, list):
+        for row in node:
+            if isinstance(row, dict) and "value" in row and isinstance(
+                    row.get("name", row.get("key")), str):
+                yield _key(row.get("name", row.get("key"))), row["value"]
 
 
 def settings_unread(config_stdout, permissions_stdout):
@@ -292,7 +310,7 @@ def settings_unread(config_stdout, permissions_stdout):
     and /permissions lists every rule under a `deny` key. A key agy does not know is
     ignored silently, so a setting counts only once agy reports it."""
     config, permissions = _json(config_stdout), _json(permissions_stdout)
-    pairs = [(_key(k), v) for k, v in _pairs(config)]
+    pairs = list(_settings(config))
     missing = []
     if any(k == _key(SENTINEL) for k, _v in pairs):
         missing.append("settings agy read (/config echoes a key agy does not know)")
@@ -300,18 +318,32 @@ def settings_unread(config_stdout, permissions_stdout):
         values = [v for k, v in pairs if k == name]
         if not values or not all(holds(v) for v in values):
             missing.append(said)
-    denied = set(_deny_lists(permissions))
+    # Every list keyed `deny` must hold every rule: a layer whose deny list is empty is a
+    # layer that denies nothing, whatever another layer says.
+    lists = list(_deny_lists(permissions))
+    denied = set.intersection(*lists) if lists else set()
     missing.extend("deny %s" % rule for rule in DENY_RULES if rule not in denied)
     return missing
 
 
+def _is_tools(entry):
+    if isinstance(entry, str):
+        return entry.strip() == "/tools"
+    return isinstance(entry, dict) and any(
+        str(entry.get(field, "")).strip() in ("tools", "/tools") for field in ("name", "command"))
+
+
 def lists_tools(help_stdout):
-    """Whether `-p /help` lists `/tools` itself, as an entry, not inside other text."""
+    """Whether `-p /help` lists `/tools` as an entry of a command list, never one keyed for
+    interactive-only commands. In print mode /help lists exactly the commands print mode
+    answers (CHANGELOG 1.1.12), so any other list of commands counts."""
     doc = _json(help_stdout)
-    if any(text.strip() == "/tools" for text in _strings(doc)):
-        return True
-    return any(_key(k) in ("name", "command") and str(v).strip() in ("tools", "/tools")
-               for k, v in _pairs(doc))
+    lists = [(key, value) for key, value in _pairs(doc) if isinstance(value, list)]
+    if isinstance(doc, list):
+        lists.append(("", doc))
+    return any(any(_is_tools(entry) for entry in value)
+               for key, value in lists if "interactive" not in _key(key)
+               or "noninteractive" in _key(key))
 
 
 def _logs(home):
