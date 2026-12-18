@@ -548,11 +548,10 @@ class TestTheOutputSchemaShapeProof(LoopCase):
                                             run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
         self.assertEqual(persist.TARGETED_REVIEW_GENERATION_SCHEMA, stamp["schema"])
 
-    def test_a_pinned_copy_too_large_to_store_pins_the_count_instead(self):
-        # #3961 review: escaped paths can outgrow the snapshot cap inside the enum-text
-        # limit; the cell keeps a count-pinned constraint rather than losing the flag.
+    def _pin_under_cap(self, targets, cap):
+        """Prove one targeted cell with the snapshot cap at `cap(size)`, where `size(values)`
+        is the length of that cell's pinned copy, values pinned or not."""
         d, run_dir, cell = self._codex_run()
-        targets = ["src/a.c", "src/b.c"]
         one = self._targeted_cell(run_dir, targets)
         template = json.loads(self._published_bytes(persist.TARGETED_REVIEW_GENERATION_SCHEMA))
 
@@ -561,13 +560,42 @@ class TestTheOutputSchemaShapeProof(LoopCase):
                                                                  values=values),
                                   ensure_ascii=True, separators=(",", ":")))
         self.assertLess(size(False), size(True))
-        with mock.patch.object(runners_schema, "INLINE_SCHEMA_MAX", size(True) - 1):
+        err = io.StringIO()
+        with mock.patch.object(runners_schema, "INLINE_SCHEMA_MAX", cap(size)), \
+                contextlib.redirect_stderr(err):
             self._prove(d, run_dir, cell, one)
-            handed = json.loads(self._bytes(one["output_schema"]))
+            handed = (json.loads(self._bytes(one["output_schema"]))
+                      if one.get("output_schema") else None)
+        return d, template, handed, err.getvalue()
+
+    def test_a_pinned_copy_too_large_to_store_pins_the_count_instead(self):
+        # #3961 review: escaped paths can outgrow the snapshot cap inside the enum-text
+        # limit; the cell keeps a count-pinned constraint rather than losing the flag.
+        targets = ["src/a.c", "src/b.c"]
+        _d, template, handed, _err = self._pin_under_cap(targets, lambda size: size(True) - 1)
         self.assertEqual(persist.pinned_targeted_schema(template, targets, values=False), handed)
         echo = handed["properties"]["targeted_review"]
         self.assertEqual((2, 2), (echo["minItems"], echo["maxItems"]))
         self.assertNotIn("enum", echo["items"])
+
+    def test_a_pinned_copy_exactly_at_the_cap_keeps_its_paths(self):
+        targets = ["src/a.c", "src/b.c"]
+        _d, template, handed, _err = self._pin_under_cap(targets, lambda size: size(True))
+        self.assertEqual(persist.pinned_targeted_schema(template, targets), handed)
+        self.assertEqual(targets, handed["properties"]["targeted_review"]["items"]["enum"])
+
+    def test_a_cell_whose_count_only_copy_is_too_large_loses_the_flag_and_is_counted(self):
+        # Ten paths: the count-only copy is two digits longer than the probe's one-path
+        # copy, so the probe still fits and only this cell is refused.
+        targets = ["src/f%d.c" % i for i in range(10)]
+        d, _template, handed, err = self._pin_under_cap(targets, lambda size: size(False) - 1)
+        self.assertIsNone(handed)
+        self.assertIn("could not be snapshotted", err)
+        stamp = run_manifest.artifact_stamp(run_manifest.load_manifest(d),
+                                            run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
+        self.assertEqual(persist.TARGETED_REVIEW_GENERATION_SCHEMA, stamp["schema"])
+        # No targeted cell kept the flag, so no targeted proof was owed.
+        self.assertIsNone(self._shape_stamp(d, targeted=True))
 
     def test_a_proof_that_cannot_be_pinned_takes_the_flag_off_every_targeted_cell(self):
         d, run_dir, cell = self._codex_run()
