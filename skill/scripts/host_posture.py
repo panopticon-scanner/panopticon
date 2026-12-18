@@ -527,8 +527,8 @@ UNPINNED_SERIES_REFUSAL = (
     "refusing to run: tool_policy_enforced is unknown on host 'agy' -- %s. Panopticon has "
     "not pinned the tool names this agy series offers, so its reviewers would run without "
     "a proven tool restriction (#3962). Pin the series in "
-    "runners.agy_home.TOOL_VOCABULARY from a capture (`python3 "
-    "skill/scripts/probes/agy_capture.py` records the names), or re-run with "
+    "runners.agy_home.TOOL_VOCABULARY from a capture (`cd skill && python3 -m "
+    "scripts.probes.agy_capture` records the names), or re-run with "
     "--allow-unenforced to accept the unproven tool policy explicitly (it is recorded in "
     "unenforced-ack.json).")
 

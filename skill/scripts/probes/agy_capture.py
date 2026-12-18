@@ -7,8 +7,10 @@ needs a recorded source. agy's public documentation names no tool beyond `write_
 so this records what the installed binary itself does. The owner runs it once per new
 series; nothing in the suite or the driver runs it.
 
-    python3 skill/scripts/probes/agy_capture.py            # prints the capture
-    python3 skill/scripts/probes/agy_capture.py --json     # the same, as one JSON object
+From the root of a panopticon checkout:
+
+    (cd skill && python3 -m scripts.probes.agy_capture)          # prints the capture
+    (cd skill && python3 -m scripts.probes.agy_capture --json)   # the same, as one JSON object
 
 What it does, in a fresh 0700 directory it removes afterwards:
 
@@ -33,11 +35,6 @@ import json
 import os
 import sys
 import tempfile
-
-if __name__ == "__main__":  # run by path: puts skill/ on sys.path (#3505)
-    import runpy
-    runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
-                                "_bootstrap.py"))
 
 import scripts.guard_rules as guard_rules
 import scripts.probes.agy as agy_probe

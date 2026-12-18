@@ -1161,7 +1161,7 @@ class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
         refusal = self._refusal("agy", self.UNPINNED)
         self.assertTrue(refusal.startswith("refusing to run: tool_policy_enforced is unknown"))
         self.assertIn("'1.6.0'", refusal)
-        self.assertIn("skill/scripts/probes/agy_capture.py", refusal)
+        self.assertIn("cd skill && python3 -m scripts.probes.agy_capture", refusal)
         self.assertIn("--allow-unenforced", refusal)
 
     def test_the_flag_lets_it_run(self):

@@ -7,8 +7,8 @@
   floor: "1.5" from 1.5.27, where a hook's deny is honoured headless. On agy 1.6, or below the
   floor, a run now stops before anything dispatches instead of warning, unless
   `--allow-unenforced` is given, and the acceptance is recorded in `unenforced-ack.json`.
-  `skill/scripts/probes/agy_capture.py` records the tool names an installed agy offers, as the
-  source for its series' entry.
+  `cd skill && python3 -m scripts.probes.agy_capture` records the tool names an installed agy
+  offers, as the source for its series' entry.
 
 - **A Codex security cell handed a `targeted_review` list can return it (#3954).** A SEC
   review cell handed files Semgrep could not parse must echo that list, and its reply is

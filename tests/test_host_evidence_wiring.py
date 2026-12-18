@@ -259,6 +259,28 @@ class TestThePostureIsEstablishedEveryInvocation(unittest.TestCase):
                              "a changed probed_at alone must not rewrite the artifact")
             self.assertEqual("2026-01-01T00:00:00Z", after["probed_at"])
 
+    def test_an_unpinned_agy_series_stops_the_run_unless_accepted(self):
+        # #3962: through the real preflight, with agy's own probe's recorded reason.
+        import scripts.probes.agy as agy_probes
+        import scripts.runners.agy_home as agy_home
+        unpinned = self._artifact(hosts.UNKNOWN, host="agy", detail=(
+            "`agy --version` reported '1.6.0' (series '1.6' %s)" % agy_home.UNPINNED_VOCABULARY))
+        unpinned["capabilities"][hosts.TOOL_POLICY_ENFORCED]["by"] = agy_probes.AGY_SHELL_SURFACE
+        for allow, refused in ((False, True), (True, False)):
+            with self.subTest(allow_unenforced=allow):
+                review_root = tempfile.mkdtemp(prefix="review-root-")
+                self.addCleanup(shutil.rmtree, review_root, ignore_errors=True)
+                manifest = dict(self._manifest(host="agy", session_dir=review_root),
+                                flags={"allow_unenforced": allow})
+                with mock.patch.object(host_probes, "run_probes", return_value=unpinned), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    err = driver._establish_host_posture(review_root, manifest, self._args())
+                if refused:
+                    self.assertIn("refusing to run: tool_policy_enforced is unknown on host "
+                                  "'agy'", str(err))
+                else:
+                    self.assertIsNone(err)
+
     def _with_flags(self, advertised, **kw):
         """The mixed artifact, plus the operational `cli_flags` block."""
         artifact = self._artifact(hosts.PROVEN, **kw)
