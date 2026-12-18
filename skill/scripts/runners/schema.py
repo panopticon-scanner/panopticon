@@ -224,8 +224,22 @@ def snapshot_schema(path):
     source = published_schema(path)
     if source is None:
         return None
-    data = _bounded_bytes(source)
-    if data is None:
+    return store_snapshot(_bounded_bytes(source))
+
+
+def snapshot_bytes(path):
+    """The bytes of the intact snapshot `path` (`admitted_snapshot`), or None (#3961)."""
+    admitted = admitted_snapshot(path)
+    return None if admitted is None else _bounded_bytes(admitted)
+
+
+def store_snapshot(data):
+    """Write `data` into the snapshot directory under its own sha256: `(path, sha256)`, or None.
+
+    The one writer behind `snapshot_schema`, and (#3961) behind the per-cell targeted
+    projections the loop derives from a snapshot it already holds. Bytes larger than
+    INLINE_SCHEMA_MAX, or anything but bytes, are refused before anything is written."""
+    if not isinstance(data, bytes) or len(data) > INLINE_SCHEMA_MAX:
         return None
     digest = hashlib.sha256(data).hexdigest()
     try:

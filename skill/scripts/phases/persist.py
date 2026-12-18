@@ -77,12 +77,21 @@ GENERATION_SCHEMAS = {
 # projection: the review one plus a required `targeted_review` array. The exact paths
 # and their order stay `accepts`'s check (`findings_contract.echoes_targeted_review`).
 TARGETED_REVIEW_GENERATION_SCHEMA = "review-cell-targeted-generation-schema.json"
+# #3961: that file only requires an array, so Codex answered a one-path list with `[]`
+# on every attempt. Each cell is handed the file PINNED to its own list
+# (`pinned_targeted_schema`): exactly N items, each one of the N paths. The strict
+# subset has no positional `prefixItems`, so order and duplicates stay the echo check's.
+# Past the provider's large-enum limits only the count is pinned.
+PIN_MAX_PATHS = 250
+PIN_MAX_ENUM_TEXT = 15000
+# The list the targeted shape proof is pinned to and its probe echoes.
+PROBE_TARGETS = ("probe.c",)
 # Every strict projection a Codex entry can be handed. The disclosure and the guides
 # say how many there are; a test holds that word to this count (#3958).
 GENERATION_PROJECTIONS = tuple(GENERATION_SCHEMAS.values()) + (TARGETED_REVIEW_GENERATION_SCHEMA,)
 
 
-def _handed_targets(entry):
+def handed_targets(entry):
     """This entry's `targeted_review` paths, or `()` when it carries none (#3954).
 
     The list must pass the same rule an echo of it is held to
@@ -93,6 +102,27 @@ def _handed_targets(entry):
     if not isinstance(targets, list):
         return ()
     return findings_contract.targeted_review_paths({"targeted_review": targets}) or ()
+
+
+def pinned_targeted_schema(template, paths):
+    """The targeted review projection `template` pinned to one cell's `paths`, or None (#3961).
+
+    Only `properties.targeted_review` changes: `minItems` = `maxItems` = the number of
+    paths, and each item one of them. So `[]`, a shorter or longer list, or a path the
+    cell was not handed is refused by the provider, not after the reply. None when the
+    list fails the echo rule (`findings_contract.targeted_review_paths`) or the template
+    has no `targeted_review` property to pin."""
+    paths = findings_contract.targeted_review_paths({"targeted_review": list(paths or ())})
+    if not paths or not isinstance(template, dict):
+        return None
+    props = template.get("properties")
+    if not isinstance(props, dict) or not isinstance(props.get("targeted_review"), dict):
+        return None
+    echo = dict(props["targeted_review"], minItems=len(paths), maxItems=len(paths))
+    if (len(paths) <= PIN_MAX_PATHS
+            and len(json.dumps(list(paths), ensure_ascii=False)) <= PIN_MAX_ENUM_TEXT):
+        echo["items"] = {"type": "string", "enum": list(paths)}
+    return dict(template, properties=dict(props, targeted_review=echo))
 
 
 def role_schema(entry):
@@ -118,7 +148,7 @@ def generation_schema(entry):
     else:
         key = role
     name = GENERATION_SCHEMAS.get(key)
-    if key == "review-cell" and _handed_targets(entry):
+    if key == "review-cell" and handed_targets(entry):
         name = TARGETED_REVIEW_GENERATION_SCHEMA
     return os.path.abspath(version.reference_path(name)) if name else None
 
@@ -139,7 +169,7 @@ def production_probe_schema(host):
     #3958: an install missing that file proves the base review projection instead,
     the one every cell without a list is still handed."""
     targeted = launch_schema({"out_file": "findings-probe-SEC.json",
-                              "targeted_review": ["probe.c"]}, host)
+                              "targeted_review": list(PROBE_TARGETS)}, host)
     if targeted and not os.path.isfile(targeted):
         return launch_schema({"out_file": "findings-probe-SEC.json"}, host)
     return targeted
@@ -165,7 +195,7 @@ def shape_proofs(host):
     base = launch_schema({"out_file": "findings-probe-SEC.json"}, host)
     proofs = [(run_manifest.OUTPUT_SCHEMA_SHAPE, base, False)]
     targeted = launch_schema({"out_file": "findings-probe-SEC.json",
-                              "targeted_review": ["probe.c"]}, host)
+                              "targeted_review": list(PROBE_TARGETS)}, host)
     if targeted and targeted != base:
         proofs.append((run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED, targeted, True))
     return proofs
@@ -204,7 +234,7 @@ REASON_CAP = redact.REASON_CAP
 def envelope_shape(entry):
     """The one-line envelope this entry's role is accepted against."""
     role = role_of(entry)
-    targets = _handed_targets(entry) if role == "review-cell" else ()
+    targets = handed_targets(entry) if role == "review-cell" else ()
     if targets:
         # Measured on the escaped bytes the note carries, not on characters.
         listed = json.dumps(list(targets), ensure_ascii=True)

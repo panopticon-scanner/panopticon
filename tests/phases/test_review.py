@@ -112,6 +112,9 @@ class TestCellFanOut(unittest.TestCase):
         self.assertIn("Semgrep could not analyse", entry["prompt"])
         self.assertIn("a.py", entry["prompt"])
         self.assertIn('"targeted_review": ["a.py"]', entry["prompt"])
+        # #3961: Codex answered `findings: []` with an empty echo; the prompt says not to.
+        self.assertIn("Echo it exactly, in this order, even when `findings` is empty",
+                      entry["prompt"])
 
     def test_native_gap_reaches_sec_dispatch_and_the_driver_plan(self):
         facts = native_unparsed.producer_facts(self.root, ["a.py"])
