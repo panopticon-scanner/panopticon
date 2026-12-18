@@ -864,18 +864,40 @@ def prove_output_schema_shape(run_dir, host, runner, pending, env_for, review_ro
                  if isinstance(e, dict) and e.get("delivery") == "return_json"
                  and e.get("output_schema")
                  and persist.hands_targeted(e["output_schema"]) == targeted]
-        snapshot, identity = _hand_snapshot(schema, hands)
+        snapshot, identity, refused = _hand_snapshot(schema, hands)
+        if refused:
+            _record_snapshot_refused(schema, review_root, namespace, manifest, fact)
+            _write_fact(path, body)
         verdict = _prove_one(run_dir, host, runner, hands, env_for, review_root, namespace,
                              manifest, fact, key, snapshot, identity, targeted)
         if verdict is None:
             continue
         first = first or verdict
-        try:
-            runio._write_json(path, body)
-        except (OSError, ValueError) as exc:   # noqa: BLE001 -- see `_prove_one`
-            print("driver loop: the output-schema shape verdict was not recorded (%s: %s)"
-                  % (type(exc).__name__, exc), file=sys.stderr, flush=True)
+        _write_fact(path, body)
     return first
+
+
+def _write_fact(path, body):
+    try:
+        runio._write_json(path, body)
+    except (OSError, ValueError) as exc:   # noqa: BLE001 -- see `_prove_one`
+        print("driver loop: the output-schema shape verdict was not recorded (%s: %s)"
+              % (type(exc).__name__, exc), file=sys.stderr, flush=True)
+
+
+def _record_snapshot_refused(schema, review_root, namespace, manifest, fact):
+    """#3958 review: entries that lost the flag because their schema could not be
+    snapshotted are said so -- a one-way run stamp the posture carries, so no surface
+    keeps claiming the run's replies were provider-constrained."""
+    name = os.path.basename(schema)
+    fact[hosts.SHAPE_SNAPSHOT_REFUSED] = fact.get(hosts.SHAPE_SNAPSHOT_REFUSED) or name
+    try:
+        run_manifest.record_artifact_stamp(review_root, manifest,
+                                           run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED,
+                                           namespace=namespace, schema=name)
+    except (OSError, ValueError) as exc:   # noqa: BLE001 -- a lost record costs a note
+        print("driver loop: the refused schema snapshot was not recorded (%s: %s)"
+              % (type(exc).__name__, exc), file=sys.stderr, flush=True)
 
 
 SNAPSHOT_REFUSED_NOTICE = (
@@ -887,12 +909,13 @@ SNAPSHOT_REFUSED_NOTICE = (
 def _hand_snapshot(schema, hands):
     """#3958: hand every entry naming `schema` a private, content-addressed snapshot of it.
 
-    `(snapshot path, identity)`, where the identity is the published name and the sha256 of
+    `(snapshot path, identity, refused)`, where the identity is the published name and the sha256 of
     the bytes the snapshot holds -- the bytes the probe AND every launch read, whatever
-    happens to the published file afterwards. When no snapshot can be made, those entries
-    lose the flag (the receipt check still validates their replies), and `(None, None)`."""
+    happens to the published file afterwards, and how many entries lost the flag: when no
+    snapshot can be made, those entries launch without it (the receipt check still
+    validates their replies) and `(None, None, <how many>)` is returned."""
     if not schema:
-        return None, None
+        return None, None, 0
     real = os.path.realpath(schema)
     named = [e for e in hands if os.path.realpath(e["output_schema"]) == real]
     made = runners_schema.snapshot_schema(schema)
@@ -902,11 +925,12 @@ def _hand_snapshot(schema, hands):
         if named:
             print(SNAPSHOT_REFUSED_NOTICE % (os.path.basename(schema), len(named)),
                   file=sys.stderr, flush=True)
-        return None, None
+        return None, None, len(named)
     snapshot, digest = made
     for entry in named:
         entry["output_schema"] = snapshot
-    return snapshot, {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest}
+    return (snapshot, {SHAPE_SCHEMA: os.path.basename(schema), SHAPE_SCHEMA_SHA256: digest},
+            0)
 
 
 def _prove_one(run_dir, host, runner, hands, env_for, review_root, namespace, manifest, fact,

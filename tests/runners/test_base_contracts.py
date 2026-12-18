@@ -477,8 +477,13 @@ class TestTheSchemaSnapshotBoundary(unittest.TestCase):
 
     def test_a_wrong_hash_name_is_refused(self):
         path, _digest = self._snapshot()
+        # On a case-insensitive filesystem (macOS) the case variants ARE the snapshot.
+        folds_case = os.path.exists(os.path.join(schema_rules.snapshot_dir(),
+                                                 self.digest.upper() + ".JSON"))
         for name in ("0" * 64 + ".json", self.digest.upper() + ".json",
                      self.digest + ".JSON", self.digest[:63] + ".json", "x.json"):
+            if folds_case and name.lower() == os.path.basename(path):
+                continue
             with self.subTest(name=name):
                 other = os.path.join(schema_rules.snapshot_dir(), name)
                 shutil.copyfile(path, other)
@@ -501,6 +506,41 @@ class TestTheSchemaSnapshotBoundary(unittest.TestCase):
         with open(target, "rb") as stream:
             self.assertEqual(b'{"type": "object"}', stream.read())
         self._refused(target)
+
+    def test_only_the_canonical_spelling_is_admitted(self):
+        # #3958 review: the check, the read and the argv must name one file. `lnk/..`
+        # normalizes to the right spelling, but the OS resolves `lnk` first.
+        path, digest = self._snapshot()
+        name = digest + ".json"
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        os.makedirs(os.path.join(outside, "sub"))
+        os.makedirs(os.path.join(outside, schema_rules.SNAPSHOT_DIRNAME), 0o700)
+        shutil.copyfile(path, os.path.join(outside, schema_rules.SNAPSHOT_DIRNAME, name))
+        os.symlink(os.path.join(outside, "sub"), os.path.join(self.state, "lnk"))
+        root = schema_rules.snapshot_dir()
+        for spelling in (os.path.join(self.state, "lnk", "..", schema_rules.SNAPSHOT_DIRNAME, name),
+                         os.path.join(root, ".", name),
+                         root + "//" + name,
+                         os.path.join(root, "..", schema_rules.SNAPSHOT_DIRNAME, name)):
+            with self.subTest(spelling=spelling):
+                self._refused(spelling)
+        os.unlink(path)                       # the lnk/.. case must not lean on this file
+        self._refused(os.path.join(self.state, "lnk", "..", schema_rules.SNAPSHOT_DIRNAME, name))
+
+    def test_a_short_write_still_makes_a_whole_snapshot(self):
+        real_write = os.write
+        with mock.patch.object(schema_rules.os, "write",
+                               side_effect=lambda fd, data: real_write(fd, bytes(data[:7]))):
+            path, digest = self._snapshot()
+        self.assertEqual(path, schema_rules.admitted_snapshot(path))
+        with open(path, "rb") as stream:
+            self.assertEqual(self.data, stream.read())
+
+    def test_a_write_that_makes_no_progress_leaves_no_snapshot(self):
+        with mock.patch.object(schema_rules.os, "write", return_value=0):
+            self.assertIsNone(schema_rules.snapshot_schema(self.published))
+        self.assertEqual([], os.listdir(schema_rules.snapshot_dir()))
 
     def test_a_loose_or_foreign_directory_is_refused(self):
         path, _digest = self._snapshot()

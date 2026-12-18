@@ -378,6 +378,10 @@ def _carry_output_schema_shape(fresh, manifest):
         fact[hosts.SHAPE_DETAIL] = prior.get(hosts.SHAPE_DETAIL)
         if prior.get("schema"):
             fact["schema"] = prior["schema"]
+    # #3958 review: a batch that could not snapshot its schema launched without the flag.
+    refused = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
+    if isinstance(refused, dict):
+        fact[hosts.SHAPE_SNAPSHOT_REFUSED] = refused.get("schema") or "a schema"
     # #3958: the targeted review projection's own verdict, carried the same way.
     targeted = run_manifest.artifact_stamp(manifest, run_manifest.OUTPUT_SCHEMA_SHAPE_TARGETED)
     if isinstance(targeted, dict) and targeted.get(hosts.SHAPE):

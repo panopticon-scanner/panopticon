@@ -185,27 +185,32 @@ def _bounded_bytes(path):
 def admitted_snapshot(path):
     """`path` when it is an intact snapshot in the one snapshot directory; else None.
 
-    Checked on the path AS GIVEN, never repaired: its parent must be that directory
-    itself (the lexical parent already its own realpath, so no link on the way),
-    private, the name `<64 lowercase hex>.json`, the file regular and not a link, within
-    INLINE_SCHEMA_MAX, and the sha256 of a bounded read of it equal to its name."""
+    Checked on the path AS GIVEN, never repaired. It must already be spelled canonically
+    -- normalized, and its realpath exactly `<snapshot dir>/<name>` -- so the file read,
+    hashed and returned is the very file the argv names: `$STATE/lnk/../schemas/<sha>.json`
+    normalizes to the right spelling but the OS resolves `lnk` first (#3958 review). Then
+    the directory must be private, the name `<64 lowercase hex>.json`, the file regular and
+    not a link, within INLINE_SCHEMA_MAX, and the sha256 of a bounded read equal to its name."""
     if not isinstance(path, str) or not path or not os.path.isabs(path):
         return None
+    if os.path.normpath(path) != path:
+        return None
     root = _snapshot_root()
-    parent, name = os.path.split(os.path.normpath(path))
+    parent, name = os.path.split(path)
     if root is None or parent != root or not _SNAPSHOT_NAME.match(name):
         return None
-    if os.path.realpath(parent) != parent:
+    canonical = os.path.join(root, name)
+    if os.path.realpath(path) != canonical:
         return None
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
+        if not stat.S_ISREG(os.lstat(canonical).st_mode):
             return None
     except OSError:
         return None
-    data = _bounded_bytes(path)
+    data = _bounded_bytes(canonical)
     if data is None or hashlib.sha256(data).hexdigest() + ".json" != name:
         return None
-    return os.path.join(parent, name)
+    return canonical
 
 
 def snapshot_schema(path):
@@ -238,7 +243,12 @@ def snapshot_schema(path):
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                      | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            os.write(fd, data)
+            view = memoryview(data)
+            while view:                       # a short write must not become a snapshot
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("no progress writing the schema snapshot")
+                view = view[written:]
             os.fchmod(fd, 0o400)
             os.fsync(fd)
         finally:

@@ -531,6 +531,29 @@ class TestTheOutputSchemaShapeProof(LoopCase):
         self.assertEqual(1, len(again_runner.probe_launches()))
         self.assertNotEqual(stamp["schema_sha256"], self._shape_stamp(d)["schema_sha256"])
 
+    def test_a_batch_that_cannot_snapshot_is_recorded_as_unconstrained(self):
+        # #3958 review: after a proven stamp, a later batch whose schema cannot be
+        # snapshotted launches without the flag; the run says so, durably.
+        d, run_dir, cell = self._codex_run()
+        self._prove(d, run_dir, cell)
+        self.assertEqual(hosts.SHAPE_PROVEN, self._shape_stamp(d)[hosts.SHAPE])
+        later = self._codex_run()[2]
+        err = io.StringIO()
+        with mock.patch.object(runners_schema, "snapshot_schema", return_value=None), \
+                contextlib.redirect_stderr(err):
+            runner, verdict = self._prove(d, run_dir, later)
+        self.assertNotIn("output_schema", later)
+        self.assertEqual([], runner.probe_launches())
+        self.assertIn("could not be snapshotted", err.getvalue())
+        stamp = run_manifest.artifact_stamp(run_manifest.load_manifest(d),
+                                            run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED)
+        self.assertEqual("review-cell-generation-schema.json", stamp["schema"])
+        fact = runio._load_json(os.path.join(run_dir, runio.HOST_CAPABILITIES))[
+            hosts.CLI_FLAGS][hosts.OUTPUT_SCHEMA]
+        self.assertEqual("review-cell-generation-schema.json",
+                         fact[hosts.SHAPE_SNAPSHOT_REFUSED])
+        self.assertEqual(hosts.SHAPE_PROVEN, self._shape_stamp(d)[hosts.SHAPE])  # untouched
+
     def test_a_run_resumed_across_the_upgrade_proves_its_schema_once(self):
         # A stamp from before #3958 names no schema.
         d, run_dir, cell = self._codex_run()

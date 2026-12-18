@@ -783,6 +783,38 @@ class TestTheConstrainedOutputDisclosure(unittest.TestCase):
                 self.assertNotIn("largest", rendered)
                 self.assertNotIn("production replies are provider", rendered)
 
+    def test_both_renderers_say_a_batch_launched_unconstrained(self):
+        # #3958 review: a proven stamp plus a refused snapshot must not read as a fully
+        # constrained run, on either surface, for Codex or another family.
+        import html as html_mod
+        import scripts.host_posture as host_posture
+        import scripts.run_manifest as run_manifest
+        for host, flag in (("codex", "--output-schema"), ("claude", "--json-schema")):
+            manifest = {
+                run_manifest.OUTPUT_SCHEMA_SHAPE: {
+                    hosts.SHAPE: hosts.SHAPE_PROVEN, hosts.SHAPE_DETAIL: "accepted in 9 ms",
+                    "schema": "review-cell-generation-schema.json", "at": "t"},
+                run_manifest.OUTPUT_SCHEMA_SNAPSHOT_REFUSED: {
+                    "schema": "review-cell-generation-schema.json", "at": "t"}}
+            envelope = self._envelope({"flag": flag, "advertised": True,
+                                       "detail": "advertised"}, host=host)
+            host_posture._carry_output_schema_shape(envelope, manifest)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                host_posture._emit_posture_disclosure(envelope)
+            report = html_mod.unescape(html_report._render_host_capabilities(
+                {"host_capabilities": envelope}))
+            for rendered in (err.getvalue(), report):
+                with self.subTest(host=host, surface=rendered[:30]):
+                    self.assertIn("review-cell-generation-schema.json could not be snapshotted "
+                                  "for at least one batch, so that batch's entries handing it "
+                                  "launched without %s and were not provider-constrained" % flag,
+                                  rendered)
+                    self.assertNotIn("production replies are provider", rendered)
+                    self.assertNotIn("replies are schema-constrained this run", rendered)
+                    self.assertIn("only some production replies" if host == "codex"
+                                  else "replies are only partly schema-constrained", rendered)
+
     def test_the_posture_carries_each_stamp(self):
         import scripts.host_posture as host_posture
         import scripts.run_manifest as run_manifest

@@ -367,11 +367,14 @@ def _shape_line(row, host):
     """
     shape, flag = row.get(hosts.SHAPE), row.get("flag") or "its output-schema flag"
     detail = row.get(hosts.SHAPE_DETAIL) or "no detail recorded"
+    refused = row.get(hosts.SHAPE_SNAPSHOT_REFUSED)
     if host == "codex":
-        return [_codex_shape_line(row, host, shape, flag, detail)]
+        return [_codex_shape_line(row, host, shape, flag, detail) + _snapshot_caveat(refused, flag)]
     if shape == hosts.SHAPE_PROVEN:
-        return [("replies are schema-constrained this run on host %r -- %s advertised, "
-                 + "shape proven by one launch (%s)") % (host, flag, detail)]
+        return [("replies are %sschema-constrained this run on host %r -- %s advertised, "
+                 + "shape proven by one launch (%s)%s")
+                % ("only partly " if refused else "", host, flag, detail,
+                   _snapshot_caveat(refused, flag))]
     if shape == hosts.SHAPE_REFUTED:
         return [("replies are not schema-constrained this run on host %r -- %s "
                  + "advertised, shape REFUTED by one launch (%s) -- entries launch "
@@ -381,8 +384,8 @@ def _shape_line(row, host):
         return [("replies may be schema-constrained this run on host %r -- %s "
                  + "advertised (shape unmeasured: %s); entries carry the flag as "
                  + "before, and the driver validates every returned role with a "
-                 + "published schema either way")
-                % (host, flag, detail)]
+                 + "published schema either way%s")
+                % (host, flag, detail, _snapshot_caveat(refused, flag))]
     return [("replies may be schema-constrained this run on host %r -- %s "
              + "advertised (shape unmeasured until the first batch launches); the "
              + "loop proves it once, under that batch's own guards, and says so here "
@@ -402,6 +405,8 @@ def _codex_shape_line(row, host, shape, flag, detail):
     targeted_ok, clause = _targeted_clause(row.get(hosts.SHAPE_TARGETED), flag)
     who = "production replies" if targeted_ok else (
         "production replies other than a cell handed a targeted_review list")
+    if row.get(hosts.SHAPE_SNAPSHOT_REFUSED):
+        who = "only some " + who
     if shape == hosts.SHAPE_PROVEN:
         return ("%s are provider-schema-constrained on host %r -- %s advertised and the "
                 "base review projection (%s) was proven by one launch (%s); %s; %s"
@@ -421,6 +426,15 @@ def _codex_shape_line(row, host, shape, flag, detail):
             "batch hands -- the base review projection, and the targeted review projection "
             "for a cell handed a list -- under that batch's own guards before launching it; "
             "%s; %s" % (host, flag, clause, _RECEIPT))
+
+
+def _snapshot_caveat(refused, flag):
+    """#3958 review: a batch that could not snapshot its schema launched without the flag."""
+    if not refused:
+        return ""
+    return ("; but %s could not be snapshotted for at least one batch, so that batch's "
+            "entries handing it launched without %s and were not provider-constrained"
+            % (refused, flag))
 
 
 def _targeted_clause(sub, flag):

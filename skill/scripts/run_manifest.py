@@ -625,7 +625,10 @@ OUTPUT_SCHEMA_SHAPE = "output_schema_shape"
 # #3958: the targeted review projection's own proof, beside the base one.
 OUTPUT_SCHEMA_SHAPE_TARGETED = "output_schema_shape_targeted"
 SHAPE_STAMPS = (OUTPUT_SCHEMA_SHAPE, OUTPUT_SCHEMA_SHAPE_TARGETED)
-ARTIFACT_STAMPS = (DRIVER_PLAN, OUT_FILE_SNAPSHOT) + SHAPE_STAMPS
+# #3958 review: a batch whose schema could not be snapshotted launched its entries without
+# the flag. One-way like the plan stamp: once any did, the run was not wholly constrained.
+OUTPUT_SCHEMA_SNAPSHOT_REFUSED = "output_schema_snapshot_refused"
+ARTIFACT_STAMPS = (DRIVER_PLAN, OUT_FILE_SNAPSHOT) + SHAPE_STAMPS + (OUTPUT_SCHEMA_SNAPSHOT_REFUSED,)
 # #3741: {"at": <iso>} -- the driver's record that it BEGAN writing an owed-once
 # artifact, made before the file is opened and kept apart from the stamp, which
 # follows the file. Begun and not stamped is a write of the driver's own that was
