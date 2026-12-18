@@ -439,7 +439,7 @@ def _snapshot_caveat(refused, flag):
 
 # #3961: how the per-cell pinned projection is proven -- once, not per list.
 _PINNED = ("pinned to one probe path; each cell is handed that projection pinned to its own "
-           "list (exactly those paths, that many), which rides on this one proof")
+           "list (that many; its paths too, when they fit), which rides on this one proof")
 
 
 def _targeted_clause(sub, flag):

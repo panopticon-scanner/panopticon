@@ -7,7 +7,8 @@
   that would exceed the 64 KiB snapshot cap pins the count only, so the cell keeps a
   constraint instead of losing the flag. The targeted proof's stamp is now marked `pinned`.
   The host disclosure claims the pin only from a stamp so marked. A run resumed with a stamp
-  from before #3961, whose later batches hand no list, now reads "unpinned".
+  from before #3961, whose later batches hand no list, now reads "unpinned". Its clause no
+  longer says each cell got exactly its paths, since a cell past the limits gets the count only.
 
 - **A Codex cell handed a `targeted_review` list can no longer echo it empty (#3961).** The
   targeted schema from #3954 only required `targeted_review` to be an array. So Codex answered
