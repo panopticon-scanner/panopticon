@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`driver config-check`: what the grouping misses, without a run (#3967).** A new verb
+  checks the committed `panopticon.yml` against today's tree, offline and with no model or host
+  CLI. It uses discovery's own listing and `catalog_groups`. It lists the files no group claims
+  (each with a suggested existing group and the reason, or none on a tie or a new top-level
+  directory), the files taken out before grouping and by what, group patterns that match
+  nothing, and files more than one group matches. Exit 0 clean, 1 drift, 2 a config or usage
+  error; `--json` for machines. `--update` assigns ungrouped files one at a time with a diff and
+  a final confirm; `--auto-update` (with `--dry-run`) applies only single-winner suggestions.
+  Both append narrow `match:` entries in the file's text, so comments and order survive. Each
+  edit must validate and move only the assigned files, or nothing is written.
+
 - **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured
   on the escaped text that is stored, so non-ASCII paths no longer slip past it. A pinned copy
   that would exceed the 64 KiB snapshot cap pins the count only, so the cell keeps a

@@ -140,6 +140,30 @@ preserved — `panels:`/`exclude:` are domain sets and come out sorted — and `
 commit the new file and delete the old one. A tree that still carries only the old file is refused
 by setup, readiness and every run with the same remedy.
 
+**Keeping the grouping current (#3967).** New files keep arriving after the matrix is committed,
+and a file no group claims is reviewed in `Ungrouped_N`, without its group's context.
+`python3 skill/scripts/driver.py config-check .` checks the committed config against the tree
+without a run, a host or a model. It lists the files no group claims, each with a suggested
+group and the reason (the group holding most of its directory's siblings, or of the nearest
+ancestor directory's files; a tie, or a new top-level directory, gets none). It also lists the
+files taken out before grouping, by cause (`exclude_paths:` with the glob that took each one,
+discovery's own prunes, fixture corpora), so a stray exclude shows. Group patterns that now
+match nothing are reported as stale, and files the patterns of more than one group match are
+listed too (the first group wins). Discovery has no binary-file filter, and git leaves
+`.gitignore`d files out of its listing, so neither is listed. It exits 0 when nothing is
+ungrouped or stale, 1 on drift and 2 on a config or usage error, so CI or a pre-commit hook can
+run it; `--json` is the machine form.
+
+`--update` goes through the ungrouped files one at a time: accept the suggestion, pick another
+existing group (`g <name>`), skip, or quit. It shows the change as a diff and writes only after a
+final `y`. `--auto-update` applies only the suggestions with a single clear winner, prints what
+it assigned and what it left, and exits 1 while anything is left; `--dry-run` shows the diff and
+writes nothing. Neither creates or renames a group or touches an existing pattern. Each appends
+the exact path, or `dir/*` when every file directly in that directory belongs to the group, to
+the group's `match:` list. The edit is made in the file's text, so comments and order survive.
+A list it cannot append to that way (flow style, an alias) is refused, and nothing is written.
+The result must validate like any committed config and move only the files assigned.
+
 A repo with no capability vocabulary falls back to a flat top-dir seed + a readiness gate and
 completes without a checkpoint. `driver setup --reset` clears the setup artifacts (brief, spine,
 proposal, draft, report, manifest) and starts over. It also rotates the top-level spend record
