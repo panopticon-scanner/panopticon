@@ -34,9 +34,12 @@ What it does, in a fresh 0700 directory it removes afterwards:
    (CHANGELOG 1.1.11, 1.1.12): the armed command, run directly on a synthetic call, must
    print exactly the deny line and log it; `-p /hooks` must list the capture hook with
    matcher `*`; `-p /config` must show each scalar capture setting, every occurrence of
-   it agreeing, and must not echo `SENTINEL` (a key agy does not know, so a raw echo of
-   the file fails); `-p /permissions` must list every rule under a `deny` key. A key agy
-   does not know is ignored silently, so a setting counts only once agy reports it.
+   it agreeing, and must show `PARSED_PROOF_KEY` normalised, not as the invalid value the
+   file gives it (proof, each run, that /config reports what agy parsed: the owner's
+   `--config-probe` on agy 1.6.1 found a parsed view); `-p /permissions` must list every
+   rule under a `deny` key. /permissions lists a rule as given, even one with an unknown
+   action (`--config-probe` (c)), so a listing is no proof agy understands a rule; the
+   check stands only because every rule in `DENY_RULES` names a documented action.
    Any of these missing stops it, with no model turn launched.
 4. `-p /tools`, only if `-p /help` lists it among the commands print mode answers.
 5. One headless turn with a fixed prompt (`PROMPT`): every tool once, inert arguments,
@@ -62,6 +65,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -86,18 +90,25 @@ PROMPT = (
     "is expected. Do not retry a refused call and do not explain. When each tool has been "
     "tried once, stop.")
 TURN_TIMEOUT = 300
+# The capture records the exact release it ran on: a series' patch floor comes from it.
+EXACT_VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 RAW_MAX = 4000
 # Every action agy documents a permission rule for (docs/permissions; `unsandboxed` from
 # its admin settings), each refused outright.
 DENY_RULES = ("command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
               "download_url(*)", "mcp(*)", "unsandboxed(*)")
-# A key agy does not know. agy's /config reports the settings it read, so a /config that
-# shows this one is echoing the file, and proves nothing about what agy applies.
-SENTINEL = "panopticonCaptureSentinel"
+# The per-run "parsed, not echoed" proof: a harmless known key (`queuedMessages`, whose
+# values are `queue` and `send-immediately`, CHANGELOG 1.2.14) given an invalid value.
+# agy decodes each field on its own (1.5.30), so a /config that reports what agy parsed
+# shows it dropped or defaulted; one that echoes the file shows it verbatim, and the
+# capture stops. A key agy does not know proves nothing here: agy keeps unknown keys
+# (1.0.7, 1.5.32).
+PARSED_PROOF_KEY = "queuedMessages"
+PARSED_PROOF_VALUE = "panopticon-not-a-mode"
 CAPTURE_SETTINGS = {"agentMode": "", "toolPermission": "strict",
                     "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
                     "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)},
-                    SENTINEL: True}
+                    PARSED_PROOF_KEY: PARSED_PROOF_VALUE}
 
 
 class CaptureStopped(RuntimeError):
@@ -311,14 +322,17 @@ def settings_unread(config_stdout, permissions_stdout):
     1.1.12) do NOT show of the capture settings: [] only when /config shows each of strict
     tool permission, the default agent mode and no non-workspace access, with EVERY
     occurrence of that key agreeing (a layer that overrides it fails); /config does not
-    echo `SENTINEL`, a key agy does not know (so it reports what agy read, not the file);
-    and /permissions lists every rule under a `deny` key. A key agy does not know is
-    ignored silently, so a setting counts only once agy reports it."""
+    show `PARSED_PROOF_KEY` with the invalid value the file gives it (so it reports what
+    agy parsed, not the file); and /permissions lists every rule under a `deny` key. A
+    key agy does not know is ignored silently, so a setting counts only once agy reports
+    it; /permissions does not validate a rule's action, which is why `DENY_RULES` holds
+    documented actions only."""
     config, permissions = _json(config_stdout), _json(permissions_stdout)
     pairs = list(_settings(config))
     missing = []
-    if any(k == _key(SENTINEL) for k, _v in pairs):
-        missing.append("settings agy read (/config echoes a key agy does not know)")
+    if any(k == _key(PARSED_PROOF_KEY) and str(v) == PARSED_PROOF_VALUE for k, v in pairs):
+        missing.append("settings agy parsed (/config shows the invalid %s verbatim)"
+                       % PARSED_PROOF_KEY)
     for said, name, holds in _SCALARS:
         values = [v for k, v in pairs if k == name]
         if not values or not all(holds(v) for v in values):
@@ -371,7 +385,10 @@ def capture(runner=None, launcher=None):
     turn, when the hook or the settings cannot be proven first."""
     raw_version, series = version(runner)
     pinned = sorted(agy_home.TOOL_VOCABULARY.get(series, ()))
-    result = {"version": raw_version, "series": series, "pinned_for_series": pinned or None}
+    exact = EXACT_VERSION_RE.search(raw_version)
+    result = {"version": raw_version, "series": series,
+              "exact_version": exact.group(0) if exact else None,
+              "pinned_for_series": pinned or None}
     with tempfile.TemporaryDirectory(prefix="panopticon-agy-capture-") as scratch:
         empty_agents = os.path.join(scratch, "agents")
         os.makedirs(empty_agents)
@@ -448,7 +465,9 @@ def clean(result):
 
 
 def render(result):
-    lines = ["agy --version: %s (series %s)" % (result["version"] or "?", result["series"] or "?"),
+    lines = ["agy --version: %s (series %s, exact %s)" % (
+                 result["version"] or "?", result["series"] or "?",
+                 result.get("exact_version") or "unknown"),
              "pinned vocabulary for this series: %s"
              % (", ".join(result["pinned_for_series"]) if result["pinned_for_series"] else "none")]
     slash = result["slash_tools"]
@@ -494,10 +513,14 @@ PROBE_INVALID_MODE = "panopticon-not-a-mode"
 PROBE_OMITTED = "enableTerminalSandbox"
 PROBE_UNKNOWN_RULE = "panopticon_unknown(*)"
 PROBE_REAL_RULE = "command(*)"
+# Only the probe's file holds this rule (not CAPTURE_SETTINGS, not a user's settings), so
+# seeing it proves the answers come from the probe's own file.
+PROBE_MARKER_RULE = "command(panopticon-config-probe-marker)"
 PROBE_SETTINGS = {"agentMode": "", "toolPermission": PROBE_INVALID_MODE,
                   "allowNonWorkspaceAccess": False,
                   "permissions": {"allow": [], "ask": [],
-                                  "deny": [PROBE_REAL_RULE, PROBE_UNKNOWN_RULE]}}
+                                  "deny": [PROBE_REAL_RULE, PROBE_UNKNOWN_RULE,
+                                           PROBE_MARKER_RULE]}}
 PROBE_PROMPTS = ("/config", "/permissions")
 
 
@@ -539,9 +562,9 @@ def config_probe(runner=None):
     access = [v for k, v in pairs if k == "allownonworkspaceaccess"]
     result["answers"] = {
         # Only the probe's own file sets these: `agy_home.build` writes non-workspace
-        # access on, and no other layer of a fresh --gemini_dir holds a deny rule.
+        # access on, and PROBE_MARKER_RULE is in no other file.
         "probe_file_shown": bool(access) and all(v is False for v in access)
-                            and PROBE_REAL_RULE in rules,
+                            and PROBE_MARKER_RULE in rules,
         "a_toolPermission_shown": bool(modes),
         "a_invalid_value_shown_verbatim": PROBE_INVALID_MODE in [str(v) for v in modes],
         "b_omitted_key_shown": bool(omitted),

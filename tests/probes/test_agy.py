@@ -1213,9 +1213,10 @@ class TestTheCaptureHelper(unittest.TestCase):
                 "permissions": {"allow": [], "ask": [], "deny": [
                     "command(*)", "read_file(*)", "write_file(*)", "read_url(*)",
                     "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]},
-                "panopticonCaptureSentinel": True}
+                "queuedMessages": "panopticon-not-a-mode"}
 
     tools_noise = None
+    config_echoes = False
 
     def _fake(self, seen, version="1.6.0\n", tools=None, help_lists_tools=True,
               hooks_listed=True, config_drop=None, turn_loads_hook=True, touch=None,
@@ -1247,8 +1248,9 @@ class TestTheCaptureHelper(unittest.TestCase):
                             "command": hook["command"]}] if hooks_listed else []
                 return reply(cmd, {"command": {"data": {"hooks": [{"actions": actions}]}}})
             if prompt == "/config":
-                shown = {k: v for k, v in settings.items()
-                         if k not in ("permissions", config_drop, "panopticonCaptureSentinel")}
+                shown = {k: v for k, v in settings.items() if k not in ("permissions", config_drop)}
+                if not self.config_echoes:          # agy's parsed view: the invalid value dropped
+                    shown["queuedMessages"] = "queue"
                 return reply(cmd, {"command": {"data": {"settings": shown}}})
             if prompt == "/permissions":
                 rules = [] if config_drop == "permissions" else settings["permissions"]["deny"]
@@ -1338,6 +1340,21 @@ class TestTheCaptureHelper(unittest.TestCase):
         self.assertEqual({"PATH": ""}, kw["env"])
         self.assertEqual(["-I", "-B", capture.HOOK_SCRIPT], argv[1:4])
 
+    def test_a_config_that_echoes_the_file_stops_before_the_turn(self):
+        import scripts.probes.agy_capture as capture
+        seen = []
+        self.config_echoes = True
+        with self.assertRaises(capture.CaptureStopped) as stop:
+            capture.capture(runner=self._fake(seen))
+        self.assertIn("shows the invalid queuedMessages verbatim", str(stop.exception))
+        self.assertEqual([], self._turns(seen))
+
+    def test_the_capture_records_the_exact_version(self):
+        import scripts.probes.agy_capture as capture
+        result = capture.capture(runner=self._fake([], version="agy 1.6.1 (build x)\n"))
+        self.assertEqual(("1.6.1", "1.6"), (result["exact_version"], result["series"]))
+        self.assertIn("(series 1.6, exact 1.6.1)", capture.render(result))
+
     def test_a_clean_capture_says_so_and_names_what_agy_refused(self):
         import scripts.probes.agy_capture as capture
         result = capture.capture(runner=self._fake([]))
@@ -1421,10 +1438,10 @@ class TestTheCaptureHelper(unittest.TestCase):
         for name, config, permissions, said in (
                 ("the rules under allow", good, {"allow": rules, "deny": []}, "deny command(*)"),
                 ("a raw echo of the file, /permissions empty",
-                 dict(good, permissions={"deny": rules}, panopticonCaptureSentinel=True), {},
-                 "/config echoes a key agy does not know"),
-                ("a raw echo with the rules", dict(good, panopticonCaptureSentinel=True),
-                 {"deny": rules}, "/config echoes"),
+                 dict(good, permissions={"deny": rules}, queuedMessages="panopticon-not-a-mode"),
+                 {}, "shows the invalid queuedMessages verbatim"),
+                ("a raw echo with the rules", dict(good, queuedMessages="panopticon-not-a-mode"),
+                 {"deny": rules}, "settings agy parsed"),
                 ("an effective layer that overrides the user one",
                  {"user": good, "effective": {"toolPermission": "default", "agentMode": "auto",
                                               "allowNonWorkspaceAccess": True}},
@@ -1517,9 +1534,11 @@ class TestTheConfigProbe(unittest.TestCase):
     SETTINGS = {"agentMode": "", "toolPermission": "panopticon-not-a-mode",
                 "allowNonWorkspaceAccess": False,
                 "permissions": {"allow": [], "ask": [],
-                                "deny": ["command(*)", "panopticon_unknown(*)"]}}
+                                "deny": ["command(*)", "panopticon_unknown(*)",
+                                         "command(panopticon-config-probe-marker)"]}}
 
-    def _fake(self, seen, shape, config_body=None, perm_body=None, rc=0, raise_on=None):
+    def _fake(self, seen, shape, config_body=None, perm_body=None, rc=0, raise_on=None,
+              perm_rc=None):
         def run(cmd, **kw):
             cmd = list(cmd)
             seen.append(cmd)
@@ -1541,7 +1560,8 @@ class TestTheConfigProbe(unittest.TestCase):
             if prompt == "/config" and config_body is not None:
                 return subprocess.CompletedProcess(cmd, rc, stdout=config_body, stderr="")
             if prompt == "/permissions" and perm_body is not None:
-                return subprocess.CompletedProcess(cmd, rc, stdout=perm_body, stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, rc if perm_rc is None else perm_rc, stdout=perm_body, stderr="")
             if prompt == "/config":
                 if shape == "parsed":      # decoded and merged: invalid dropped, default shown
                     body = {"settings": {"toolPermission": "request-review", "agentMode": "",
@@ -1554,7 +1574,8 @@ class TestTheConfigProbe(unittest.TestCase):
                                               if k != "permissions"}, enableTerminalSandbox=False)}
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
             if prompt == "/permissions":
-                deny = (["command(*)"] if shape == "parsed" else written["permissions"]["deny"])
+                deny = (["command(*)", "command(panopticon-config-probe-marker)"] if shape == "parsed"
+                        else written["permissions"]["deny"])
                 return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"deny": deny}),
                                                    stderr="")
             raise AssertionError("agy launched for %r" % prompt)
@@ -1595,13 +1616,24 @@ class TestTheConfigProbe(unittest.TestCase):
                 self.assertIn(said, result["verdict"])
                 self.assertFalse(result["answers"]["probe_file_shown"])
 
+    def test_a_failing_permissions_exit_alone_is_unclear(self):
+        # /config exits 0 and /permissions 1: the half of the gate the seat found unpinned.
+        result = self._probe("parsed", perm_body=json.dumps(
+            {"deny": ["command(*)", "command(panopticon-config-probe-marker)"]}), perm_rc=1)
+        self.assertEqual("unclear: /config or /permissions did not exit 0", result["verdict"])
+
     def test_the_probe_file_needs_both_of_its_own_values(self):
-        perms = json.dumps({"deny": ["command(*)"]})
+        perms = json.dumps({"deny": ["command(*)", "command(panopticon-config-probe-marker)"]})
         for name, config, permissions in (
                 ("access on, as build writes it", {"allowNonWorkspaceAccess": True,
                                                    "enableTerminalSandbox": False}, perms),
                 ("no deny rule", {"allowNonWorkspaceAccess": False,
-                                  "enableTerminalSandbox": False}, json.dumps({"deny": []}))):
+                                  "enableTerminalSandbox": False}, json.dumps({"deny": []})),
+                # command(*) is in CAPTURE_SETTINGS and may be in a user's own settings:
+                # without the probe's own marker rule, it proves nothing
+                ("command(*) without the marker", {"allowNonWorkspaceAccess": False,
+                                                   "enableTerminalSandbox": False},
+                 json.dumps({"deny": ["command(*)"]}))):
             with self.subTest(name):
                 result = self._probe("parsed", config_body=json.dumps(config),
                                      perm_body=permissions)
@@ -1612,7 +1644,7 @@ class TestTheConfigProbe(unittest.TestCase):
         # (a) not verbatim, (b) not shown: neither a parsed view nor an echo.
         config = json.dumps({"allowNonWorkspaceAccess": False, "toolPermission": "request-review"})
         result = self._probe("parsed", config_body=config,
-                             perm_body=json.dumps({"deny": ["command(*)"]}))
+                             perm_body=json.dumps({"deny": ["command(*)", "command(panopticon-config-probe-marker)"]}))
         self.assertEqual("unclear: the two signals disagree", result["verdict"])
 
     def test_a_non_json_permissions_answer_alone_is_unclear(self):
@@ -1625,7 +1657,7 @@ class TestTheConfigProbe(unittest.TestCase):
                              "file": {"toolPermission": "panopticon-not-a-mode"},
                              "enableTerminalSandbox": True})
         answers = self._probe("parsed", config_body=config,
-                              perm_body=json.dumps({"deny": ["command(*)"]}))["answers"]
+                              perm_body=json.dumps({"deny": ["command(*)", "command(panopticon-config-probe-marker)"]}))["answers"]
         self.assertTrue(answers["a_invalid_value_shown_verbatim"])
         self.assertTrue(answers["b_omitted_key_shown"])
         self.assertFalse(answers["b_omitted_key_shows_default_false"])
