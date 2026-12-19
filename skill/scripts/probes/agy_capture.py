@@ -348,8 +348,10 @@ def settings_unread(config_stdout, permissions_stdout):
         missing.append("settings agy parsed (/config shows the invalid %s verbatim)"
                        % PARSED_PROOF_KEY)
     elif not all(str(v).lower() in PARSED_PROOF_VALID for v in proof):
+        # Never the value itself: only its type and length reach stderr.
         missing.append("settings agy parsed (/config shows %s as %s, not %s)" % (
-            PARSED_PROOF_KEY, ", ".join(repr(str(v)[:40]) for v in proof[:3]),
+            PARSED_PROOF_KEY, ", ".join("a %s of length %d" % (type(v).__name__, len(str(v)))
+                                        for v in proof[:3]),
             " or ".join(PARSED_PROOF_VALID)))
     for said, name, holds in _SCALARS:
         values = [v for k, v in pairs if k == name]

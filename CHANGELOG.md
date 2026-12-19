@@ -4,11 +4,12 @@
 
 - **An agy series with no pinned tool vocabulary stops the run (#3962).** On host agy,
   `tool_policy_enforced` is proven only for a series `TOOL_VOCABULARY` pins, from that series'
-  floor: "1.5" from 1.5.27, where a hook's deny is honoured headless. On agy 1.6, or below the
-  floor, a run now stops before anything dispatches instead of warning, unless
-  `--allow-unenforced` is given, and the acceptance is recorded in `unenforced-ack.json`.
-  `cd skill && python3 -m scripts.probes.agy_capture` records the tool names an installed agy
-  offers, as the source for its series' entry.
+  floor: "1.5" from 1.5.27, where a hook's deny is honoured headless, and "1.6" from 1.6.1. On an
+  unpinned series, or below its floor, a run now stops before anything dispatches instead of
+  warning, unless `--allow-unenforced` is given, and the acceptance is recorded in
+  `unenforced-ack.json`. `cd skill && python3 -m scripts.probes.agy_capture` records the tool
+  names an installed agy offers; the "1.6" entry comes from the owner's capture on 1.6.1, and its
+  new tools (`run_workflow`, `swarm`, `update_steps`) are denied by the guard hook.
 - **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured
   on the escaped text that is stored, so non-ASCII paths no longer slip past it. A pinned copy
   that would exceed the 64 KiB snapshot cap pins the count only, so the cell keeps a

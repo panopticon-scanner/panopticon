@@ -1089,6 +1089,33 @@ class TestTheHookDeniesEveryNameItDoesNotAllow(unittest.TestCase):
         self.assertIs(False, allowed)
         self.assertIn("run_workflow is denied", reason)
 
+    def test_every_1_6_tool_is_allowed_or_denied_and_none_falls_through(self):
+        # #3962 item 3: each name of the "1.6" capture has an answer from the hook.
+        for name in sorted(agy_home.TOOL_VOCABULARY["1.6"]):
+            for mode in (None, "read", "write"):
+                with self.subTest(name=name, mode=mode):
+                    allowed, reason = self._decide(name, mode)
+                    self.assertTrue(allowed or reason)               # always an answer
+                    if name in agy_guard_hook.ALLOWED_TOOLS:
+                        # past the general allowlist; a read or write mode may still
+                        # deny it as the other kind, which is that mode's own allowlist
+                        self.assertNotIn("not on the reviewer allowlist", reason)
+                    else:
+                        self.assertFalse(allowed)
+                        self.assertIn("is denied", reason)
+
+    def test_no_tool_that_starts_agent_work_is_ever_allowed_or_granted(self):
+        # run_workflow and swarm (new in 1.6) held as strictly as invoke_subagent.
+        self.assertLessEqual({"run_workflow", "swarm", "invoke_subagent", "define_subagent"},
+                             agy_home.AGENT_SPAWNING_TOOLS)
+        self.assertEqual(set(), agy_home.AGENT_SPAWNING_TOOLS & agy_guard_hook.ALLOWED_TOOLS)
+        for role in dispatch.ROLE_FILES:
+            with self.subTest(role=role):
+                tools = dispatch._agy_tools(
+                    dispatch.load_template(dispatch.ROLE_FILES[role])[0]["tool_policy"])
+                self.assertEqual(set(), agy_home.AGENT_SPAWNING_TOOLS & set(tools))
+                self.assertLessEqual(set(tools), agy_guard_hook.ALLOWED_TOOLS)
+
     def test_every_allowed_tool_is_in_every_pinned_vocabulary(self):
         # A tool the hook allows that a series does not offer would be a renamed tool
         # the reviewers can no longer call: caught here, not in a review.
@@ -1110,23 +1137,24 @@ class TestAPinVouchesOnlyFromItsFloor(unittest.TestCase):
             return agy_probes.probe_agy_shell_surface("agy", registration_dir=d, runner=fake)
 
     def test_from_the_floor_the_series_is_proven(self):
-        for version in ("1.5.27\n", "1.5.32\n", "agy 1.5.40 (build abc)\n"):
+        for version in ("1.5.27\n", "1.5.32\n", "agy 1.5.40 (build abc)\n", "1.6.1\n", "1.6.9\n"):
             with self.subTest(version=version):
                 self.assertEqual(hosts.PROVEN, self._probe(version)[0])
 
     def test_below_the_floor_or_without_a_patch_it_is_unknown_and_says_why(self):
-        for version in ("1.5.26\n", "1.5.0\n", "1.5\n"):
+        for version, floor in (("1.5.26\n", "1.5.27"), ("1.5.0\n", "1.5.27"), ("1.5\n", "1.5.27"),
+                               ("1.6.0\n", "1.6.1"), ("1.6\n", "1.6.1")):
             with self.subTest(version=version):
                 state, by, detail = self._probe(version)
                 self.assertEqual((hosts.UNKNOWN, agy_probes.AGY_SHELL_SURFACE), (state, by))
                 self.assertTrue(detail.startswith(agy_home.BELOW_FLOOR_MARKER))
-                self.assertIn("pinned from 1.5.27", detail)
+                self.assertIn("pinned from " + floor, detail)
                 self.assertNotIn("no pinned tool vocabulary", detail)
                 self.assertEqual(agy_home.BELOW_FLOOR, agy_home.vocabulary_gap(
                     {"state": state, "by": by, "detail": detail}))
 
     def test_an_unpinned_series_is_unknown_and_recognised_as_unpinned(self):
-        for version in ("1.6.0\n", "1.7.2\n", "no version here\n"):
+        for version in ("1.7.0\n", "1.7.2\n", "no version here\n"):
             with self.subTest(version=version):
                 state, by, detail = self._probe(version)
                 self.assertEqual(hosts.UNKNOWN, state)
@@ -1175,7 +1203,8 @@ class TestAFreshRunOnAnUnpinnedSeriesStops(unittest.TestCase):
 
     def test_below_the_floor_the_remedy_is_an_upgrade(self):
         refusal = self._refusal("agy", self.BELOW)
-        self.assertIn("Upgrade agy to 1.5.27 or later", refusal)
+        self.assertIn("Upgrade agy to its series' floor or later (1.5 from 1.5.27; "
+                      "1.6 from 1.6.1", refusal)
         self.assertIn("--allow-unenforced", refusal)
         self.assertNotIn("agy_capture", refusal)
 
@@ -1218,7 +1247,7 @@ class TestTheCaptureHelper(unittest.TestCase):
     tools_noise = None
     config_echoes = False
 
-    def _fake(self, seen, version="1.6.0\n", tools=None, help_lists_tools=True,
+    def _fake(self, seen, version="1.7.0\n", tools=None, help_lists_tools=True,
               hooks_listed=True, config_drop=None, turn_loads_hook=True, touch=None,
               turn_raises=None,
               denied=({"action": "run_workflow", "args": {"Script": "/secret/value.py"}},
@@ -1297,15 +1326,15 @@ class TestTheCaptureHelper(unittest.TestCase):
         seen = []
         result = capture.capture(runner=self._fake(seen, tools=[{"name": "read_file"},
                                                                 {"name": "update_steps"}]))
-        self.assertEqual(("1.6.0", "1.6", None),
+        self.assertEqual(("1.7.0", "1.7", None),
                          (result["version"], result["series"], result["pinned_for_series"]))
         self.assertEqual({"generate_image": ["Prompt", "aspect_ratio"], "read_file": ["Path"],
                           "run_workflow": ["Args", "Script"]}, result["turn"]["calls"])
         self.assertEqual(["read_file", "update_steps"], result["slash_tools"]["names"])
-        self.assertEqual("1.5", result["compared_with"])
-        # From the hook log, /tools, and agy's own refusals (swarm_wait).
-        self.assertEqual(["generate_image", "run_workflow", "swarm_wait", "update_steps"],
-                         result["new_names"])
+        self.assertEqual("1.6", result["compared_with"])           # the latest pin
+        # From the hook log and agy's own refusals (swarm_wait); run_workflow and
+        # update_steps are in the 1.6 pin.
+        self.assertEqual(["generate_image", "swarm_wait"], result["new_names"])
         self.assertIn("grep_search", result["not_seen"])
         text = capture.render(result) + json.dumps(result)
         for secret in ("/secret/value.py", "/also/secret", "a cat", "someone@example.invalid"):
@@ -1448,7 +1477,7 @@ class TestTheCaptureHelper(unittest.TestCase):
                                             if k != "queuedMessages"},
                  {"deny": rules}, "does not show queuedMessages at all"),
                 ("queuedMessages some other value", dict(good, queuedMessages="garbage"),
-                 {"deny": rules}, "shows queuedMessages as 'garbage', not queue or send-immediately"),
+                 {"deny": rules}, "shows queuedMessages as a str of length 7, not queue or"),
                 ("one occurrence valid, one not",
                  {"user": dict(good), "effective": {"queuedMessages": "garbage"}},
                  {"deny": rules}, "not queue or send-immediately"),
@@ -1476,6 +1505,7 @@ class TestTheCaptureHelper(unittest.TestCase):
                                    else json.dumps(permissions))
                 unread = capture.settings_unread(config_out, permissions_out)
                 self.assertTrue(any(said in item for item in unread), unread)
+                self.assertNotIn("garbage", " ".join(unread))       # never the value itself
 
     def test_help_must_list_tools_exactly(self):
         import scripts.probes.agy_capture as capture

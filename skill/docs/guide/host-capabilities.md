@@ -272,7 +272,13 @@ a future envelope reports a model that differs from the bound one, the driver sa
 **An agy series with no pinned tool vocabulary stops the run (#3962).** `agy-shell-surface`
 proves `tool_policy_enforced` only for a release series `runners.agy_home.TOOL_VOCABULARY` pins,
 and only from that series' floor in `VOCABULARY_MIN_PATCH`: "1.5" from 1.5.27, where a hook's
-deny is honoured headless on every tool. Below the floor, or on a series with no entry, the probe
+deny is honoured headless on every tool, and "1.6" from 1.6.1, the release the owner's capture ran
+on. The "1.6" entry's source is that capture (post-check clean): the "1.5" names plus
+`run_workflow`, `swarm` and `update_steps`. None of the three is on the guard hook's allowlist or
+granted to a shell, so each is denied in every mode; `run_workflow` and `swarm` start further agent
+work and are held as strictly as `invoke_subagent` (`AGENT_SPAWNING_TOOLS`, never allowed). The
+"1.5" names the capture did not call stay pinned: one capture does not show a removal, and agy's
+CHANGELOG records none. Below the floor, or on a series with no entry, the probe
 reports unknown and says why, and a run on host agy stops before anything dispatches, unless
 `--allow-unenforced` is given; then it runs and `unenforced-ack.json` records the unpinned series
 with the probe's sentence. Any other unknown, and the refuted state of a machine that has not run

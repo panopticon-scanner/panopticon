@@ -536,7 +536,8 @@ UNPINNED_SERIES_REFUSAL = (
 # #3962: and for an agy below its series' floor, whose remedy is an upgrade.
 BELOW_FLOOR_REFUSAL = (
     "refusing to run: tool_policy_enforced is unknown on host 'agy' -- %s. Upgrade agy to "
-    "%s or later (#3962), or re-run with --allow-unenforced to accept the unproven tool "
+    "its series' floor or later (%s; #3962), or re-run with --allow-unenforced to accept "
+    "the unproven tool "
     "policy explicitly (it is recorded in unenforced-ack.json).")
 
 
@@ -561,7 +562,7 @@ def _unpinned_series_refusal(host, fresh, manifest):
         return None
     detail = (row or {}).get("detail")
     if gap == agy_home.BELOW_FLOOR:
-        floors = ", ".join("%s.%d" % (series, patch)
+        floors = "; ".join("%s from %s.%d" % (series, series, patch)
                            for series, patch in sorted(agy_home.VOCABULARY_MIN_PATCH.items()))
         return BELOW_FLOOR_REFUSAL % (detail, floors)
     return UNPINNED_SERIES_REFUSAL % detail
