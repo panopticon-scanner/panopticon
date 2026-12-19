@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **An agy series with no pinned tool vocabulary stops the run (#3962).** On host agy,
+  `tool_policy_enforced` is proven only for a series `TOOL_VOCABULARY` pins, from that series'
+  floor: "1.5" from 1.5.27, where a hook's deny is honoured headless, and "1.6" from 1.6.1. On an
+  unpinned series, or below its floor, a run now stops before anything dispatches instead of
+  warning, unless `--allow-unenforced` is given, and the acceptance is recorded in
+  `unenforced-ack.json`. `cd skill && python3 -m scripts.probes.agy_capture` records the tool
+  names an installed agy offers; the "1.6" entry comes from the owner's capture on 1.6.1, and its
+  new tools (`run_workflow`, `swarm`, `update_steps`) are denied by the guard hook.
 - **`driver config-check`: what the grouping misses, without a run (#3967).** A new verb
   checks the committed `panopticon.yml` against today's tree, offline and with no model or host
   CLI. It uses discovery's own listing and `catalog_groups`. It lists the files no group claims

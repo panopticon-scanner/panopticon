@@ -426,6 +426,9 @@ groups:
       # without adding a 27th leaf.
       - skill/scripts/agy_guard_hook.py
       - skill/scripts/probes/agy.py
+      # #3962: the owner's one-off capture of an agy series' tool names, and its hook.
+      - skill/scripts/probes/agy_capture.py
+      - skill/scripts/probes/agy_capture_hook.py
       - skill/scripts/gemini_guard_hook.py
       - skill/scripts/probes/gemini.py
       - skill/scripts/runners/gemini.py
@@ -571,6 +574,8 @@ groups:
       - skill/scripts/guard_rules.py
       - skill/scripts/probes/**
       - '!skill/scripts/probes/agy.py'
+      - '!skill/scripts/probes/agy_capture.py'
+      - '!skill/scripts/probes/agy_capture_hook.py'
       - '!skill/scripts/probes/gemini.py'
       - skill/reference/probe-output-schema.json
       - skill/workflows/**

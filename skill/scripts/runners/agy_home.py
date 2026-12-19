@@ -54,7 +54,65 @@ TOOL_VOCABULARY = {
         "send_message", "schedule", "search_web", "ask_question",
         "finish",
     }),
+    # #3962. Source: the owner's `agy_capture` run on agy 1.6.1 (2026-12-19, PR #3964 at
+    # 9c58682e; post-check CLEAN), the tool calls agy asked the capture hook about:
+    # ask_question, define_subagent, edit_file, invoke_subagent, manage_subagents,
+    # manage_task, read_file, run_command, run_workflow, schedule, search_web,
+    # send_message, swarm, update_steps, write_file. New against "1.5": run_workflow,
+    # swarm, update_steps. One capture not calling find_by_name, finish, grep_search or
+    # list_dir does not show 1.6 removed them, and agy's CHANGELOG records no removal,
+    # so they stay.
+    #
+    # Ruling on the three new tools: none is on the guard hook's allowlist
+    # (`agy_guard_hook.ALLOWED_TOOLS`), and no shell is granted one, so every call to
+    # them is DENIED, in every mode. run_workflow and swarm start further agent work,
+    # so they are held exactly as strictly as invoke_subagent and define_subagent
+    # (`AGENT_SPAWNING_TOOLS`, pinned never-allowed by tests).
+    "1.6": frozenset({
+        "read_file", "grep_search", "find_by_name", "list_dir",
+        "write_file", "edit_file", "run_command", "manage_task",
+        "invoke_subagent", "define_subagent", "manage_subagents",
+        "send_message", "schedule", "search_web", "ask_question",
+        "finish",
+        "run_workflow", "swarm", "update_steps",
+    }),
 }
+
+# #3962: tools that start further agent work. None may ever be allowed by the guard
+# hook or granted to a shell, whatever the series.
+AGENT_SPAWNING_TOOLS = frozenset({"invoke_subagent", "define_subagent", "manage_subagents",
+                                  "run_workflow", "swarm"})
+
+# #3962: the first patch of a series whose pinned vocabulary proves anything. From
+# 1.5.27 a PreToolUse hook's `deny` is honoured headless on every tool (agy CHANGELOG,
+# 1.5.27), so the "1.5" pin vouches for the guard from there. "1.6" is pinned from the
+# release the owner's capture ran on, 1.6.1: 1.6.0 was never captured. A series without
+# a floor here is proven from its first patch.
+VOCABULARY_MIN_PATCH = {"1.5": 27, "1.6": 1}
+
+# #3962: the two reasons agy's own probe gives for an unproven tool policy that a fresh run
+# stops on (`host_posture._unpinned_series_refusal`), each a fixed prefix its sentence
+# starts with. Accepted with --allow-unenforced, the gap is recorded
+# (`requests.require_unenforced_ack`).
+UNPINNED_MARKER = "agy tool vocabulary unpinned: "
+BELOW_FLOOR_MARKER = "agy below its tool vocabulary floor: "
+UNPINNED = "unpinned"
+BELOW_FLOOR = "below_floor"
+_GAP_MARKERS = ((UNPINNED, UNPINNED_MARKER), (BELOW_FLOOR, BELOW_FLOOR_MARKER))
+
+
+def vocabulary_gap(row):
+    """UNPINNED or BELOW_FLOOR when a recorded `tool_policy_enforced` row is UNKNOWN for
+    that reason, as agy's own registry-mapped probe recorded it, else None. Keyed on the
+    probe's fixed marker, which its sentence starts with (`host_probes.run_probes` puts
+    the registry-mapped probe's sentence first)."""
+    spec = hosts.spec("agy")
+    probe = (spec.probes or {}).get(hosts.TOOL_POLICY_ENFORCED) if spec else None
+    if not (isinstance(row, dict) and probe and row.get("state") == hosts.UNKNOWN
+            and row.get("by") == probe and isinstance(row.get("detail"), str)):
+        return None
+    return next((gap for gap, marker in _GAP_MARKERS if row["detail"].startswith(marker)), None)
+
 
 HOOK_MATCHER = "*"
 HOOK_TIMEOUT_SECONDS = 30
