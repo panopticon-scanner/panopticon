@@ -139,6 +139,13 @@ a project, and the target's own `skill/` to test changes to panopticon itself.
 - `driver migrate-config [target]` — one-way move of a legacy `.panopticon/groups.yml` into the
   root `panopticon.yml`. Nothing reads the old path any more; commit the new file and delete
   the old one.
+- `driver config-check [target] [--json] [--update | --auto-update [--dry-run]]` — offline,
+  model-free check of the committed grouping against today's tree: files no group claims,
+  files excluded before grouping (and why), stale group patterns, and files more than one group
+  matches. Exit 0 clean, 1 drift, 2 a config or usage error. `--update` assigns ungrouped files
+  to existing groups one at a time; `--auto-update` applies only clear single-winner
+  suggestions. Both append narrow `match:` entries (a test file: its exact path in `tests:`)
+  and keep the file's comments, or refuse.
 - `driver loop [target] [driver run flags] [--mode {headless,session}] [--concurrency N]
   [--max-iterations N] [--max-budget-usd X] [--setup]` — the whole review on rails (the host
   contract); session mode prints `dispatch` and you `driver persist <id> --file <reply>` each

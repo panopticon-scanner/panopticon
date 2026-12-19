@@ -648,8 +648,15 @@ groups:
       - skill/scripts/delta_withdrawn.py
       - skill/scripts/plan_contract.py
       - skill/scripts/safe_glob.py
+      # #3967: `driver config-check` runs this leaf's listing and grouping
+      # between reviews, and `config_edit.py` is its comment-keeping writer for
+      # the committed config. Here and not in `Profiling`: it calls nothing of
+      # setup's, and `Profiling` sits at the 40-file fence.
+      - skill/scripts/config_check.py
+      - skill/scripts/config_edit.py
       tests:
       - tests/discovery_test_helpers.py
+      - tests/test_config_check.py
       - tests/test_delta_withdrawn.py
       - tests/test_discovery_artifact_guard.py
       - tests/test_discovery_catalog.py
