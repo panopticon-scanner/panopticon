@@ -228,8 +228,9 @@ The host contract (5.2, plan 6):
     can write, on a local disk.
   - Not covered:
     - `driver persist` and `driver readiness` take no lock (a session host persists several
-      replies at once, and `readiness` only reads). `driver migrate-config` takes none either,
-      and it writes the root config.
+      replies at once, and `readiness` only reads). `driver migrate-config` and
+      `driver config-check --update`/`--auto-update` take none either, and they write the root
+      config.
     - An entry script run by hand (`synthesize.py`, `discovery.py`, `devtools/replay_report.py`)
       takes no lock, so it can write beside a running driver.
     - Two state directories do not see each other's locks, so two machines, or two users,

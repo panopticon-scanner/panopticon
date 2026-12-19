@@ -31,8 +31,8 @@ driver's refusal and for nothing else. It is read back type by type, never print
 as written, and written as one write of one size, so a driver reading while the holder
 writes sees the old record or the new one.
 
-Not covered: `driver persist`, `driver readiness` and `driver migrate-config` take no
-lock, nor does an entry script run by hand (`synthesize.py`, `discovery.py`,
+Not covered: `driver persist`, `driver readiness`, `driver migrate-config` and `driver
+config-check` take no lock, nor does an entry script run by hand (`synthesize.py`, `discovery.py`,
 `devtools/replay_report.py`). Two state directories (two machines, or two users, on one
 shared tree) do not exclude each other. A lock file deleted or replaced while it is
 held lets a second driver in, and so does replacing the root directory itself. The other

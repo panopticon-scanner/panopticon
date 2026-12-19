@@ -336,6 +336,17 @@ def build_parser():
     # -- it writes one file and says what it wrote, it is not a review.
     mp = sub.add_parser("migrate-config")
     mp.add_argument("target", nargs="?", default=".")
+    # #3967: offline grouping drift check. No host, no model, no review.
+    cp = sub.add_parser("config-check")
+    cp.add_argument("target", nargs="?", default=".")
+    cp.add_argument("--json", action="store_true", help="machine output")
+    cmode = cp.add_mutually_exclusive_group()
+    cmode.add_argument("--update", action="store_true",
+                       help="assign ungrouped files to existing groups, one at a time")
+    cmode.add_argument("--auto-update", action="store_true",
+                       help="apply only suggestions with a single clear winner")
+    cp.add_argument("--dry-run", action="store_true",
+                    help="with --auto-update: show the change, write nothing")
     return parser
 
 
@@ -765,6 +776,20 @@ def main(argv=None):
             return 1
         print(message)
         return 0
+    if args.verb == "config-check":
+        # Its own exit code (0 clean, 1 drift, 2 a config or usage error), so CI
+        # or a pre-commit hook can run it. Lazy: the verb loads pyyaml.
+        from scripts import config_check
+        if args.dry_run and not args.auto_update:
+            print("driver config-check: --dry-run needs --auto-update", file=sys.stderr)
+            return 2
+        if args.json and args.update:
+            print("driver config-check: --update is interactive; --json is not",
+                  file=sys.stderr)
+            return 2
+        mode = "update" if args.update else ("auto" if args.auto_update else None)
+        return config_check.main(args.target, as_json=args.json, mode=mode,
+                                 dry_run=args.dry_run)
     if args.verb in ("run", "loop"):     # before any startup work, the root included
         try:
             model_resolver.validate_env_overrides(getattr(args, "host", None))

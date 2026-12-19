@@ -10,12 +10,26 @@
   `unenforced-ack.json`. `cd skill && python3 -m scripts.probes.agy_capture` records the tool
   names an installed agy offers; the "1.6" entry comes from the owner's capture on 1.6.1, and its
   new tools (`run_workflow`, `swarm`, `update_steps`) are denied by the guard hook.
+- **`driver config-check`: what the grouping misses, without a run (#3967).** A new verb
+  checks the committed `panopticon.yml` against today's tree, offline and with no model or host
+  CLI. It uses discovery's own listing and `catalog_groups`. It lists the files no group claims
+  (each with a suggested existing group and the reason, or none on a tie or a new top-level
+  directory), the files taken out before grouping and by what, group patterns that match
+  nothing, and files more than one group matches. Exit 0 clean, 1 drift, 2 a config or usage
+  error; `--json` for machines. `--update` assigns ungrouped files one at a time with a diff and
+  a final confirm; `--auto-update` (with `--dry-run`) applies only single-winner suggestions.
+  Both append narrow `match:` entries in the file's text, so comments and order survive. A test
+  file is suggested by the Tests sweep's path affinity and goes, exact, to the group's `tests:`.
+  Binary files and untracked `.gitignore`d files are not applicable: discovery never sees them. Each
+  edit must validate and move only the assigned files, or nothing is written.
+
 - **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured
   on the escaped text that is stored, so non-ASCII paths no longer slip past it. A pinned copy
   that would exceed the 64 KiB snapshot cap pins the count only, so the cell keeps a
   constraint instead of losing the flag. The targeted proof's stamp is now marked `pinned`.
   The host disclosure claims the pin only from a stamp so marked. A run resumed with a stamp
-  from before #3961, whose later batches hand no list, now reads "unpinned".
+  from before #3961, whose later batches hand no list, now reads "unpinned". Its clause no
+  longer says each cell got exactly its paths, since a cell past the limits gets the count only.
 
 - **A Codex cell handed a `targeted_review` list can no longer echo it empty (#3961).** The
   targeted schema from #3954 only required `targeted_review` to be an array. So Codex answered
