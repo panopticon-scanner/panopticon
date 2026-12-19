@@ -11,6 +11,11 @@ From the root of a panopticon checkout:
 
     (cd skill && python3 -m scripts.probes.agy_capture)          # prints the capture
     (cd skill && python3 -m scripts.probes.agy_capture --json)   # the same, as one JSON object
+    (cd skill && python3 -m scripts.probes.agy_capture --config-probe)   # see config_probe
+
+`--config-probe` launches no model turn: it asks only `/config` and `/permissions` how agy
+reports a settings file with an invalid value, a left-out key and an unknown-action deny
+rule, and prints yes/no answers and a verdict (a parsed view, or a raw echo of the file).
 
 What it does, in a fresh 0700 directory it removes afterwards:
 
@@ -478,10 +483,114 @@ def render(result):
     return "\n".join(lines)
 
 
+# #3964 `--config-probe`: does agy's `/config` report what agy PARSED, or echo the file?
+# agy keeps unknown keys (CHANGELOG 1.0.7, 1.5.32), so the capture's sentinel cannot tell.
+# Three questions, turn-free (`/config`, `/permissions`, CHANGELOG 1.1.12), no model turn:
+#   (a) a known key with an invalid value: a parsed view drops or defaults it (per-field
+#       decoding, 1.5.30); an echo shows it verbatim;
+#   (b) a known key left out: a merged view may show its default; an echo cannot;
+#   (c) a deny rule with an unknown action beside a real one: validated, or echoed.
+PROBE_INVALID_MODE = "panopticon-not-a-mode"
+PROBE_OMITTED = "enableTerminalSandbox"
+PROBE_UNKNOWN_RULE = "panopticon_unknown(*)"
+PROBE_REAL_RULE = "command(*)"
+PROBE_SETTINGS = {"agentMode": "", "toolPermission": PROBE_INVALID_MODE,
+                  "allowNonWorkspaceAccess": False,
+                  "permissions": {"allow": [], "ask": [],
+                                  "deny": [PROBE_REAL_RULE, PROBE_UNKNOWN_RULE]}}
+PROBE_PROMPTS = ("/config", "/permissions")
+
+
+def _answer(rc, stdout):
+    doc = _json(stdout)
+    return {"returncode": rc, "json": doc is not None}, doc
+
+
+def config_probe(runner=None):
+    """The `--config-probe` answers, yes/no only. Launches agy for `--version`, `/config`
+    and `/permissions` and nothing else: no model turn, no tool."""
+    raw_version, series = version(runner)
+    result = {"version": raw_version, "series": series}
+    with tempfile.TemporaryDirectory(prefix="panopticon-agy-config-probe-") as scratch:
+        empty_agents = os.path.join(scratch, "agents")
+        os.makedirs(empty_agents)
+        home = agy_home.build("/nonexistent/read-scope.json", "/nonexistent/write-allowlist.json",
+                              registration_dir=empty_agents)
+        try:
+            settings_path = os.path.join(agy_home.gemini_dir(home), "antigravity-cli",
+                                         agy_home.SETTINGS_FILE)
+            settings = dict(PROBE_SETTINGS)
+            with open(settings_path, encoding="utf-8") as fh:
+                if json.load(fh).get("modelProvider") == "gemini":
+                    settings["modelProvider"] = "gemini"
+            guard_rules.atomic_write_json(settings_path, settings, indent=2)
+            config_rc, config_out = _run(["-p", "/config", "--output-format", "json"], home,
+                                         runner, agy_probe.PROBE_TIMEOUT)
+            perm_rc, perm_out = _run(["-p", "/permissions", "--output-format", "json"], home,
+                                     runner, agy_probe.PROBE_TIMEOUT)
+        finally:
+            agy_home.teardown(home, "complete")
+    result["config"], config = _answer(config_rc, config_out)
+    result["permissions"], permissions = _answer(perm_rc, perm_out)
+    pairs = list(_settings(config))
+    modes = [v for k, v in pairs if k == "toolpermission"]
+    omitted = [v for k, v in pairs if k == _key(PROBE_OMITTED)]
+    rules = set().union(*_deny_lists(permissions)) if list(_deny_lists(permissions)) else set()
+    result["answers"] = {
+        "a_toolPermission_shown": bool(modes),
+        "a_invalid_value_shown_verbatim": PROBE_INVALID_MODE in [str(v) for v in modes],
+        "b_omitted_key_shown": bool(omitted),
+        "b_omitted_key_shows_default_false": bool(omitted) and all(v is False for v in omitted),
+        "c_real_rule_shown": PROBE_REAL_RULE in rules,
+        "c_unknown_action_rule_shown": PROBE_UNKNOWN_RULE in rules,
+    }
+    answers = result["answers"]
+    if not (result["config"]["json"] and result["permissions"]["json"]):
+        result["verdict"] = "unclear: an answer was not JSON"
+    elif answers["a_invalid_value_shown_verbatim"] and not answers["b_omitted_key_shown"]:
+        result["verdict"] = "raw echo: /config shows the file as written"
+    elif not answers["a_invalid_value_shown_verbatim"] and answers["b_omitted_key_shown"]:
+        result["verdict"] = "parsed view: /config shows what agy decoded and merged"
+    else:
+        result["verdict"] = "unclear: the two signals disagree"
+    return result
+
+
+def render_probe(result):
+    lines = ["agy --version: %s (series %s)" % (result["version"] or "?", result["series"] or "?"),
+             "/config exit %s, JSON %s; /permissions exit %s, JSON %s" % (
+                 result["config"]["returncode"], "yes" if result["config"]["json"] else "no",
+                 result["permissions"]["returncode"],
+                 "yes" if result["permissions"]["json"] else "no")]
+    labels = {
+        "a_toolPermission_shown": "(a) /config shows toolPermission at all",
+        "a_invalid_value_shown_verbatim": "(a) /config shows the invalid toolPermission verbatim",
+        "b_omitted_key_shown": "(b) /config shows enableTerminalSandbox, which was left out",
+        "b_omitted_key_shows_default_false": "(b) ... and shows it as false, its default",
+        "c_real_rule_shown": "(c) /permissions lists the real deny rule command(*)",
+        "c_unknown_action_rule_shown": "(c) /permissions lists the unknown-action rule",
+    }
+    lines.extend("%s: %s" % (labels[key], "yes" if value else "no")
+                 for key, value in result["answers"].items())
+    lines.append("verdict: %s" % result["verdict"])
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--json", action="store_true", help="print the capture as JSON")
+    parser.add_argument("--config-probe", action="store_true",
+                        help="only ask agy's /config and /permissions how they report settings "
+                             "(no model turn), and print yes/no answers")
     args = parser.parse_args(argv)
+    if args.config_probe:
+        try:
+            probed = config_probe()
+        except agy_home.AgyAuthUnreachable as exc:
+            print("agy_capture: %s" % exc, file=sys.stderr)
+            return 2
+        print(json.dumps(probed, indent=2, sort_keys=True) if args.json else render_probe(probed))
+        return 0
     try:
         result = capture()
     except CaptureStopped as exc:

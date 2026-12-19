@@ -1510,6 +1510,99 @@ class TestTheCaptureHelper(unittest.TestCase):
             self.assertEqual("1.10", capture.latest_pinned_series())
 
 
+class TestTheConfigProbe(unittest.TestCase):
+    """#3964 `--config-probe`: is agy's /config a parsed view or a raw echo of the file?
+    Fixture answers only; agy is launched for --version, /config and /permissions alone."""
+
+    SETTINGS = {"agentMode": "", "toolPermission": "panopticon-not-a-mode",
+                "allowNonWorkspaceAccess": False,
+                "permissions": {"allow": [], "ask": [],
+                                "deny": ["command(*)", "panopticon_unknown(*)"]}}
+
+    def _fake(self, seen, shape):
+        def run(cmd, **kw):
+            cmd = list(cmd)
+            seen.append(cmd)
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="1.6.0\n", stderr="")
+            gemini = cmd[cmd.index("--gemini_dir") + 1]
+            with open(os.path.join(gemini, "antigravity-cli", agy_home.SETTINGS_FILE),
+                      encoding="utf-8") as fh:
+                written = json.load(fh)
+            self.written = written
+            prompt = cmd[cmd.index("-p") + 1]
+            if shape == "not json":
+                return subprocess.CompletedProcess(cmd, 0, stdout="toolPermission\tstrict", stderr="")
+            if prompt == "/config":
+                if shape == "parsed":      # decoded and merged: invalid dropped, default shown
+                    body = {"settings": {"toolPermission": "request-review", "agentMode": "",
+                                         "allowNonWorkspaceAccess": False,
+                                         "enableTerminalSandbox": False}}
+                elif shape == "echo":       # the file as written
+                    body = {"settings": {k: v for k, v in written.items() if k != "permissions"}}
+                else:                       # mixed: invalid verbatim, default shown too
+                    body = {"settings": dict({k: v for k, v in written.items()
+                                              if k != "permissions"}, enableTerminalSandbox=False)}
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(body), stderr="")
+            if prompt == "/permissions":
+                deny = (["command(*)"] if shape == "parsed" else written["permissions"]["deny"])
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"deny": deny}),
+                                                   stderr="")
+            raise AssertionError("agy launched for %r" % prompt)
+        return run
+
+    def _probe(self, shape):
+        import scripts.probes.agy_capture as capture
+        seen = []
+        result = capture.config_probe(runner=self._fake(seen, shape))
+        prompts = [cmd[cmd.index("-p") + 1] for cmd in seen if "-p" in cmd]
+        self.assertEqual(["/config", "/permissions"], prompts)       # no turn, nothing else
+        self.assertEqual(self.SETTINGS, self.written)
+        return result
+
+    def test_a_parsed_view(self):
+        result = self._probe("parsed")
+        self.assertEqual({"a_toolPermission_shown": True, "a_invalid_value_shown_verbatim": False,
+                          "b_omitted_key_shown": True, "b_omitted_key_shows_default_false": True,
+                          "c_real_rule_shown": True, "c_unknown_action_rule_shown": False},
+                         result["answers"])
+        self.assertTrue(result["verdict"].startswith("parsed view"))
+
+    def test_a_raw_echo(self):
+        result = self._probe("echo")
+        self.assertTrue(result["answers"]["a_invalid_value_shown_verbatim"])
+        self.assertFalse(result["answers"]["b_omitted_key_shown"])
+        self.assertTrue(result["answers"]["c_unknown_action_rule_shown"])
+        self.assertTrue(result["verdict"].startswith("raw echo"))
+
+    def test_disagreeing_signals_are_unclear(self):
+        self.assertTrue(self._probe("mixed")["verdict"].startswith("unclear: the two signals"))
+
+    def test_an_answer_that_is_not_json_is_unclear(self):
+        result = self._probe("not json")
+        self.assertEqual("unclear: an answer was not JSON", result["verdict"])
+
+    def test_it_prints_yes_or_no_and_no_value_agy_gave(self):
+        import scripts.probes.agy_capture as capture
+        text = capture.render_probe(self._probe("parsed"))
+        self.assertIn("(a) /config shows the invalid toolPermission verbatim: no", text)
+        self.assertIn("(b) /config shows enableTerminalSandbox, which was left out: yes", text)
+        self.assertIn("verdict: parsed view", text)
+        self.assertNotIn("request-review", text)
+
+    def test_main_runs_the_probe_and_not_the_capture(self):
+        import scripts.probes.agy_capture as capture
+        out = io.StringIO()
+        with mock.patch.object(capture, "config_probe",
+                               return_value=self._probe("echo")) as probe, \
+                mock.patch.object(capture, "capture") as full, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(0, capture.main(["--config-probe"]))
+        probe.assert_called_once_with()
+        full.assert_not_called()
+        self.assertIn("verdict: raw echo", out.getvalue())
+
+
 class TestTheCaptureHook(unittest.TestCase):
     def _run(self, stdin, argv):
         import scripts.probes.agy_capture_hook as hook
