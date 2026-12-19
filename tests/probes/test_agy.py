@@ -1519,10 +1519,15 @@ class TestTheConfigProbe(unittest.TestCase):
                 "permissions": {"allow": [], "ask": [],
                                 "deny": ["command(*)", "panopticon_unknown(*)"]}}
 
-    def _fake(self, seen, shape):
+    def _fake(self, seen, shape, config_body=None, perm_body=None, rc=0, raise_on=None):
         def run(cmd, **kw):
             cmd = list(cmd)
             seen.append(cmd)
+            if "-p" in cmd:
+                self.timeouts.append(kw.get("timeout"))
+                if raise_on and cmd[cmd.index("-p") + 1] == raise_on:
+                    self.home = os.path.dirname(cmd[cmd.index("--gemini_dir") + 1])
+                    raise subprocess.TimeoutExpired("agy", 1)
             if "--version" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, stdout="1.6.0\n", stderr="")
             gemini = cmd[cmd.index("--gemini_dir") + 1]
@@ -1533,6 +1538,10 @@ class TestTheConfigProbe(unittest.TestCase):
             prompt = cmd[cmd.index("-p") + 1]
             if shape == "not json":
                 return subprocess.CompletedProcess(cmd, 0, stdout="toolPermission\tstrict", stderr="")
+            if prompt == "/config" and config_body is not None:
+                return subprocess.CompletedProcess(cmd, rc, stdout=config_body, stderr="")
+            if prompt == "/permissions" and perm_body is not None:
+                return subprocess.CompletedProcess(cmd, rc, stdout=perm_body, stderr="")
             if prompt == "/config":
                 if shape == "parsed":      # decoded and merged: invalid dropped, default shown
                     body = {"settings": {"toolPermission": "request-review", "agentMode": "",
@@ -1551,10 +1560,10 @@ class TestTheConfigProbe(unittest.TestCase):
             raise AssertionError("agy launched for %r" % prompt)
         return run
 
-    def _probe(self, shape):
+    def _probe(self, shape, **kw):
         import scripts.probes.agy_capture as capture
-        seen = []
-        result = capture.config_probe(runner=self._fake(seen, shape))
+        seen, self.timeouts = [], []
+        result = capture.config_probe(runner=self._fake(seen, shape, **kw))
         prompts = [cmd[cmd.index("-p") + 1] for cmd in seen if "-p" in cmd]
         self.assertEqual(["/config", "/permissions"], prompts)       # no turn, nothing else
         self.assertEqual(self.SETTINGS, self.written)
@@ -1562,7 +1571,8 @@ class TestTheConfigProbe(unittest.TestCase):
 
     def test_a_parsed_view(self):
         result = self._probe("parsed")
-        self.assertEqual({"a_toolPermission_shown": True, "a_invalid_value_shown_verbatim": False,
+        self.assertEqual({"probe_file_shown": True,
+                          "a_toolPermission_shown": True, "a_invalid_value_shown_verbatim": False,
                           "b_omitted_key_shown": True, "b_omitted_key_shows_default_false": True,
                           "c_real_rule_shown": True, "c_unknown_action_rule_shown": False},
                          result["answers"])
@@ -1574,6 +1584,73 @@ class TestTheConfigProbe(unittest.TestCase):
         self.assertFalse(result["answers"]["b_omitted_key_shown"])
         self.assertTrue(result["answers"]["c_unknown_action_rule_shown"])
         self.assertTrue(result["verdict"].startswith("raw echo"))
+
+    def test_another_settings_layer_cannot_pass_as_parsed(self):
+        # The seat's case: a /config that never read the probe's file, and failing exits.
+        other = json.dumps({"toolPermission": "strict", "enableTerminalSandbox": True})
+        for rc, said in ((1, "did not exit 0"), (0, "do not show the probe's own settings")):
+            with self.subTest(rc=rc):
+                result = self._probe("parsed", config_body=other, perm_body="{}", rc=rc)
+                self.assertTrue(result["verdict"].startswith("unclear: "))
+                self.assertIn(said, result["verdict"])
+                self.assertFalse(result["answers"]["probe_file_shown"])
+
+    def test_the_probe_file_needs_both_of_its_own_values(self):
+        perms = json.dumps({"deny": ["command(*)"]})
+        for name, config, permissions in (
+                ("access on, as build writes it", {"allowNonWorkspaceAccess": True,
+                                                   "enableTerminalSandbox": False}, perms),
+                ("no deny rule", {"allowNonWorkspaceAccess": False,
+                                  "enableTerminalSandbox": False}, json.dumps({"deny": []}))):
+            with self.subTest(name):
+                result = self._probe("parsed", config_body=json.dumps(config),
+                                     perm_body=permissions)
+                self.assertFalse(result["answers"]["probe_file_shown"])
+                self.assertTrue(result["verdict"].startswith("unclear"))
+
+    def test_signals_that_say_neither_are_unclear(self):
+        # (a) not verbatim, (b) not shown: neither a parsed view nor an echo.
+        config = json.dumps({"allowNonWorkspaceAccess": False, "toolPermission": "request-review"})
+        result = self._probe("parsed", config_body=config,
+                             perm_body=json.dumps({"deny": ["command(*)"]}))
+        self.assertEqual("unclear: the two signals disagree", result["verdict"])
+
+    def test_a_non_json_permissions_answer_alone_is_unclear(self):
+        result = self._probe("parsed", perm_body="deny\tcommand(*)")
+        self.assertEqual("unclear: an answer was not JSON", result["verdict"])
+
+    def test_every_toolpermission_value_is_read_and_a_true_default_is_not_false(self):
+        config = json.dumps({"allowNonWorkspaceAccess": False,
+                             "user": {"toolPermission": "strict"},
+                             "file": {"toolPermission": "panopticon-not-a-mode"},
+                             "enableTerminalSandbox": True})
+        answers = self._probe("parsed", config_body=config,
+                              perm_body=json.dumps({"deny": ["command(*)"]}))["answers"]
+        self.assertTrue(answers["a_invalid_value_shown_verbatim"])
+        self.assertTrue(answers["b_omitted_key_shown"])
+        self.assertFalse(answers["b_omitted_key_shows_default_false"])
+
+    def test_each_launch_has_the_probe_timeout(self):
+        import scripts.probes.agy_capture as capture
+        self._probe("parsed")
+        self.assertEqual([capture.agy_probe.PROBE_TIMEOUT] * 2, self.timeouts)
+
+    def test_a_failed_launch_still_removes_the_home(self):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._probe("parsed", raise_on="/config")
+        self.assertFalse(os.path.exists(self.home))
+
+    def test_main_says_a_missing_sign_in_and_lets_anything_else_raise(self):
+        import scripts.probes.agy_capture as capture
+        err = io.StringIO()
+        with mock.patch.object(capture, "config_probe",
+                               side_effect=agy_home.AgyAuthUnreachable("no sign-in")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(2, capture.main(["--config-probe"]))
+        self.assertIn("no sign-in", err.getvalue())
+        with mock.patch.object(capture, "config_probe", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                capture.main(["--config-probe"])
 
     def test_disagreeing_signals_are_unclear(self):
         self.assertTrue(self._probe("mixed")["verdict"].startswith("unclear: the two signals"))

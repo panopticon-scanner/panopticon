@@ -536,7 +536,12 @@ def config_probe(runner=None):
     modes = [v for k, v in pairs if k == "toolpermission"]
     omitted = [v for k, v in pairs if k == _key(PROBE_OMITTED)]
     rules = set().union(*_deny_lists(permissions)) if list(_deny_lists(permissions)) else set()
+    access = [v for k, v in pairs if k == "allownonworkspaceaccess"]
     result["answers"] = {
+        # Only the probe's own file sets these: `agy_home.build` writes non-workspace
+        # access on, and no other layer of a fresh --gemini_dir holds a deny rule.
+        "probe_file_shown": bool(access) and all(v is False for v in access)
+                            and PROBE_REAL_RULE in rules,
         "a_toolPermission_shown": bool(modes),
         "a_invalid_value_shown_verbatim": PROBE_INVALID_MODE in [str(v) for v in modes],
         "b_omitted_key_shown": bool(omitted),
@@ -544,16 +549,26 @@ def config_probe(runner=None):
         "c_real_rule_shown": PROBE_REAL_RULE in rules,
         "c_unknown_action_rule_shown": PROBE_UNKNOWN_RULE in rules,
     }
-    answers = result["answers"]
-    if not (result["config"]["json"] and result["permissions"]["json"]):
-        result["verdict"] = "unclear: an answer was not JSON"
-    elif answers["a_invalid_value_shown_verbatim"] and not answers["b_omitted_key_shown"]:
-        result["verdict"] = "raw echo: /config shows the file as written"
-    elif not answers["a_invalid_value_shown_verbatim"] and answers["b_omitted_key_shown"]:
-        result["verdict"] = "parsed view: /config shows what agy decoded and merged"
-    else:
-        result["verdict"] = "unclear: the two signals disagree"
+    result["verdict"] = probe_verdict(result)
     return result
+
+
+def probe_verdict(result):
+    """"parsed view" or "raw echo" only when both answers exit 0, are JSON, and show the
+    probe's OWN file; anything else is "unclear", with the reason."""
+    answers = result["answers"]
+    if result["config"]["returncode"] != 0 or result["permissions"]["returncode"] != 0:
+        return "unclear: /config or /permissions did not exit 0"
+    if not (result["config"]["json"] and result["permissions"]["json"]):
+        return "unclear: an answer was not JSON"
+    if not answers["probe_file_shown"]:
+        return "unclear: the answers do not show the probe's own settings file"
+    verbatim, shown = answers["a_invalid_value_shown_verbatim"], answers["b_omitted_key_shown"]
+    if verbatim and not shown:
+        return "raw echo: /config shows the file as written"
+    if not verbatim and shown:
+        return "parsed view: /config shows what agy decoded and merged"
+    return "unclear: the two signals disagree"
 
 
 def render_probe(result):
@@ -563,6 +578,7 @@ def render_probe(result):
                  result["permissions"]["returncode"],
                  "yes" if result["permissions"]["json"] else "no")]
     labels = {
+        "probe_file_shown": "the answers show the probe's own settings file",
         "a_toolPermission_shown": "(a) /config shows toolPermission at all",
         "a_invalid_value_shown_verbatim": "(a) /config shows the invalid toolPermission verbatim",
         "b_omitted_key_shown": "(b) /config shows enableTerminalSandbox, which was left out",
