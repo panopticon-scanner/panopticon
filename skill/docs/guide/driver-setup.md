@@ -153,8 +153,10 @@ files taken out before grouping, by cause (`exclude_paths:` with the glob that t
 discovery's own prunes, fixture corpora), so a stray exclude shows. Group patterns that now
 match nothing are reported as stale, and files the patterns of more than one group match are
 listed too (the first group wins). Two causes are not applicable and are never listed: binary
-files, because discovery has no binary filter, and `.gitignore`d files, because git leaves them
-out of the listing, so an ignored file never reaches discovery at all. It exits 0 when nothing is
+files, because discovery has no binary filter, and untracked `.gitignore`d files, because git
+leaves them out of its listing (`ls-files --cached --others --exclude-standard`), so they never
+reach discovery. A tracked file that `.gitignore` matches is still listed, and a target that is
+not a git checkout is walked. It exits 0 when nothing is
 ungrouped or stale, 1 on drift and 2 on a config or usage error, so CI or a pre-commit hook can
 run it; `--json` is the machine form.
 

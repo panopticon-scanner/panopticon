@@ -180,10 +180,12 @@ def append_entries(text, additions):
         g0, g1 = _groups_block(lines)
         path = gid.split(":", 1)
         start, end, indent = _child(lines, g0 + 1, g1, 0, path[0], "group")
+        _plain_key(lines[start], path[0])
         body = expected["groups"].get(path[0])
         if len(path) == 2:
             start, end, indent = _child(lines, start + 1, end, indent, path[1],
                                         "subgroup of `%s`:" % path[0])
+            _plain_key(lines[start], gid)
             body = (body or {}).get(path[1])
         if not isinstance(body, dict):
             raise EditRefused("%s is not a group body the edit can extend" % gid)
@@ -218,7 +220,51 @@ def append_entries(text, additions):
     result = "".join(lines)
     if not text.endswith(("\n", "\r")):
         result = result[:-len(newline)] if result.endswith(newline) else result
-    if _load(result) != expected:
-        raise EditRefused("the edited text does not load as the old document plus "
-                          "the new entries; nothing was written")
+    _same_but_for(text, result, additions)
     return result
+
+
+def _plain_key(line, gid):
+    """Refuse a group whose key line carries anything after the colon: an
+    anchor (`Api: &b`) is a body other groups may alias, and appending to it
+    would widen them too (#3968 review)."""
+    if not _rest_is_empty(_key_of(line)[2]):
+        raise EditRefused("group `%s` is anchored or written inline; editing it "
+                          "could change every group that aliases it" % gid)
+
+
+def _leaves(doc):
+    """`{(top, sub or None): body}` for every leaf group in a loaded document."""
+    from scripts import groups_schema
+    out = {}
+    for name, body in (doc.get("groups") or {}).items():
+        if groups_schema.is_leaf_body(body):
+            out[(name, None)] = body
+        else:
+            for sub, leaf in body.items():
+                out[(name, sub)] = leaf
+    return out
+
+
+def _same_but_for(text, result, additions):
+    """The backstop: `result` must load as `text` with exactly `additions`
+    appended. Leaf by leaf, each from its own copy, so an edit that reaches a
+    second group through a YAML alias or merge key shows up as a change to a
+    group nobody asked to edit."""
+    old, new = _load(text), _load(result)
+    if not isinstance(new, dict) or {k: v for k, v in new.items() if k != "groups"} \
+            != {k: v for k, v in old.items() if k != "groups"}:
+        raise EditRefused("the edit changed something outside `groups:`")
+    before, after = _leaves(old), _leaves(new)
+    if before.keys() != after.keys():
+        raise EditRefused("the edit changed which groups exist")
+    for key, body in before.items():
+        want = copy.deepcopy(body)
+        for (gid, field), entries in additions.items():
+            if tuple(gid.split(":", 1)) + ((None,) if ":" not in gid else ()) == key \
+                    and entries:
+                want[field] = list(want.get(field) or []) + list(entries)
+        if after[key] != want:
+            raise EditRefused("the edited text does not load as the old document plus "
+                              "the new entries (group %s); nothing was written"
+                              % ":".join(k for k in key if k))

@@ -439,3 +439,137 @@ class TestTestShapedFiles:
             "      - src/api/__tests__/two.test.js\n")
         rc, report = _json(repo, capsys)
         assert rc == 0 and report["ungrouped"] == []
+
+
+class TestReviewRound1:
+    """#3968 seat review: the anchored-body MEDIUM and the guards it found unpinned."""
+
+    @pytest.mark.parametrize("api", [
+        "  Api: &b\n    match:\n    - src/api/a.py\n    - src/api/b.py\n",
+        "  Api: &b {match: [src/api/a.py, src/api/b.py]}\n",
+    ])
+    @pytest.mark.parametrize("alias", ["  Web2: *b\n", "  Web2:\n    <<: *b\n"])
+    def test_an_anchored_group_is_not_edited(self, tmp_path, capsys, api, alias):
+        config = CONFIG.replace(
+            "  Api:\n    # api comment, kept\n    match:\n    - src/api/a.py\n"
+            "    - src/api/b.py\n", api + alias)
+        repo = _repo(tmp_path, {"src/api/new.py": ""}, config=config)
+        before = _config(repo)
+        rc, _out, err = _run([repo, "--auto-update"], capsys)
+        assert rc == 2 and "anchored" in err
+        assert _config(repo) == before
+
+    @pytest.mark.parametrize("alias", ["  B: *b\n", "  B:\n    <<: *b\n"])
+    def test_the_backstop_refuses_a_change_that_reaches_another_group(
+            self, monkeypatch, alias):
+        monkeypatch.setattr(config_edit, "_plain_key", lambda line, gid: None)
+        text = "groups:\n  A: &b\n    match:\n    - a\n" + alias
+        with pytest.raises(config_edit.EditRefused, match="group B"):
+            config_edit.append_entries(text, {("A", "match"): ["c"]})
+
+    def test_the_backstop_compares_subgroups_one_by_one(self, monkeypatch):
+        monkeypatch.setattr(config_edit, "_plain_key", lambda line, gid: None)
+        text = "groups:\n  P:\n    X: &s\n      match:\n      - a\n    Y: *s\n"
+        with pytest.raises(config_edit.EditRefused, match="group P:Y"):
+            config_edit.append_entries(text, {("P:X", "match"): ["c"]})
+
+    def test_a_group_mode_survives_the_umask(self, tmp_path, capsys):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        os.chmod(os.path.join(repo, "panopticon.yml"), 0o664)
+        old = os.umask(0o022)
+        try:
+            assert _run([repo, "--auto-update"], capsys)[0] == 0
+        finally:
+            os.umask(old)
+        assert os.stat(os.path.join(repo, "panopticon.yml")).st_mode & 0o777 == 0o664
+
+    def test_eof_at_the_first_prompt_quits_and_writes_nothing(self, tmp_path):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        before = _config(repo)
+        out = io.StringIO()
+        assert config_check.update(repo, read=_feed(), out=out) == 1
+        assert "quit: nothing written" in out.getvalue() and _config(repo) == before
+
+    def test_eof_at_the_confirm_writes_nothing(self, tmp_path):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        before = _config(repo)
+        out = io.StringIO()
+        assert config_check.update(repo, read=_feed("a"), out=out) == 1
+        assert "nothing written" in out.getvalue() and _config(repo) == before
+
+    def test_crlf_line_endings_are_kept(self, tmp_path, capsys):
+        repo = _repo(tmp_path, {"src/api/new.py": ""}, config=CONFIG.replace("\n", "\r\n"))
+        assert _run([repo, "--auto-update"], capsys)[0] == 0
+        with open(os.path.join(repo, "panopticon.yml"), "rb") as fh:
+            data = fh.read()
+        assert b"    - src/api/b.py\r\n    - src/api/*\r\n" in data
+        # The fixture's own `version: 1` line is LF; every other line stays CRLF.
+        assert b"\n" not in data.removeprefix(b"version: 1\n").replace(b"\r\n", b"")
+
+    def test_a_leftover_staging_file_is_refused_and_kept(self, tmp_path):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        _report, _code, s = config_check.check(repo)
+        old, new = config_check.plan_edit(s, {"src/api/new.py": "Api"})
+        with open(s["config"] + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write("mine\n")
+        with pytest.raises(config_edit.EditRefused, match=r"\.tmp exists"):
+            config_check.write_config(repo, s["config"], old, new)
+        assert _config(repo) == old
+        with open(s["config"] + ".tmp", encoding="utf-8") as fh:
+            assert fh.read() == "mine\n"
+
+    def test_a_config_turned_symlink_after_planning_is_refused(self, tmp_path):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        _report, _code, s = config_check.check(repo)
+        old, new = config_check.plan_edit(s, {"src/api/new.py": "Api"})
+        real = os.path.join(repo, "real.yml")
+        os.rename(s["config"], real)
+        os.symlink("real.yml", s["config"])
+        with pytest.raises(config_edit.EditRefused, match="symlink"):
+            config_check.write_config(repo, s["config"], old, new)
+        assert os.path.islink(s["config"])
+        with open(real, encoding="utf-8") as fh:
+            assert fh.read() == old
+
+    def test_prove_refuses_a_group_over_the_entry_cap(self, tmp_path):
+        from scripts import setup_proposal
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        _report, _code, s = config_check.check(repo)
+        many = "".join("    - src/api/x%d.py\n" % i
+                       for i in range(setup_proposal._MAX_GROUP_ENTRIES))
+        text = _config(repo).replace("    - src/api/b.py\n",
+                                     "    - src/api/b.py\n    - src/api/new.py\n" + many)
+        with pytest.raises(config_edit.EditRefused, match="too many match entries"):
+            config_check._prove(s, {"src/api/new.py": "Api"}, text)
+
+    def test_prove_refuses_an_exclude_paths_error(self, tmp_path):
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        _report, _code, s = config_check.check(repo)
+        text = _config(repo).replace(
+            "    - src/api/b.py\n", "    - src/api/b.py\n    - src/api/new.py\n"
+        ).replace("- docs/**\n", "- docs/**\n- ''\n")
+        with pytest.raises(config_edit.EditRefused, match="exclude_paths"):
+            config_check._prove(s, {"src/api/new.py": "Api"}, text)
+
+    def test_an_item_continued_onto_the_next_line_is_appended_after(self):
+        text = "groups:\n  A:\n    match:\n    - a\n      b\n  B:\n    match:\n    - z\n"
+        new = config_edit.append_entries(text, {("A", "match"): ["c"]})
+        assert new == text.replace("      b\n", "      b\n    - c\n")
+        assert yaml.safe_load(new)["groups"]["A"]["match"] == ["a b", "c"]
+
+    def test_a_duplicated_group_key_is_refused(self):
+        text = "groups:\n  A:\n    match:\n    - a\n  A:\n    match:\n    - b\n"
+        with pytest.raises(config_edit.EditRefused, match="appears twice"):
+            config_edit.append_entries(text, {("A", "match"): ["c"]})
+
+    def test_a_second_config_name_appearing_after_planning_is_refused(self, tmp_path):
+        # The resolver still answers with the same path, so only its disclosure
+        # ("both ... present") stops the write.
+        repo = _repo(tmp_path, {"src/api/new.py": ""})
+        _report, _code, s = config_check.check(repo)
+        old, new = config_check.plan_edit(s, {"src/api/new.py": "Api"})
+        with open(os.path.join(repo, ".panopticon.yml"), "w", encoding="utf-8") as fh:
+            fh.write("version: 1\n")
+        with pytest.raises(config_edit.EditRefused, match="both"):
+            config_check.write_config(repo, s["config"], old, new)
+        assert _config(repo) == old

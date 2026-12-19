@@ -12,7 +12,7 @@
   a final confirm; `--auto-update` (with `--dry-run`) applies only single-winner suggestions.
   Both append narrow `match:` entries in the file's text, so comments and order survive. A test
   file is suggested by the Tests sweep's path affinity and goes, exact, to the group's `tests:`.
-  Binary and `.gitignore`d files are not applicable: discovery never sees them. Each
+  Binary files and untracked `.gitignore`d files are not applicable: discovery never sees them. Each
   edit must validate and move only the assigned files, or nothing is written.
 
 - **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured

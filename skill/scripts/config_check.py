@@ -380,6 +380,14 @@ def write_config(repo, path, old, new):
         raise config_edit.EditRefused("%s.tmp exists; move it out of the way" % path)
     mode = stat.S_IMODE(os.stat(path).st_mode)
     safe_write.atomic_write(path, new.encode("utf-8"), mode=mode)
+    # The staging file was created through the umask (0o664 came back 0o644
+    # under umask 022): set the mode on the published inode itself, through a
+    # descriptor that refuses a symlink.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def diff(path, old, new):
