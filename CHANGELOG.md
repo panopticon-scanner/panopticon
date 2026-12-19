@@ -10,7 +10,9 @@
   nothing, and files more than one group matches. Exit 0 clean, 1 drift, 2 a config or usage
   error; `--json` for machines. `--update` assigns ungrouped files one at a time with a diff and
   a final confirm; `--auto-update` (with `--dry-run`) applies only single-winner suggestions.
-  Both append narrow `match:` entries in the file's text, so comments and order survive. Each
+  Both append narrow `match:` entries in the file's text, so comments and order survive. A test
+  file is suggested by the Tests sweep's path affinity and goes, exact, to the group's `tests:`.
+  Binary and `.gitignore`d files are not applicable: discovery never sees them. Each
   edit must validate and move only the assigned files, or nothing is written.
 
 - **The #3961 pin, two review follow-ups.** The 15,000-character enum limit is now measured

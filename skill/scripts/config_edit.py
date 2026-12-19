@@ -4,9 +4,10 @@ PyYAML cannot round-trip a document's comments, so `config-check` never dumps
 one. It inserts `- <entry>` lines after the last item of a group's block-style
 list, at that list's own indentation, and then proves the edit: the new text
 must load to exactly the old document with those entries appended, and nothing
-else. Anything this cannot place that way -- a flow-style or aliased list, a
-group with no such list, the legacy list form of `groups:` -- is refused by
-name and nothing is written. Existing patterns are never touched.
+else. A leaf with no `tests:` list gets one after its last line; anything else
+this cannot place that way -- a flow-style or aliased list, a group with no
+`match:` list, the legacy list form of `groups:` -- is refused by name and
+nothing is written. Existing patterns are never touched.
 """
 import copy
 import re
@@ -138,6 +139,21 @@ def _item_text(entry):
     return dumped[2:].rstrip("\n")
 
 
+def _body_end(lines, start, end, gid):
+    """(index after the last non-blank, non-comment line of the group body
+    whose key is `lines[start]`, the indentation of that body's keys)."""
+    last, key_indent = None, None
+    for i in range(start + 1, end):
+        if _quiet(lines[i]):
+            continue
+        if key_indent is None:
+            key_indent = _indent(lines[i])
+        last = i
+    if last is None or key_indent is None:
+        raise EditRefused("%s has an empty body" % gid)
+    return last + 1, key_indent
+
+
 def append_entries(text, additions):
     """`text` with each `additions[(group id, field)]` list appended.
 
@@ -155,7 +171,10 @@ def append_entries(text, additions):
         lines[-1] += newline
     inserts = []
     expected = copy.deepcopy(before)
-    for (gid, field), entries in additions.items():
+    # `match:` before `tests:`, so a new `tests:` that lands where a group's
+    # `match:` list ends goes after the items appended to that list.
+    for (gid, field), entries in sorted(additions.items(),
+                                        key=lambda kv: kv[0][1] != "match"):
         if not entries:
             continue
         g0, g1 = _groups_block(lines)
@@ -166,22 +185,36 @@ def append_entries(text, additions):
             start, end, indent = _child(lines, start + 1, end, indent, path[1],
                                         "subgroup of `%s`:" % path[0])
             body = (body or {}).get(path[1])
+        if not isinstance(body, dict):
+            raise EditRefused("%s is not a group body the edit can extend" % gid)
+        items = "".join("- " + _item_text(e) + newline for e in entries)
+        if field == "tests" and field not in body:
+            # A leaf with no `tests:` gets one, after its last line, at its
+            # keys' indentation (#3967: a test file goes to `tests:`).
+            at, key_indent = _body_end(lines, start, end, gid)
+            pad = " " * key_indent
+            inserts.append((at, pad + "tests:" + newline + "".join(
+                pad + "  " + ln for ln in items.splitlines(keepends=True))))
+            body[field] = list(entries)
+            continue
         f_line, f_end, f_indent = _child(lines, start + 1, end, indent, field,
                                          "`%s` field of %s" % (field, gid))
         if not _rest_is_empty(_key_of(lines[f_line])[2]):
             raise EditRefused("`%s:` of %s is written inline (flow style or an alias)"
                               % (field, gid))
         at, item_indent = _list_end(lines, f_line, f_end, f_indent, field)
-        new = "".join(" " * item_indent + "- " + _item_text(e) + newline
-                      for e in entries)
-        inserts.append((at, new))
-        if not isinstance(body, dict) or not isinstance(body.get(field), list):
+        inserts.append((at, "".join(" " * item_indent + ln
+                                    for ln in items.splitlines(keepends=True))))
+        if not isinstance(body.get(field), list):
             raise EditRefused("%s has no `%s:` list" % (gid, field))
         body[field].extend(entries)
-    if len({at for at, _ in inserts}) != len(inserts):
-        raise EditRefused("two edits land on the same line")
-    for at, new in sorted(inserts, reverse=True):
-        lines.insert(at, new)
+    # Two edits may land on one line (a new `tests:` right after a `match:`
+    # that ends the body): they go in the order they were planned.
+    joined: dict[int, str] = {}
+    for at, new in inserts:
+        joined[at] = joined.get(at, "") + new
+    for at in sorted(joined, reverse=True):
+        lines.insert(at, joined[at])
     result = "".join(lines)
     if not text.endswith(("\n", "\r")):
         result = result[:-len(newline)] if result.endswith(newline) else result

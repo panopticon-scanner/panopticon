@@ -145,12 +145,16 @@ and a file no group claims is reviewed in `Ungrouped_N`, without its group's con
 `python3 skill/scripts/driver.py config-check .` checks the committed config against the tree
 without a run, a host or a model. It lists the files no group claims, each with a suggested
 group and the reason (the group holding most of its directory's siblings, or of the nearest
-ancestor directory's files; a tie, or a new top-level directory, gets none). It also lists the
+ancestor directory's files; a tie, or a new top-level directory, gets none). A test file (one
+the Tests sweep's own globs match) follows the sweep's rule instead: the group whose `match:`
+shares the deepest directory with it, at least two levels, and again a tie gets none. It also
+lists the
 files taken out before grouping, by cause (`exclude_paths:` with the glob that took each one,
 discovery's own prunes, fixture corpora), so a stray exclude shows. Group patterns that now
 match nothing are reported as stale, and files the patterns of more than one group match are
-listed too (the first group wins). Discovery has no binary-file filter, and git leaves
-`.gitignore`d files out of its listing, so neither is listed. It exits 0 when nothing is
+listed too (the first group wins). Two causes are not applicable and are never listed: binary
+files, because discovery has no binary filter, and `.gitignore`d files, because git leaves them
+out of the listing, so an ignored file never reaches discovery at all. It exits 0 when nothing is
 ungrouped or stale, 1 on drift and 2 on a config or usage error, so CI or a pre-commit hook can
 run it; `--json` is the machine form.
 
@@ -160,9 +164,11 @@ final `y`. `--auto-update` applies only the suggestions with a single clear winn
 it assigned and what it left, and exits 1 while anything is left; `--dry-run` shows the diff and
 writes nothing. Neither creates or renames a group or touches an existing pattern. Each appends
 the exact path, or `dir/*` when every file directly in that directory belongs to the group, to
-the group's `match:` list. The edit is made in the file's text, so comments and order survive.
-A list it cannot append to that way (flow style, an alias) is refused, and nothing is written.
-The result must validate like any committed config and move only the files assigned.
+the group's `match:` list. A test file is always its exact path, in the group's `tests:` list,
+which is added after the group's last line if it has none. The edit is made in the file's
+text, so comments and order survive. A list it cannot append to that way (flow style, an alias)
+is refused, and nothing is written. The result must validate like any committed config and move
+only the files assigned.
 
 A repo with no capability vocabulary falls back to a flat top-dir seed + a readiness gate and
 completes without a checkpoint. `driver setup --reset` clears the setup artifacts (brief, spine,

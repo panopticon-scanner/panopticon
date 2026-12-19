@@ -347,10 +347,18 @@ class TestEditor:
         with pytest.raises(config_edit.EditRefused):
             config_edit.append_entries(text, {("A", "match"): ["b"]})
 
-    def test_a_group_without_the_list_is_refused(self):
-        text = "groups:\n  A:\n    match:\n      - a\n"
+    def test_a_group_without_a_match_list_is_refused(self):
+        text = "groups:\n  A:\n    tests:\n      - t\n"
         with pytest.raises(config_edit.EditRefused):
-            config_edit.append_entries(text, {("A", "tests"): ["b"]})
+            config_edit.append_entries(text, {("A", "match"): ["b"]})
+
+    def test_a_group_without_a_tests_list_gets_one_after_its_last_line(self):
+        text = ("groups:\n  A:\n    match:\n    - a\n    # trailing\n"
+                "  # B's comment\n  B:\n    match:\n    - b\n")
+        new = config_edit.append_entries(text, {("A", "match"): ["c"],
+                                                ("A", "tests"): ["t/x.py"]})
+        assert new == text.replace("    - a\n", "    - a\n    - c\n    tests:\n"
+                                   "      - t/x.py\n")
 
 
 class TestProof:
@@ -390,3 +398,44 @@ class TestProof:
         with pytest.raises(config_edit.EditRefused, match="does not load"):
             config_edit.append_entries("groups:\n  A:\n    match:\n      - a\n",
                                        {("A", "match"): ["b"]})
+
+
+TESTS_OWNED = CONFIG.replace("exclude_paths:", "  Tests:\n    match:\n    - tests/**\nexclude_paths:")
+
+
+class TestTestShapedFiles:
+    """#3967 ruling: a test-shaped file follows the sweep's path affinity and
+    is written, exact, to the group's `tests:` list."""
+
+    def _repo(self, tmp_path, files):
+        return _repo(tmp_path, dict({"tests/test_a.py": ""}, **files), config=TESTS_OWNED)
+
+    def test_it_is_suggested_by_path_affinity(self, tmp_path, capsys):
+        repo = self._repo(tmp_path, {"src/api/__tests__/new.test.js": ""})
+        rc, report = _json(repo, capsys)
+        assert rc == 1
+        assert report["ungrouped"] == [{
+            "path": "src/api/__tests__/new.test.js", "suggested_group": "Api",
+            "reason": "a test file sharing 2 directories with Api's `match:`"}]
+
+    def test_a_tie_on_affinity_is_no_suggestion(self):
+        catalog = {"A": {"match": ["src/x/a.py"]}, "B": {"match": ["src/x/b.py"]}}
+        gid, reason = config_check.suggest_group("src/x/__tests__/t.js", {}, catalog)
+        assert gid is None and "tied" in reason
+
+    def test_siblings_do_not_decide_for_a_test_file(self):
+        catalog = {"A": {"match": ["src/x/a.py"]}, "B": {"match": ["lib/**"]}}
+        owner = {"src/x/__tests__/one.js": "B", "src/x/__tests__/two.js": "B"}
+        assert config_check.suggest_group("src/x/__tests__/t.js", owner, catalog)[0] == "A"
+
+    def test_auto_update_writes_the_exact_path_to_tests(self, tmp_path, capsys):
+        repo = self._repo(tmp_path, {"src/api/__tests__/new.test.js": "",
+                                     "src/api/__tests__/two.test.js": ""})
+        before = _config(repo)
+        assert _run([repo, "--auto-update"], capsys)[0] == 0
+        assert _config(repo) == before.replace(
+            "    - src/api/b.py\n",
+            "    - src/api/b.py\n    tests:\n      - src/api/__tests__/new.test.js\n"
+            "      - src/api/__tests__/two.test.js\n")
+        rc, report = _json(repo, capsys)
+        assert rc == 0 and report["ungrouped"] == []

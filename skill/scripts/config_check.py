@@ -154,7 +154,13 @@ def suggest_group(path, owner, catalog):
     is no suggestion. Only committed groups are candidates: Commons, the Tests
     sweep and the Ungrouped sink are machine-minted. A smarter rule replaces
     this function and nothing else.
+
+    A test-shaped file (the Tests sweep's own seed globs) follows the
+    project's tests rule instead: the sweep's path affinity
+    (`_test_affinity`), and it is written to the group's `tests:` list.
     """
+    if test_shaped(path):
+        return _test_affinity(path, catalog)
     committed = {f: g for f, g in owner.items() if g in catalog}
     d = _dir(path)
     level = d
@@ -177,6 +183,34 @@ def suggest_group(path, owner, catalog):
             return gid, "%d of %d %s are in %s" % (n, len(pool), where, gid)
         level = _dir(level)
     return None, "no grouped file shares a directory with it"
+
+
+def test_shaped(path):
+    """True when the Tests sweep would take `path`: its seed globs match."""
+    seeds = (discovery.tests_catalog().get(discovery.TESTS_GROUP) or {}).get("match") or []
+    return discovery_catalog.match_patterns(path, seeds)
+
+
+def _test_affinity(path, catalog):
+    """The sweep's path-affinity rule for one test file (5.2 §4.5): the group
+    whose literal `match:` prefix shares the deepest directory with it (two
+    segments at least -- one shared top-level directory says nothing), never a
+    group whose own `match:` negates it. `tests_axis.attach_by_affinity`
+    breaks a tie alphabetically; a suggestion does not guess, so a tie here
+    is none."""
+    from scripts import tests_axis
+    homes = discovery.vertical_homes(catalog)
+    depth = {gid: max(tests_axis.shared_dir_depth(path, p) for p in prefixes)
+             for gid, prefixes in homes.items()
+             if not discovery.negated_by_own_match(path, catalog[gid])}
+    best = max(depth.values(), default=0)
+    if best < 2:
+        return None, "a test file, and no group's `match:` shares two directories with it"
+    top = sorted(g for g, n in depth.items() if n == best)
+    if len(top) > 1:
+        return None, "a test file, tied on directory affinity: %s" % ", ".join(top)
+    return top[0], ("a test file sharing %d directories with %s's `match:`"
+                    % (best, top[0]))
 
 
 def check(repo):
@@ -236,9 +270,10 @@ def render(report, out=None):
 
 # ---- assigning ungrouped files to existing groups (--update / --auto-update) ----
 
-def _field_for(path, body):
-    """Which list of the group takes the file. `match:`, always, for now."""
-    return "match"
+def _field_for(path):
+    """Which list of the group takes the file: a test-shaped file goes to
+    `tests:` (#3967 ruling), everything else to `match:`."""
+    return "tests" if test_shaped(path) else "match"
 
 
 def _quietly(fn, *args):
@@ -264,8 +299,10 @@ def _additions(s, assign, globs=True):
         here = [f for f in s["files"] if _dir(f) == d]
         whole = globs and d and all(
             assign.get(f) == gid or s["owner"].get(f) == gid for f in here)
-        key_of = {f: (gid, _field_for(f, s["catalog"][gid])) for f in fs}
-        if whole and len({k for k in key_of.values()}) == 1:
+        key_of = {f: (gid, _field_for(f)) for f in fs}
+        # `tests:` takes exact paths only: a literal `tests:` path always
+        # credits, a wildcard one is scoped and may not.
+        if whole and {k[1] for k in key_of.values()} == {"match"}:
             out.setdefault(key_of[fs[0]], []).append(d + "/*")
         else:
             for f in fs:
