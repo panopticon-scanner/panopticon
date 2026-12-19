@@ -1426,12 +1426,14 @@ class TestTheCaptureHelper(unittest.TestCase):
     def test_the_settings_check_is_not_fooled(self):
         import scripts.probes.agy_capture as capture
         rules = list(capture.DENY_RULES)
-        good = {"toolPermission": "strict", "agentMode": "", "allowNonWorkspaceAccess": False}
+        good = {"toolPermission": "strict", "agentMode": "", "allowNonWorkspaceAccess": False,
+                "queuedMessages": "queue"}
         good_permissions = json.dumps({"deny": rules})
         self.assertEqual([], capture.settings_unread(json.dumps(good), good_permissions))
         rows = {"settings": [{"name": "toolPermission", "value": "strict"},
                              {"name": "agentMode", "value": ""},
-                             {"key": "allowNonWorkspaceAccess", "value": False}]}
+                             {"key": "allowNonWorkspaceAccess", "value": False},
+                             {"name": "queuedMessages", "value": "send-immediately"}]}
         self.assertEqual([], capture.settings_unread(json.dumps(rows), good_permissions))
         self.assertEqual([], capture.settings_unread(
             json.dumps(good), json.dumps({"user": {"deny": rules}, "effective": {"deny": rules}})))
@@ -1442,6 +1444,14 @@ class TestTheCaptureHelper(unittest.TestCase):
                  {}, "shows the invalid queuedMessages verbatim"),
                 ("a raw echo with the rules", dict(good, queuedMessages="panopticon-not-a-mode"),
                  {"deny": rules}, "settings agy parsed"),
+                ("queuedMessages missing", {k: v for k, v in good.items()
+                                            if k != "queuedMessages"},
+                 {"deny": rules}, "does not show queuedMessages at all"),
+                ("queuedMessages some other value", dict(good, queuedMessages="garbage"),
+                 {"deny": rules}, "shows queuedMessages as 'garbage', not queue or send-immediately"),
+                ("one occurrence valid, one not",
+                 {"user": dict(good), "effective": {"queuedMessages": "garbage"}},
+                 {"deny": rules}, "not queue or send-immediately"),
                 ("an effective layer that overrides the user one",
                  {"user": good, "effective": {"toolPermission": "default", "agentMode": "auto",
                                               "allowNonWorkspaceAccess": True}},

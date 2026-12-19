@@ -286,11 +286,11 @@ documented action. It stops before the turn unless the armed hook answers its se
 agy's turn-free `/hooks`, `/config` and `/permissions` show the hook and those settings, and it ends
 with a post-check that its workspace is unchanged and the turn loaded the hook. On agy 1.6.1,
 `/config` reports the settings agy parsed, not the file as written (the owner's `--config-probe`);
-each capture checks this again with one harmless setting given an invalid value, which must come
-back normalised. `/permissions` lists a rule as written, even one with an unknown action, so a
-rule it lists is not proof agy understands it: the capture's deny rules name documented actions
-only. The capture records the exact agy release it ran on, from which a series' patch floor is
-set.
+each capture checks this again with one harmless setting given an invalid value, which `/config`
+must show, with a valid value; missing, verbatim or anything else stops the capture before the
+turn. `/permissions` lists a rule as written, even one with an unknown action, so a rule it lists
+is not proof agy understands it: the capture's deny rules name documented actions only. The
+capture records the exact agy release it ran on, from which a series' patch floor is set.
 On agy 1.5.25 and later, a user `PreToolUse` hook that errors or times out fails open (agy's
 CHANGELOG, 1.5.25): the guard hook answers every input it can read with a decision, and it is
 launched with a 30-second timeout.

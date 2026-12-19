@@ -34,8 +34,9 @@ What it does, in a fresh 0700 directory it removes afterwards:
    (CHANGELOG 1.1.11, 1.1.12): the armed command, run directly on a synthetic call, must
    print exactly the deny line and log it; `-p /hooks` must list the capture hook with
    matcher `*`; `-p /config` must show each scalar capture setting, every occurrence of
-   it agreeing, and must show `PARSED_PROOF_KEY` normalised, not as the invalid value the
-   file gives it (proof, each run, that /config reports what agy parsed: the owner's
+   it agreeing, and must show `PARSED_PROOF_KEY`, which the file gives an invalid value,
+   present and with every occurrence a valid value (proof, each run, that /config reports
+   what agy parsed, not the file: the owner's
    `--config-probe` on agy 1.6.1 found a parsed view); `-p /permissions` must list every
    rule under a `deny` key. /permissions lists a rule as given, even one with an unknown
    action (`--config-probe` (c)), so a listing is no proof agy understands a rule; the
@@ -97,14 +98,22 @@ RAW_MAX = 4000
 # its admin settings), each refused outright.
 DENY_RULES = ("command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
               "download_url(*)", "mcp(*)", "unsandboxed(*)")
-# The per-run "parsed, not echoed" proof: a harmless known key (`queuedMessages`, whose
-# values are `queue` and `send-immediately`, CHANGELOG 1.2.14) given an invalid value.
-# agy decodes each field on its own (1.5.30), so a /config that reports what agy parsed
-# shows it dropped or defaulted; one that echoes the file shows it verbatim, and the
-# capture stops. A key agy does not know proves nothing here: agy keeps unknown keys
+# The per-run "parsed, not echoed" proof: a known key given an invalid value, which a
+# /config that reports what agy parsed must show NORMALISED: present, and every
+# occurrence one of `PARSED_PROOF_VALID`. Missing, verbatim or any other value stops the
+# capture before the turn, and the stop says which. agy decodes each field on its own
+# (CHANGELOG 1.5.30); a key agy does not know proves nothing, as agy keeps unknown keys
 # (1.0.7, 1.5.32).
+#
+# Why `queuedMessages` is harmless here: it only decides what happens to a follow-up
+# message a person types while a turn runs -- `Queue` holds it until the turn ends, `Send
+# Immediately` hands it to the agent mid-turn (1.2.14, 1.2.16, 1.5.13). A headless `-p`
+# turn takes no typed follow-up message, so whatever agy makes of the value, the turn the
+# capture runs is the same. Its values are `queue` and `send-immediately` (1.2.14 shows
+# the latter as `"queuedMessages": "send-immediately"`).
 PARSED_PROOF_KEY = "queuedMessages"
 PARSED_PROOF_VALUE = "panopticon-not-a-mode"
+PARSED_PROOF_VALID = ("queue", "send-immediately")
 CAPTURE_SETTINGS = {"agentMode": "", "toolPermission": "strict",
                     "allowNonWorkspaceAccess": False, "enableTerminalSandbox": True,
                     "permissions": {"allow": [], "ask": [], "deny": list(DENY_RULES)},
@@ -321,18 +330,27 @@ def settings_unread(config_stdout, permissions_stdout):
     """What agy's own `-p /config` and `-p /permissions` answers (turn-free, CHANGELOG
     1.1.12) do NOT show of the capture settings: [] only when /config shows each of strict
     tool permission, the default agent mode and no non-workspace access, with EVERY
-    occurrence of that key agreeing (a layer that overrides it fails); /config does not
-    show `PARSED_PROOF_KEY` with the invalid value the file gives it (so it reports what
-    agy parsed, not the file); and /permissions lists every rule under a `deny` key. A
+    occurrence of that key agreeing (a layer that overrides it fails); /config shows
+    `PARSED_PROOF_KEY`, which the file gives an invalid value, normalised -- present, and
+    every occurrence a valid value -- (so it reports what agy parsed, not the file); and
+    /permissions lists every rule under a `deny` key. A
     key agy does not know is ignored silently, so a setting counts only once agy reports
     it; /permissions does not validate a rule's action, which is why `DENY_RULES` holds
     documented actions only."""
     config, permissions = _json(config_stdout), _json(permissions_stdout)
     pairs = list(_settings(config))
     missing = []
-    if any(k == _key(PARSED_PROOF_KEY) and str(v) == PARSED_PROOF_VALUE for k, v in pairs):
+    proof = [v for k, v in pairs if k == _key(PARSED_PROOF_KEY)]
+    if not proof:
+        missing.append("settings agy parsed (/config does not show %s at all, so the "
+                       "per-run proof cannot be made)" % PARSED_PROOF_KEY)
+    elif any(str(v) == PARSED_PROOF_VALUE for v in proof):
         missing.append("settings agy parsed (/config shows the invalid %s verbatim)"
                        % PARSED_PROOF_KEY)
+    elif not all(str(v).lower() in PARSED_PROOF_VALID for v in proof):
+        missing.append("settings agy parsed (/config shows %s as %s, not %s)" % (
+            PARSED_PROOF_KEY, ", ".join(repr(str(v)[:40]) for v in proof[:3]),
+            " or ".join(PARSED_PROOF_VALID)))
     for said, name, holds in _SCALARS:
         values = [v for k, v in pairs if k == name]
         if not values or not all(holds(v) for v in values):
