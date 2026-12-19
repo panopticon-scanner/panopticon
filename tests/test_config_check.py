@@ -473,6 +473,15 @@ class TestReviewRound1:
         with pytest.raises(config_edit.EditRefused, match="group P:Y"):
             config_edit.append_entries(text, {("P:X", "match"): ["c"]})
 
+    @pytest.mark.parametrize("alias", ["    Public: *a\n", "    Public:\n      <<: *a\n"])
+    def test_an_anchored_subgroup_is_refused_at_its_key_line(self, alias):
+        # The subgroup-level `_plain_key`, not the backstop: the message names
+        # the anchor, which the backstop's own refusal does not.
+        text = ("groups:\n  UI:\n    Admin: &a\n      match:\n      - ui/admin/**\n"
+                + alias)
+        with pytest.raises(config_edit.EditRefused, match="group `UI:Admin` is anchored"):
+            config_edit.append_entries(text, {("UI:Admin", "match"): ["ui/x.py"]})
+
     def test_a_group_mode_survives_the_umask(self, tmp_path, capsys):
         repo = _repo(tmp_path, {"src/api/new.py": ""})
         os.chmod(os.path.join(repo, "panopticon.yml"), 0o664)
