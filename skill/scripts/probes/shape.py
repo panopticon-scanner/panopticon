@@ -35,6 +35,7 @@ before the flag did -- a reply in fenced JSON, which the persist layer has
 always validated against the role's receipt schema.
 """
 import os
+import re
 import time
 
 import scripts.hosts as hosts
@@ -124,18 +125,41 @@ def _schema_refusal(host_error, depth=0):
 
 # #3972: the CLI's OWN refusal of the schema on its argv, before any provider sees it.
 # agy 1.6.1 checks `--json-schema` against a metaschema and exits 1 in ~70 ms with
-# `Error: invalid --json-schema: ...` on stderr and no JSON envelope. Lower-cased
-# substrings, read within the first `_CLI_REFUSAL_SCAN` characters of a text.
-CLI_SCHEMA_REFUSALS = ("invalid --json-schema",)
+# `Error: invalid --json-schema: ...` on stderr and no JSON envelope.
+#
+# Provenance, not a phrase: a refusal counts only as the START of a line of the CLI's
+# own stderr (optionally after `Error:`/`error:`), case-blind, within the first
+# `_CLI_REFUSAL_SCAN` characters. A reply, an agent's quotation or an earlier
+# diagnostic that merely mentions the phrase is not the CLI refusing this launch.
+_CLI_REFUSAL_LINE = re.compile(r"^\s*(?:error:\s*)?invalid --json-schema\b", re.IGNORECASE)
 _CLI_REFUSAL_SCAN = 4096
 
 
 def _cli_schema_refusal(text):
-    """Whether `text` (stderr, an error line) is a CLI refusing its schema flag."""
+    """Whether a line of `text` (the CLI's stderr) begins with its schema-flag refusal."""
     if not isinstance(text, str):
         return False
-    head = text[:_CLI_REFUSAL_SCAN].lower()
-    return any(marker in head for marker in CLI_SCHEMA_REFUSALS)
+    return any(_CLI_REFUSAL_LINE.match(line)
+               for line in text[:_CLI_REFUSAL_SCAN].splitlines())
+
+
+def _cli_stderr(result):
+    """The one source that holds the CLI's own stderr, per family, or None.
+
+    - agy and codex copy a no-envelope launch's WHOLE stderr into `host_error` and say
+      so (`host_error_from_stderr`): that copy is authoritative, being the full text.
+    - Every other family keeps only `stderr`, its first `STDERR_HEAD` characters.
+    - Never `error`: a family builds it from the agent's reply (claude quotes its first
+      200 characters) or from its own diagnostics, either of which can quote the phrase.
+    Only for a launch with no reply and no structured error event: one that printed an
+    envelope parsed its argv."""
+    if getattr(result, "text", None):
+        return None
+    if getattr(result, "host_error_from_stderr", False):
+        return getattr(result, "host_error", None)
+    if getattr(result, "host_error", None) is not None:
+        return None                     # a structured error event: an envelope
+    return getattr(result, "stderr", None)
 
 
 def _verdict(state, detail):
@@ -291,14 +315,6 @@ def prove(host, runner, entry, env):
             hosts.SHAPE_REFUTED,
             "one `%s` launch was refused by the provider for its schema (%s) after %d ms: %s"
             % (PROBE_ENTRY_ID, SCHEMA_REFUSAL_CODE, duration_ms, error))
-    if any(_cli_schema_refusal(getattr(result, name, None))
-           for name in ("error", "stderr", "host_error")):
-        # #3972: the CLI itself refused the schema on its argv: that IS the argv shape
-        # refuted, however long it took and whatever envelope it did or did not print.
-        return _verdict(
-            hosts.SHAPE_REFUTED,
-            "one `%s` launch: the CLI refused the schema on its argv after %d ms: %s"
-            % (PROBE_ENTRY_ID, duration_ms, error))
     if getattr(result, "failure_class", None) == outage.HOST_FAILURE:
         return _verdict(hosts.SHAPE_UNMEASURED,
                         "the probe launch failed host-class (the host, not the argv): %s"
@@ -313,6 +329,14 @@ def prove(host, runner, entry, env):
         return _verdict(hosts.SHAPE_UNMEASURED,
                         "the CLI was never started -- host %r refused the probe entry "
                         "before building an argv: %s" % (host, error))
+    if _cli_schema_refusal(_cli_stderr(result)):
+        # #3972: the CLI itself refused the schema on its argv -- its own stderr line,
+        # with no reply and no error event -- whatever the duration. Checked after the
+        # host-class, timeout and refusal answers, which stay unmeasured.
+        return _verdict(
+            hosts.SHAPE_REFUTED,
+            "one `%s` launch: the CLI refused the schema on its argv after %d ms: %s"
+            % (PROBE_ENTRY_ID, duration_ms, error))
     stderr_only = bool(getattr(result, "host_error_from_stderr", False)
                        and not getattr(result, "text", None))
     if host == "codex" and stderr_only:

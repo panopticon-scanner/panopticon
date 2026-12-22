@@ -462,8 +462,8 @@ class AStderrCopyIsNotAnEnvelopeTest(unittest.TestCase):
     """#3972: outside codex, a stderr copy in `host_error` was read as an error event,
     so a CLI refusing the schema on its argv was reported as having accepted it."""
 
-    def _prove(self, runner, elapsed_ms=70, host="agy"):
-        return ShapeProofTest._prove(self, runner, elapsed_ms=elapsed_ms, host=host)
+    def _prove(self, runner, elapsed_ms=70, host="agy", **kw):
+        return ShapeProofTest._prove(self, runner, elapsed_ms=elapsed_ms, host=host, **kw)
 
     def test_agys_schema_refusal_is_refuted_and_says_so(self):
         runner = _Runner(result=_stderr_copy("agy -p exited 1: " + AGY_REFUSAL, AGY_REFUSAL))
@@ -510,11 +510,103 @@ class AStderrCopyIsNotAnEnvelopeTest(unittest.TestCase):
         verdict = self._prove(runner)
         self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
 
-    def test_the_cli_refusal_reader_is_bounded_and_typed(self):
+    def test_the_cli_refusal_reader_is_line_anchored_bounded_and_typed(self):
         refusal = shape_probe._cli_schema_refusal
         self.assertTrue(refusal("Error: invalid --json-schema: x"))
-        self.assertTrue(refusal("ERROR: Invalid --JSON-Schema"))
+        self.assertTrue(refusal("ERROR: INVALID --JSON-SCHEMA: x"))
+        self.assertTrue(refusal("invalid --json-schema: x"))
+        self.assertTrue(refusal("warming up\nError: invalid --json-schema: x"))
         self.assertFalse(refusal("--json-schema is fine"))
+        self.assertFalse(refusal("warning: an earlier run said invalid --json-schema"))
+        self.assertFalse(refusal('{"error": "quoting \'invalid --json-schema\'"}'))
         self.assertFalse(refusal(None))
         self.assertFalse(refusal(["invalid --json-schema"]))
-        self.assertFalse(refusal("x" * 100000 + "invalid --json-schema"))   # bounded
+        self.assertFalse(refusal("x" * 100000 + "\nError: invalid --json-schema"))   # bounded
+
+    # ---- which source holds the CLI's own line, per family -------------------
+
+    def test_a_refusal_past_the_stderr_head_is_found_in_agys_full_copy(self):
+        import scripts.runners.agy as agy_runner
+        stderr = "W" * 350 + "\n" + AGY_REFUSAL.upper() + "\n"
+        result = agy_runner.parse_envelope("", 1, stderr, entry_id=shape_probe.PROBE_ENTRY_ID)
+        self.assertNotIn("INVALID --JSON-SCHEMA", result.stderr)      # the 200-char head
+        self.assertIn("INVALID --JSON-SCHEMA", result.host_error)     # the full copy
+        verdict = self._prove(_Runner(result=result),
+                              elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+
+    def test_a_claude_stderr_only_refusal_is_found_in_its_stderr(self):
+        import scripts.runners.claude as claude_runner
+        result = claude_runner.Runner().parse_envelope(
+            shape_probe.PROBE_ENTRY_ID, "", 1, "Error: invalid --json-schema: bad keyword\n")
+        self.assertIsNone(result.host_error)
+        verdict = self._prove(_Runner(result=result), host="claude",
+                              elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+
+    def test_a_codex_stderr_copy_refusal_is_found_in_its_full_copy(self):
+        verdict = ShapeProofTest._codex_prove(
+            self, stderr="X" * 300 + "\nerror: invalid --json-schema: unsupported\n",
+            elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+
+    def test_the_host_class_still_answers_first(self):
+        runner = _Runner(result=_stderr_copy("agy -p exited 1: quota exhausted", AGY_REFUSAL))
+        runner.result.failure_class = outage.HOST_FAILURE
+        verdict = self._prove(runner)
+        self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])
+
+    # ---- what quotes the phrase but is not the CLI refusing this launch -------
+
+    def test_an_agent_reply_quoting_the_phrase_keeps_proving(self):
+        import scripts.runners.claude as claude_runner
+        envelope = json.dumps({"type": "result", "is_error": True,
+                               "result": "Error: invalid --json-schema was in my notes"})
+        result = claude_runner.Runner().parse_envelope(
+            shape_probe.PROBE_ENTRY_ID, envelope, 1, None)
+        self.assertIn("invalid --json-schema", result.error)          # the reply, copied
+        # A launch that ran: as on base, it proves (the phrase in `error` is the agent's).
+        verdict = self._prove(_Runner(result=result), host="claude",
+                              elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_a_structured_error_quoting_the_phrase_keeps_proving(self):
+        import scripts.runners.agy as agy_runner
+        raw = json.dumps({"status": "ERROR", "error": "Context window exceeded while "
+                          "rendering a diagnostic quoting 'invalid --json-schema'"})
+        result = agy_runner.parse_envelope(raw, 1, "", entry_id=shape_probe.PROBE_ENTRY_ID)
+        verdict = self._prove(_Runner(result=result))
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_a_timeout_or_quota_diagnostic_quoting_it_stays_unmeasured(self):
+        quoting = "Error: invalid --json-schema (from an earlier launch)"
+        timeout = _stderr_copy("agy -p timed out after 30s", quoting)
+        quota = _stderr_copy("agy -p exited 1: 429 quota exhausted", quoting)
+        quota.failure_class = outage.HOST_FAILURE
+        for name, result in (("timeout", timeout), ("quota", quota)):
+            with self.subTest(name):
+                verdict = self._prove(_Runner(result=result))
+                self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])
+
+    def test_a_mention_that_does_not_start_a_line_is_not_a_refusal(self):
+        runner = _Runner(result=_stderr_copy(
+            "agy -p exited 1: the agent gave up",
+            "warning: a previous run said invalid --json-schema; carrying on"))
+        verdict = self._prove(runner, elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    # ---- a real envelope beside stderr is still an envelope -------------------
+
+    def test_a_reply_with_copied_stderr_keeps_proving(self):
+        import dataclasses
+        result = dataclasses.replace(_stderr_copy("agy -p exited 1: x", AGY_REFUSAL),
+                                     text='{"ok": true}')
+        verdict = self._prove(_Runner(result=result))
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_a_structured_error_event_with_stderr_keeps_proving(self):
+        runner = _Runner(result=_failed("exited 1: context window exceeded",
+                                        host_error="context window exceeded",
+                                        stderr=AGY_REFUSAL))
+        verdict = self._prove(runner)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
