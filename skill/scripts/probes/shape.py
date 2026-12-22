@@ -122,6 +122,22 @@ def _schema_refusal(host_error, depth=0):
     return False
 
 
+# #3972: the CLI's OWN refusal of the schema on its argv, before any provider sees it.
+# agy 1.6.1 checks `--json-schema` against a metaschema and exits 1 in ~70 ms with
+# `Error: invalid --json-schema: ...` on stderr and no JSON envelope. Lower-cased
+# substrings, read within the first `_CLI_REFUSAL_SCAN` characters of a text.
+CLI_SCHEMA_REFUSALS = ("invalid --json-schema",)
+_CLI_REFUSAL_SCAN = 4096
+
+
+def _cli_schema_refusal(text):
+    """Whether `text` (stderr, an error line) is a CLI refusing its schema flag."""
+    if not isinstance(text, str):
+        return False
+    head = text[:_CLI_REFUSAL_SCAN].lower()
+    return any(marker in head for marker in CLI_SCHEMA_REFUSALS)
+
+
 def _verdict(state, detail):
     return {hosts.SHAPE: state, hosts.SHAPE_DETAIL: detail}
 
@@ -194,7 +210,10 @@ def prove(host, runner, entry, env):
     still sees a pre-JSONL provider failure. That copy is not an envelope: a
     fast stderr-only failure refutes the argv, while a slower one is
     unmeasured. Only a reply or Codex's parsed JSONL error event proves a
-    failed Codex launch.
+    failed Codex launch. #3972: no family's stderr copy is an envelope (agy
+    copies its stderr too, when stdout holds no JSON), and the CLI's own
+    refusal of its schema flag (`CLI_SCHEMA_REFUSALS`) refutes the shape on
+    any host, whatever the duration.
 
     Anything else that is an ENTRY-class failure refutes the shape. Everything
     the probe could not ask -- no flag, no published schema, a host-class
@@ -272,6 +291,14 @@ def prove(host, runner, entry, env):
             hosts.SHAPE_REFUTED,
             "one `%s` launch was refused by the provider for its schema (%s) after %d ms: %s"
             % (PROBE_ENTRY_ID, SCHEMA_REFUSAL_CODE, duration_ms, error))
+    if any(_cli_schema_refusal(getattr(result, name, None))
+           for name in ("error", "stderr", "host_error")):
+        # #3972: the CLI itself refused the schema on its argv: that IS the argv shape
+        # refuted, however long it took and whatever envelope it did or did not print.
+        return _verdict(
+            hosts.SHAPE_REFUTED,
+            "one `%s` launch: the CLI refused the schema on its argv after %d ms: %s"
+            % (PROBE_ENTRY_ID, duration_ms, error))
     if getattr(result, "failure_class", None) == outage.HOST_FAILURE:
         return _verdict(hosts.SHAPE_UNMEASURED,
                         "the probe launch failed host-class (the host, not the argv): %s"
@@ -302,8 +329,13 @@ def prove(host, runner, entry, env):
             "one `%s` launch failed in %d ms with stderr only and no reply or "
             "structured error event: %s; stderr: %s"
             % (PROBE_ENTRY_ID, duration_ms, error, diagnosis))
+    # #3972: a `host_error` the family COPIED from stderr is not an error event, on any
+    # host: it is stderr. Only a reply or an error event the family parsed from its own
+    # envelope says the CLI took its argv.
     reply_or_error_event = (getattr(result, "text", None)
-                            or getattr(result, "host_error", None))
+                            or (getattr(result, "host_error", None)
+                                if not getattr(result, "host_error_from_stderr", False)
+                                else None))
     if host == "codex" and not reply_or_error_event \
             and duration_ms >= SHAPE_PROOF_REFUTE_MS:
         return _verdict(

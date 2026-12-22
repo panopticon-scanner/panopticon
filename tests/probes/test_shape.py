@@ -442,3 +442,79 @@ class ShapeProofTest(unittest.TestCase):
         self.assertIn("31", detail)
         self.assertIn("7", detail)
         self.assertIn("0.0004", detail)
+
+
+# #3972: agy 1.6.1 refuses a --json-schema at once, on stderr, with no JSON envelope.
+AGY_REFUSAL = ('Error: invalid --json-schema: invalid JSON Schema standard validation: '
+               '"schema://schema.json#" is not valid against metaschema: jsonschema '
+               "validation failed with 'http://json-schema.org/draft-07/schema#'")
+
+
+def _stderr_copy(error, stderr):
+    """A failure whose `host_error` is the family's copy of stderr, as
+    `runners.agy.parse_envelope` builds one when stdout holds no JSON envelope."""
+    import dataclasses
+    return dataclasses.replace(_failed(error, host_error=stderr, stderr=stderr),
+                               host_error_from_stderr=True)
+
+
+class AStderrCopyIsNotAnEnvelopeTest(unittest.TestCase):
+    """#3972: outside codex, a stderr copy in `host_error` was read as an error event,
+    so a CLI refusing the schema on its argv was reported as having accepted it."""
+
+    def _prove(self, runner, elapsed_ms=70, host="agy"):
+        return ShapeProofTest._prove(self, runner, elapsed_ms=elapsed_ms, host=host)
+
+    def test_agys_schema_refusal_is_refuted_and_says_so(self):
+        runner = _Runner(result=_stderr_copy("agy -p exited 1: " + AGY_REFUSAL, AGY_REFUSAL))
+        verdict = self._prove(runner)
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+        detail = verdict[hosts.SHAPE_DETAIL]
+        self.assertIn("refused the schema", detail)
+        self.assertNotIn("accepted", detail)
+        self.assertIn("invalid --json-schema", detail)
+
+    def test_the_cli_refusing_its_schema_flag_is_refuted_however_long_it_took(self):
+        runner = _Runner(result=_stderr_copy("agy -p exited 1: " + AGY_REFUSAL, AGY_REFUSAL))
+        verdict = self._prove(runner, elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 5)
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+
+    def test_through_agys_own_envelope_parser(self):
+        import scripts.runners.agy as agy_runner
+        result = agy_runner.parse_envelope("", 1, AGY_REFUSAL + "\n",
+                                           entry_id=shape_probe.PROBE_ENTRY_ID)
+        self.assertTrue(result.host_error_from_stderr)            # what made it look accepted
+        verdict = self._prove(_Runner(result=result))
+        self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+
+    def test_a_fast_stderr_copy_without_a_known_refusal_is_refuted_on_any_host(self):
+        for host in ("agy", "fake", "gemini"):
+            with self.subTest(host=host):
+                runner = _Runner(result=_stderr_copy("exited 1: usage error",
+                                                     "Error: unknown flag --frobnicate"))
+                verdict = self._prove(runner, host=host)
+                self.assertEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+                self.assertNotIn("accepted", verdict[hosts.SHAPE_DETAIL])
+
+    def test_a_slow_stderr_copy_keeps_the_hosts_existing_rule(self):
+        # Outside codex, a launch that took the full threshold got far enough to work.
+        runner = _Runner(result=_stderr_copy("exited 1: the agent gave up",
+                                             "Error: the agent gave up"))
+        verdict = self._prove(runner, elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_a_structured_error_event_still_proves_the_argv(self):
+        # Control: a host_error the family parsed from its own envelope is an envelope.
+        runner = _Runner(result=_failed("exited 1: context window exceeded",
+                                        host_error="context window exceeded"))
+        verdict = self._prove(runner)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_the_cli_refusal_reader_is_bounded_and_typed(self):
+        refusal = shape_probe._cli_schema_refusal
+        self.assertTrue(refusal("Error: invalid --json-schema: x"))
+        self.assertTrue(refusal("ERROR: Invalid --JSON-Schema"))
+        self.assertFalse(refusal("--json-schema is fine"))
+        self.assertFalse(refusal(None))
+        self.assertFalse(refusal(["invalid --json-schema"]))
+        self.assertFalse(refusal("x" * 100000 + "invalid --json-schema"))   # bounded
