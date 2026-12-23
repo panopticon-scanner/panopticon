@@ -124,7 +124,8 @@ class _EnvelopeState:
         host_error_from_stderr = False
         if self.host_error is None and self.error is not None and (stderr or "").strip():
             # A refusal before exec emits JSONL can leave only host stderr.
-            self.host_error = stderr.strip()
+            # #3972: right-stripped only: a first-line indent marks a quotation.
+            self.host_error = stderr.rstrip()
             host_error_from_stderr = True
         return base.RunResult(
             entry_id=entry_id, ok=self.error is None, text=self.text,

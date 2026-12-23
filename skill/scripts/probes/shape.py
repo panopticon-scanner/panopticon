@@ -371,10 +371,15 @@ def prove(host, runner, entry, env):
     # #3972: a `host_error` the family COPIED from stderr is not an error event, on any
     # host: it is stderr. Only a reply or an error event the family parsed from its own
     # envelope says the CLI took its argv.
+    # ...and outside codex, an envelope the family PARSED (`envelope_parsed`) is that
+    # proof too, whatever its parser then did with `text` (claude clears it on a failed
+    # run; agy leaves only the stderr copy beside a parsed ERROR envelope). Codex keeps
+    # its narrower rule: only a reply or its parsed JSONL error event proves a failure.
     reply_or_error_event = (getattr(result, "text", None)
                             or (getattr(result, "host_error", None)
                                 if not getattr(result, "host_error_from_stderr", False)
-                                else None))
+                                else None)
+                            or (host != "codex" and getattr(result, "envelope_parsed", False)))
     if host == "codex" and not reply_or_error_event \
             and duration_ms >= SHAPE_PROOF_REFUTE_MS:
         return _verdict(

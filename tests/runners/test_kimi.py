@@ -185,6 +185,7 @@ class TestRunEntry(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertEqual(res.text, "the final reply")
         self.assertEqual(res.session_id, "session_test-1")
+        self.assertIs(True, res.envelope_parsed)         # #3972: a bool, the stream parsed
         child_env = seen["kw"]["env"]
         self.assertEqual(child_env["PATH"], "/p")            # inherited, never in `env`
         self.assertEqual(child_env["HOME"], "/h")            # inherited, never in `env`

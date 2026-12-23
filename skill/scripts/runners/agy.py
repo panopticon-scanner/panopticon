@@ -321,7 +321,9 @@ def _extract_usage_and_model(doc):
 def parse_envelope(raw, returncode=0, stderr=None, *, entry_id=""):
     """Parse `agy -p --output-format json` stdout into a `base.RunResult`."""
     raw_text = raw if isinstance(raw, str) else ""
-    err_text = redact.redact(stderr.strip()) if isinstance(stderr, str) and stderr.strip() else ""
+    # #3972: right-stripped only. A leading indent is evidence: an indented first line is
+    # a quotation (probes/shape.py reads this copy for the CLI's own refusal line).
+    err_text = redact.redact(stderr.rstrip()) if isinstance(stderr, str) and stderr.strip() else ""
     diagnosis = base.stderr_head(stderr)
     doc = None
     if raw_text.strip():
