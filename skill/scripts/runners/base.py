@@ -175,6 +175,10 @@ class RunResult:
     host_error_from_stderr: bool = False  # True only when a family copied stderr into
                                           # host_error for outage classification; it did
                                           # not observe the host's structured error event.
+    envelope_parsed: bool = False  # #3972: the family PARSED a JSON envelope (claude, agy,
+                                   # gemini), a JSON record (kimi) or a JSONL event (codex)
+                                   # from stdout: the CLI took its argv. Independent of
+                                   # `text`, which a family may clear on a failed run.
     models: dict = dataclasses.field(default_factory=dict)  # host-reported per-model usage
     bound_model: object = None     # #3576: the model name the launch was BOUND to when the
                                    # runner chose one other than the entry's (agy's key route
@@ -634,7 +638,10 @@ def stderr_head(text):
     at all in that case, which is what keeps a completed row's shape exactly
     what every existing reader parses).
     """
-    text = redact.redact(_stream_text(text).strip())
+    # #3972: right-stripped, and only blank LINES dropped at the front: a first line's
+    # indent is evidence (probes/shape.py reads this head for the CLI's own refusal line,
+    # and an indented line is a quotation). Whitespace-only is still None.
+    text = redact.redact(_stream_text(text).rstrip().lstrip("\r\n"))
     return text[:STDERR_HEAD] or None
 
 

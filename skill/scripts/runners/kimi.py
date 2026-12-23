@@ -187,6 +187,27 @@ def parse_wire(path):
     return (usage if found else {}), model
 
 
+def _read_stream(stdout):
+    """(the last assistant content, the resume hint's session id, whether any record
+    parsed) from kimi's stream-json stdout. #3972: a parsed record is an envelope."""
+    text, session_id, parsed = "", None, False
+    for line in (stdout or "").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        parsed = True
+        if record.get("role") == "assistant" and isinstance(record.get("content"), str):
+            text = record["content"]
+        elif (record.get("role") == "meta"
+              and record.get("type") == "session.resume_hint"
+              and isinstance(record.get("session_id"), str)):
+            session_id = record["session_id"]
+    return text, session_id, parsed
+
+
 class Runner(base.HostRunner):
     CLI = "kimi"
     mode = "headless"
@@ -481,20 +502,7 @@ class Runner(base.HostRunner):
         A failed launch's reason lives on stderr (an empty stdout tail reads as
         'exited 1: ' and diagnoses nothing -- the 2026-09-13 burst rate-limit
         failure was invisible until stderr was included)."""
-        text, session_id = "", None
-        for line in (stdout or "").splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
-            if record.get("role") == "assistant" and isinstance(record.get("content"), str):
-                text = record["content"]
-            elif (record.get("role") == "meta"
-                  and record.get("type") == "session.resume_hint"
-                  and isinstance(record.get("session_id"), str)):
-                session_id = record["session_id"]
+        text, session_id, parsed = _read_stream(stdout)
         if returncode != 0:
             host = (stderr or "").strip()      # #1623: the HOST's surface; `text` is the AGENT's
             # #1719: partial assistant output is evidence about the turn, not
@@ -508,6 +516,7 @@ class Runner(base.HostRunner):
                                             host_error=host or None,
                                             stderr=base.stderr_head(stderr))
             result.session_id = session_id
+            result.envelope_parsed = parsed
             return result
         return text, session_id
 
@@ -583,11 +592,11 @@ class Runner(base.HostRunner):
         except Exception as exc:          # run_entry never raises (spec 4.4)
             return base.RunResult.failed(entry_id,
                                           "kimi -p launch raised %s: %s" % (type(exc).__name__, exc))
-        parsed = self.parse_envelope(entry_id, proc.stdout, proc.returncode,
-                                     stderr=proc.stderr)
-        if isinstance(parsed, base.RunResult):
-            return parsed
-        text, session_id = parsed
+        outcome = self.parse_envelope(entry_id, proc.stdout, proc.returncode,
+                                      stderr=proc.stderr)
+        if isinstance(outcome, base.RunResult):
+            return outcome
+        text, session_id = outcome
         usage, model = {}, None
         try:
             wire = wire_path(self.kimi_home, session_id)
@@ -602,4 +611,5 @@ class Runner(base.HostRunner):
             usage, model = parse_wire(wire)
         return base.RunResult(entry_id=entry_id, ok=True, text=text,
                               usage=usage, cost_usd=None, model=model,
-                              session_id=session_id, denials=[], error=None)
+                              session_id=session_id, denials=[], error=None,
+                              envelope_parsed=_read_stream(proc.stdout)[2])

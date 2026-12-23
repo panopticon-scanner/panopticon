@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The output-shape probe no longer reports PROVEN when the CLI refuses the schema (#3972).**
+  agy 1.6.1 refuses a `--json-schema` it cannot validate at once, on stderr, with no JSON
+  envelope. Its runner copies that stderr into the launch's error, and the probe read any such
+  error as the CLI having accepted the argv, so the run summary said "replies are
+  schema-constrained" while quoting agy's refusal. A stderr copy no longer counts as a reply or
+  an error event on any host. A CLI's own `invalid --json-schema` refusal refutes the shape,
+  whatever its duration, when it is a line of the CLI's own stderr beginning with the refusal and
+  the launch printed no envelope. A reply, a parsed failure envelope, or a quotation of an earlier
+  diagnostic does not refute, and the host-class, timeout and launch-refusal answers come first.
+  A refuted shape takes `--json-schema` off the entries it was measured for, as before.
+
 - **An agy series with no pinned tool vocabulary stops the run (#3962).** On host agy,
   `tool_policy_enforced` is proven only for a series `TOOL_VOCABULARY` pins, from that series'
   floor: "1.5" from 1.5.27, where a hook's deny is honoured headless, and "1.6" from 1.6.1. On an

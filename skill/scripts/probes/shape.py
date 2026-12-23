@@ -35,6 +35,7 @@ before the flag did -- a reply in fenced JSON, which the persist layer has
 always validated against the role's receipt schema.
 """
 import os
+import re
 import time
 
 import scripts.hosts as hosts
@@ -122,6 +123,60 @@ def _schema_refusal(host_error, depth=0):
     return False
 
 
+# #3972: the CLI's OWN refusal of the schema on its argv, before any provider sees it.
+# agy 1.6.1 checks `--json-schema` against a metaschema and exits 1 in ~70 ms with
+# `Error: invalid --json-schema: ...` on stderr and no JSON envelope.
+#
+# Provenance, not a phrase: a refusal counts only as a line of the CLI's own stderr that
+# BEGINS, at column 0, with the refusal (optionally after `Error:`/`error:`), case-blind,
+# with the flag name ending there (whitespace, `:`, `=` or end of line: never
+# `--json-schema-file`). Only lines that START within the first `_CLI_REFUSAL_SCAN`
+# characters are read, and each whole, so the window never cuts a token. A reply, an
+# agent's quotation, an indented quote of an earlier diagnostic, or a mention inside a
+# line is not the CLI refusing this launch.
+_CLI_REFUSAL_LINE = re.compile(r"(?:error:\s*)?invalid --json-schema(?=[\s:=]|$)",
+                               re.IGNORECASE)
+_CLI_REFUSAL_SCAN = 4096
+
+
+def _lines_starting_in_window(text):
+    """Each whole line of `text` whose first character lies within the scan window."""
+    position = 0
+    while position < _CLI_REFUSAL_SCAN and position <= len(text):
+        end = text.find("\n", position)
+        yield (text[position:] if end < 0 else text[position:end]).rstrip("\r")
+        if end < 0:
+            return
+        position = end + 1
+
+
+def _cli_schema_refusal(text):
+    """Whether a line of `text` (the CLI's stderr) begins with its schema-flag refusal."""
+    if not isinstance(text, str):
+        return False
+    return any(_CLI_REFUSAL_LINE.match(line) for line in _lines_starting_in_window(text))
+
+
+def _cli_stderr(result):
+    """The one source that holds the CLI's own stderr, per family, or None.
+
+    - agy and codex copy a no-envelope launch's WHOLE stderr into `host_error` and say
+      so (`host_error_from_stderr`): that copy is authoritative, being the full text.
+    - Every other family keeps only `stderr`, its first `STDERR_HEAD` characters.
+    - Never `error`: a family builds it from the agent's reply (claude quotes its first
+      200 characters) or from its own diagnostics, either of which can quote the phrase.
+    Only for a launch with no reply, no structured error event and no envelope the family
+    parsed (`envelope_parsed`, set by its parser whatever it then does with `text`): one
+    that printed an envelope parsed its argv."""
+    if getattr(result, "envelope_parsed", False) or getattr(result, "text", None):
+        return None
+    if getattr(result, "host_error_from_stderr", False):
+        return getattr(result, "host_error", None)
+    if getattr(result, "host_error", None) is not None:
+        return None                     # a structured error event: an envelope
+    return getattr(result, "stderr", None)
+
+
 def _verdict(state, detail):
     return {hosts.SHAPE: state, hosts.SHAPE_DETAIL: detail}
 
@@ -194,7 +249,10 @@ def prove(host, runner, entry, env):
     still sees a pre-JSONL provider failure. That copy is not an envelope: a
     fast stderr-only failure refutes the argv, while a slower one is
     unmeasured. Only a reply or Codex's parsed JSONL error event proves a
-    failed Codex launch.
+    failed Codex launch. #3972: no family's stderr copy is an envelope (agy
+    copies its stderr too, when stdout holds no JSON), and the CLI's own
+    refusal of its schema flag (`CLI_SCHEMA_REFUSALS`) refutes the shape on
+    any host, whatever the duration.
 
     Anything else that is an ENTRY-class failure refutes the shape. Everything
     the probe could not ask -- no flag, no published schema, a host-class
@@ -286,6 +344,14 @@ def prove(host, runner, entry, env):
         return _verdict(hosts.SHAPE_UNMEASURED,
                         "the CLI was never started -- host %r refused the probe entry "
                         "before building an argv: %s" % (host, error))
+    if _cli_schema_refusal(_cli_stderr(result)):
+        # #3972: the CLI itself refused the schema on its argv -- its own stderr line,
+        # with no reply and no error event -- whatever the duration. Checked after the
+        # host-class, timeout and refusal answers, which stay unmeasured.
+        return _verdict(
+            hosts.SHAPE_REFUTED,
+            "one `%s` launch: the CLI refused the schema on its argv after %d ms: %s"
+            % (PROBE_ENTRY_ID, duration_ms, error))
     stderr_only = bool(getattr(result, "host_error_from_stderr", False)
                        and not getattr(result, "text", None))
     if host == "codex" and stderr_only:
@@ -302,8 +368,18 @@ def prove(host, runner, entry, env):
             "one `%s` launch failed in %d ms with stderr only and no reply or "
             "structured error event: %s; stderr: %s"
             % (PROBE_ENTRY_ID, duration_ms, error, diagnosis))
+    # #3972: a `host_error` the family COPIED from stderr is not an error event, on any
+    # host: it is stderr. Only a reply or an error event the family parsed from its own
+    # envelope says the CLI took its argv.
+    # ...and outside codex, an envelope the family PARSED (`envelope_parsed`) is that
+    # proof too, whatever its parser then did with `text` (claude clears it on a failed
+    # run; agy leaves only the stderr copy beside a parsed ERROR envelope). Codex keeps
+    # its narrower rule: only a reply or its parsed JSONL error event proves a failure.
     reply_or_error_event = (getattr(result, "text", None)
-                            or getattr(result, "host_error", None))
+                            or (getattr(result, "host_error", None)
+                                if not getattr(result, "host_error_from_stderr", False)
+                                else None)
+                            or (host != "codex" and getattr(result, "envelope_parsed", False)))
     if host == "codex" and not reply_or_error_event \
             and duration_ms >= SHAPE_PROOF_REFUTE_MS:
         return _verdict(

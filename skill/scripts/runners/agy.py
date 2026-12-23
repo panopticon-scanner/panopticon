@@ -321,7 +321,9 @@ def _extract_usage_and_model(doc):
 def parse_envelope(raw, returncode=0, stderr=None, *, entry_id=""):
     """Parse `agy -p --output-format json` stdout into a `base.RunResult`."""
     raw_text = raw if isinstance(raw, str) else ""
-    err_text = redact.redact(stderr.strip()) if isinstance(stderr, str) and stderr.strip() else ""
+    # #3972: right-stripped only. A leading indent is evidence: an indented first line is
+    # a quotation (probes/shape.py reads this copy for the CLI's own refusal line).
+    err_text = redact.redact(stderr.rstrip()) if isinstance(stderr, str) and stderr.strip() else ""
     diagnosis = base.stderr_head(stderr)
     doc = None
     if raw_text.strip():
@@ -376,11 +378,12 @@ def parse_envelope(raw, returncode=0, stderr=None, *, entry_id=""):
             model=model, session_id=session_id, denials=denials,
             error="agy -p exited %s: %s" % (returncode, reason),
             host_error=host_error or err_text or None, stderr=diagnosis,
-            host_error_from_stderr=bool(not host_error and err_text))
+            host_error_from_stderr=bool(not host_error and err_text), envelope_parsed=True)
 
     return base.RunResult(
         entry_id=entry_id, ok=True, text=text, usage=usage, cost_usd=None,
-        model=model, session_id=session_id, denials=denials, error=None)
+        model=model, session_id=session_id, denials=denials, error=None,
+        envelope_parsed=True)
 
 
 class Runner(base.HostRunner):
