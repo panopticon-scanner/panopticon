@@ -481,7 +481,7 @@ class Runner(base.HostRunner):
         A failed launch's reason lives on stderr (an empty stdout tail reads as
         'exited 1: ' and diagnoses nothing -- the 2026-09-13 burst rate-limit
         failure was invisible until stderr was included)."""
-        text, session_id = "", None
+        text, session_id, parsed = "", None, False
         for line in (stdout or "").splitlines():
             try:
                 record = json.loads(line)
@@ -489,6 +489,7 @@ class Runner(base.HostRunner):
                 continue
             if not isinstance(record, dict):
                 continue
+            parsed = True                       # #3972: a stream-json record: an envelope
             if record.get("role") == "assistant" and isinstance(record.get("content"), str):
                 text = record["content"]
             elif (record.get("role") == "meta"
@@ -508,6 +509,7 @@ class Runner(base.HostRunner):
                                             host_error=host or None,
                                             stderr=base.stderr_head(stderr))
             result.session_id = session_id
+            result.envelope_parsed = parsed
             return result
         return text, session_id
 
@@ -602,4 +604,5 @@ class Runner(base.HostRunner):
             usage, model = parse_wire(wire)
         return base.RunResult(entry_id=entry_id, ok=True, text=text,
                               usage=usage, cost_usd=None, model=model,
-                              session_id=session_id, denials=[], error=None)
+                              session_id=session_id, denials=[], error=None,
+                              envelope_parsed=parsed)

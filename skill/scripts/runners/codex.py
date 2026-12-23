@@ -68,6 +68,7 @@ class _EnvelopeState:
     host_error: Any = None
     text_seq: int = -1
     error_seq: int = -1
+    events: int = 0                 # #3972: JSONL events accepted, i.e. an envelope seen
 
     def _completed_turn(self, event):
         self.completed = True
@@ -97,6 +98,7 @@ class _EnvelopeState:
     def accept(self, event, sequence):
         if not isinstance(event, dict):
             raise ValueError("event is not an object")
+        self.events += 1
         kind = event.get("type")
         if kind == "thread.started":
             self.session_id = event.get("thread_id")
@@ -129,7 +131,7 @@ class _EnvelopeState:
             usage=self.usage, cost_usd=None, model=None,
             session_id=self.session_id, denials=self.denials, error=self.error,
             host_error=self.host_error,
-            host_error_from_stderr=host_error_from_stderr,
+            host_error_from_stderr=host_error_from_stderr, envelope_parsed=self.events > 0,
             stderr=base.stderr_head(stderr) if self.error is not None else None)
 
 

@@ -376,11 +376,12 @@ def parse_envelope(raw, returncode=0, stderr=None, *, entry_id=""):
             model=model, session_id=session_id, denials=denials,
             error="agy -p exited %s: %s" % (returncode, reason),
             host_error=host_error or err_text or None, stderr=diagnosis,
-            host_error_from_stderr=bool(not host_error and err_text))
+            host_error_from_stderr=bool(not host_error and err_text), envelope_parsed=True)
 
     return base.RunResult(
         entry_id=entry_id, ok=True, text=text, usage=usage, cost_usd=None,
-        model=model, session_id=session_id, denials=denials, error=None)
+        model=model, session_id=session_id, denials=denials, error=None,
+        envelope_parsed=True)
 
 
 class Runner(base.HostRunner):

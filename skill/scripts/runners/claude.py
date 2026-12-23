@@ -603,7 +603,8 @@ class Runner(base.HostRunner):
         host_error = data.get("error") if isinstance(data.get("error"), (dict, str)) else None
         if host_error is None and error is not None:
             host_error = outage.cli_error(text)
-        return base.RunResult(entry_id=entry_id, ok=error is None, text=text if error is None else "",
+        return base.RunResult(entry_id=entry_id, ok=error is None, envelope_parsed=True,
+                               text=text if error is None else "",
                                usage=usage, cost_usd=data.get("total_cost_usd"), model=model,
                                session_id=data.get("session_id"), denials=denials, error=error,
                                host_error=host_error, models=model_usage,

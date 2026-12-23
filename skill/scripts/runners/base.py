@@ -175,6 +175,10 @@ class RunResult:
     host_error_from_stderr: bool = False  # True only when a family copied stderr into
                                           # host_error for outage classification; it did
                                           # not observe the host's structured error event.
+    envelope_parsed: bool = False  # #3972: the family PARSED a JSON envelope (claude, agy,
+                                   # gemini), a JSON record (kimi) or a JSONL event (codex)
+                                   # from stdout: the CLI took its argv. Independent of
+                                   # `text`, which a family may clear on a failed run.
     models: dict = dataclasses.field(default_factory=dict)  # host-reported per-model usage
     bound_model: object = None     # #3576: the model name the launch was BOUND to when the
                                    # runner chose one other than the entry's (agy's key route

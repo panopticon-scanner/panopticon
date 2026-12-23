@@ -127,20 +127,34 @@ def _schema_refusal(host_error, depth=0):
 # agy 1.6.1 checks `--json-schema` against a metaschema and exits 1 in ~70 ms with
 # `Error: invalid --json-schema: ...` on stderr and no JSON envelope.
 #
-# Provenance, not a phrase: a refusal counts only as the START of a line of the CLI's
-# own stderr (optionally after `Error:`/`error:`), case-blind, within the first
-# `_CLI_REFUSAL_SCAN` characters. A reply, an agent's quotation or an earlier
-# diagnostic that merely mentions the phrase is not the CLI refusing this launch.
-_CLI_REFUSAL_LINE = re.compile(r"^\s*(?:error:\s*)?invalid --json-schema\b", re.IGNORECASE)
+# Provenance, not a phrase: a refusal counts only as a line of the CLI's own stderr that
+# BEGINS, at column 0, with the refusal (optionally after `Error:`/`error:`), case-blind,
+# with the flag name ending there (whitespace, `:`, `=` or end of line: never
+# `--json-schema-file`). Only lines that START within the first `_CLI_REFUSAL_SCAN`
+# characters are read, and each whole, so the window never cuts a token. A reply, an
+# agent's quotation, an indented quote of an earlier diagnostic, or a mention inside a
+# line is not the CLI refusing this launch.
+_CLI_REFUSAL_LINE = re.compile(r"(?:error:\s*)?invalid --json-schema(?=[\s:=]|$)",
+                               re.IGNORECASE)
 _CLI_REFUSAL_SCAN = 4096
+
+
+def _lines_starting_in_window(text):
+    """Each whole line of `text` whose first character lies within the scan window."""
+    position = 0
+    while position < _CLI_REFUSAL_SCAN and position <= len(text):
+        end = text.find("\n", position)
+        yield (text[position:] if end < 0 else text[position:end]).rstrip("\r")
+        if end < 0:
+            return
+        position = end + 1
 
 
 def _cli_schema_refusal(text):
     """Whether a line of `text` (the CLI's stderr) begins with its schema-flag refusal."""
     if not isinstance(text, str):
         return False
-    return any(_CLI_REFUSAL_LINE.match(line)
-               for line in text[:_CLI_REFUSAL_SCAN].splitlines())
+    return any(_CLI_REFUSAL_LINE.match(line) for line in _lines_starting_in_window(text))
 
 
 def _cli_stderr(result):
@@ -151,9 +165,10 @@ def _cli_stderr(result):
     - Every other family keeps only `stderr`, its first `STDERR_HEAD` characters.
     - Never `error`: a family builds it from the agent's reply (claude quotes its first
       200 characters) or from its own diagnostics, either of which can quote the phrase.
-    Only for a launch with no reply and no structured error event: one that printed an
-    envelope parsed its argv."""
-    if getattr(result, "text", None):
+    Only for a launch with no reply, no structured error event and no envelope the family
+    parsed (`envelope_parsed`, set by its parser whatever it then does with `text`): one
+    that printed an envelope parsed its argv."""
+    if getattr(result, "envelope_parsed", False) or getattr(result, "text", None):
         return None
     if getattr(result, "host_error_from_stderr", False):
         return getattr(result, "host_error", None)
