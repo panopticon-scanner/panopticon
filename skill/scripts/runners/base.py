@@ -638,7 +638,10 @@ def stderr_head(text):
     at all in that case, which is what keeps a completed row's shape exactly
     what every existing reader parses).
     """
-    text = redact.redact(_stream_text(text).strip())
+    # #3972: right-stripped, and only blank LINES dropped at the front: a first line's
+    # indent is evidence (probes/shape.py reads this head for the CLI's own refusal line,
+    # and an indented line is a quotation). Whitespace-only is still None.
+    text = redact.redact(_stream_text(text).rstrip().lstrip("\r\n"))
     return text[:STDERR_HEAD] or None
 
 

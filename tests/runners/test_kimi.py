@@ -197,6 +197,23 @@ class TestRunEntry(unittest.TestCase):
         self.assertEqual(seen["kw"]["cwd"], os.path.abspath(d))
         self.assertEqual(seen["kw"]["timeout"], r.entry_timeout)
 
+    def test_a_success_with_no_stream_record_parsed_no_envelope(self):
+        # #3972: `envelope_parsed` says whether a record parsed, not that the run passed.
+        def fake(cmd, **kw):
+            class P:
+                returncode = 0
+                stdout = "not a stream-json record\n"
+                stderr = ""
+            return P()
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict(os.environ, {"PATH": "/p", "HOME": "/h",
+                                          "KIMI_CODE_HOME": _fixture_home(d)}, clear=True):
+            r = kimi_runner.Runner("kimi", runner=fake)
+            r.prepare(os.path.join(d, "run"), review_root=d)
+            self.addCleanup(r.teardown, "complete")
+            res = r.run_entry(_entry(False), self._env())
+        self.assertIs(False, res.envelope_parsed)
+
     def test_run_entry_prepares_its_environment_through_launch_env(self):
         # #1626 I2: ONE env preparation per runner. Kimi's discipline -- the
         # per-run KIMI_CODE_HOME, the step cap, and dropping the nested-session

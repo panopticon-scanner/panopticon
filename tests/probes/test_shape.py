@@ -756,4 +756,28 @@ class AParsedEnvelopeProvesAtAnyDurationTest(unittest.TestCase):
         verdict = ShapeProofTest._codex_prove(
             self, stdout=stdout, stderr="Error: invalid --json-schema: from before\n",
             elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
-        self.assertNotEqual(hosts.SHAPE_REFUTED, verdict[hosts.SHAPE])
+        self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])     # as on base
+
+    def test_codex_events_alone_do_not_prove_a_failed_launch(self):
+        # Choice (a): codex keeps its narrower rule. Events, no reply, no error event, no
+        # stderr, slow: unmeasured, as on base -- an event is not proof for codex.
+        stdout = json.dumps({"type": "thread.started", "thread_id": "t-1"})
+        verdict = ShapeProofTest._codex_prove(
+            self, stdout=stdout, stderr="", elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
+        self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])
+
+    INDENTED = ("    Error: invalid --json-schema (quoted from an earlier launch)\n"
+                "connection reset by peer\n")
+
+    def test_an_indented_first_line_survives_claudes_stderr_head(self):
+        import scripts.runners.claude as claude_runner
+        result = claude_runner.Runner().parse_envelope(
+            shape_probe.PROBE_ENTRY_ID, "", 1, self.INDENTED)
+        self.assertTrue(result.stderr.startswith("    Error:"))       # the indent is kept
+        verdict = self._prove(_Runner(result=result), host="claude", elapsed_ms=3500)
+        self.assertEqual(hosts.SHAPE_PROVEN, verdict[hosts.SHAPE])
+
+    def test_an_indented_first_line_survives_codexs_stderr_copy(self):
+        verdict = ShapeProofTest._codex_prove(
+            self, stderr=self.INDENTED, elapsed_ms=shape_probe.SHAPE_PROOF_REFUTE_MS * 2)
+        self.assertEqual(hosts.SHAPE_UNMEASURED, verdict[hosts.SHAPE])     # not a refusal
