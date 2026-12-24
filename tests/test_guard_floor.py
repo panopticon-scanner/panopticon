@@ -174,9 +174,15 @@ class _LaunchSpy:
     assert that nothing was even attempted."""
 
     def __init__(self, test):
+        import importlib
         import scripts.runners.base as runners_base
         import scripts.runners.children as children
-        from tests.conftest import LAUNCH_SEAMS
+        # The launch seams tests/conftest.py refuses at, named here rather than
+        # imported from it (test imports stay canonical).
+        seams = [importlib.import_module("scripts." + name) for name in (
+            "app_trace", "codex_host", "probes.agy", "probes.gemini", "probes.kimi",
+            "runners.agy", "runners.claude", "runners.codex", "runners.gemini",
+            "runners.kimi", "setup_preflight")]
         self.calls = []
 
         def refuse(*args, **_kwargs):
@@ -185,7 +191,7 @@ class _LaunchSpy:
 
         def refuse_method(_self, argv, **_kwargs):
             return refuse(argv)
-        for seam in LAUNCH_SEAMS:
+        for seam in seams:
             patcher = mock.patch.object(seam, "DEFAULT_RUNNER", refuse)
             patcher.start()
             test.addCleanup(patcher.stop)
