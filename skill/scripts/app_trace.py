@@ -84,7 +84,9 @@ def trace(name, path, runner=None, **launch_kwargs):
     except OSError as exc:
         reasons.append("unreadable: %s" % (exc.strerror or type(exc).__name__))
     try:
-        record["version"] = _version(path, runner, launch_kwargs)
+        # The real path, not the PATH entry that led to it: the version, the sha256 and
+        # the guard floor's pin then all name one file (`guard_floor`).
+        record["version"] = _version(real, runner, launch_kwargs)
         if record["version"] is None:
             reasons.append("`--version` printed no version")
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:

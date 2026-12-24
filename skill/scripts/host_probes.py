@@ -33,6 +33,7 @@ import os
 from typing import Any, Callable
 
 from scripts import app_trace, hosts, probe_cache, run_manifest
+import scripts.guard_floor as guard_floor
 import scripts.probes.agy as agy_probes
 import scripts.probes.claude as claude_probes
 import scripts.probes.claude_write_canary as claude_write_canary
@@ -315,6 +316,10 @@ def run_probes(host, review_root, session_root=None, registration_dir=None,
     cli_flags = {}
     session_root = session_root or os.getcwd()
     apps = app_trace.host_apps(host, review_root)
+    # Before any probe: a Claude below the guard floor, or with no readable version, is
+    # refused here, so not even a canary launches it; a passing one is pinned, and every
+    # later bare `claude` launch runs that same file (`guard_floor`).
+    guard_floor.check(host, apps)
     cache = probe_cache.ProbeCache(
         host, apps, registration_dir=registration_dir,
         session_root=session_root, settings_path=settings_path, home=home)

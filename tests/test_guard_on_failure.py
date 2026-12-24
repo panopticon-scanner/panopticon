@@ -38,7 +38,8 @@ class TestTheEntriesBlockOnFailure(unittest.TestCase):
 
     def test_the_value_is_the_one_claude_code_names(self):
         self.assertEqual(guard_rules.ON_FAILURE, "block")
-        self.assertEqual(guard_rules.ON_FAILURE_MIN_CLAUDE, (2, 1, 295))
+        from scripts import guard_floor
+        self.assertEqual(guard_floor.MIN_CLAUDE, (2, 1, 295))
 
     def test_only_todays_form_carries_it_and_the_forms_are_ordered_newest_first(self):
         self.assertEqual(guard_rules.HOOK_FORMS,

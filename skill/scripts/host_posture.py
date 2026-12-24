@@ -1,11 +1,10 @@
 """Host capability posture assessment and disclosure for the driver (#3402)."""
 import os
-import re
 import sys
 
 from scripts import hosts
 from scripts.runners import outage
-import scripts.guard_rules as guard_rules
+import scripts.guard_floor as guard_floor
 import scripts.host_disclosure as host_disclosure
 import scripts.host_probes as host_probes
 import scripts.probes.common as probes_common
@@ -232,11 +231,15 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     # on its own never does, and neither does the first invocation of a loop
     # (posture is established before `prepare`), so a probe that measures this
     # run's children legitimately falls back until a child has run.
-    fresh = host_probes.run_probes(host, review_root, session_root=session_root,
-                                   registration_dir=registration_dir,
-                                   shadow=shadow, surface=surface,
-                                   settings_path=settings_path,
-                                   run_home=getattr(args, "run_home", None))
+    try:
+        fresh = host_probes.run_probes(host, review_root, session_root=session_root,
+                                       registration_dir=registration_dir,
+                                       shadow=shadow, surface=surface,
+                                       settings_path=settings_path,
+                                       run_home=getattr(args, "run_home", None))
+    except guard_floor.FloorRefused as exc:
+        # Below the floor, or no readable version: refused before any probe launched.
+        return str(exc)
     # 5.1 surface 1. Emitted here -- after `fresh` is computed, before the artifact is written or
     # compared, and before the shadow refusal below -- rather than at the dispatch sites, because
     # 5.2 already puts this step before `coverage` dispatches the scout (so it runs before anything
@@ -529,43 +532,21 @@ _REFUSAL_REMEDY = ("Remove the file(s), or re-run with --allow-unenforced to "
                    "proceed with enforcement explicitly refuted.")
 
 
-GUARD_FLOOR_REFUSAL = (
-    "refusing to run: the guards need Claude Code %s or later to refuse when they fail; "
-    "the claude this run would launch (%s) %s. Upgrade Claude Code and run again.")
-
-
-def _claude_version(text):
-    """`(major, minor, patch)` from the first line `claude --version` printed, or None."""
-    m = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)(?![\d.])", text) if isinstance(text, str) else None
-    return tuple(int(g) for g in m.groups()) if m else None
+GUARD_FLOOR_REFUSAL = guard_floor.REFUSAL
+_claude_version = guard_floor.claude_version
 
 
 def _guard_floor_refusal(host, fresh):
-    """A Claude host older than `guard_rules.ON_FAILURE_MIN_CLAUDE`, or one whose
-    version cannot be read, is refused before anything launches.
+    """The posture step's own check of the guard floor, on the recorded artifact.
 
-    The guards' entries carry `onFailure: block` so a guard that cannot answer refuses
-    the call; an older build's handling of that key is undocumented, and an entry it
-    dropped would leave the guard absent. The version is the one `app_trace` recorded
-    for the binary this run resolves and launches (`fresh["apps"]`), never a second
-    lookup. Not bypassed by `--allow-unenforced`: that flag accepts an unproven tool
-    policy, not a guard that may not be there."""
-    if host != "claude":
-        return None
-    binary = hosts.spec(host).cli_binary
+    `host_probes.run_probes` already refuses before any probe launches
+    (`guard_floor.check`); this is the backstop on whatever artifact the posture
+    step was handed. Same rule (`guard_floor.refusal`): a Claude host below
+    `guard_floor.MIN_CLAUDE`, or whose version cannot be read, is refused. Not
+    bypassed by `--allow-unenforced`: that flag accepts an unproven tool policy,
+    not a guard that may not be there."""
     apps = fresh.get("apps") if isinstance(fresh, dict) else None
-    rows = [a for a in apps if isinstance(a, dict) and a.get("name") == binary] \
-        if isinstance(apps, list) else []
-    floor = ".".join(map(str, guard_rules.ON_FAILURE_MIN_CLAUDE))
-    row = rows[0] if rows else {}
-    shown = row.get("path") or binary
-    version = _claude_version(row.get("version"))
-    if version is None:
-        why = row.get("reason") or "printed no version this run can read"
-        return GUARD_FLOOR_REFUSAL % (floor, shown, "has no readable version (%s)" % why)
-    if version < guard_rules.ON_FAILURE_MIN_CLAUDE:
-        return GUARD_FLOOR_REFUSAL % (floor, shown, "is %s" % ".".join(map(str, version)))
-    return None
+    return guard_floor.refusal(host, apps)
 
 
 # #3962 (owner-approved): the refusal for an agy series with no pinned tool vocabulary.

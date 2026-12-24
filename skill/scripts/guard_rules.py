@@ -768,11 +768,8 @@ def _trusted_hook_argv(script, label):
 # call go ahead (a fail-OPEN). "block" makes that failure do what exit 2 does:
 # refuse the call. Claude Code 2.1.295 or later.
 ON_FAILURE = "block"
-# The oldest Claude Code that honours it. What an older build does with an unknown
-# key inside a hook entry is undocumented -- it may drop the whole entry, which
-# would leave the guard silently absent -- so a Claude host below this is refused
-# before launch (`host_posture._guard_floor_refusal`).
-ON_FAILURE_MIN_CLAUDE = (2, 1, 295)
+# The oldest Claude Code that honours it is `guard_floor.MIN_CLAUDE`; a Claude host
+# below it is refused before launch.
 
 # Every form of a guard's own entry that an install has armed, newest first. Only
 # the first is ever written; the rest are read as ours (`first_contact`, a headless
