@@ -292,6 +292,29 @@ class TestABrokenRuleSetDeniesAtLaunch(_HookLaunch):
                                         cwd=self.root)
                     self._assert_denied(proc, "the shared guard rules could not load")
 
+    def test_the_claude_guards_refuse_rules_without_the_entry_forms(self):
+        # Gate run 1 (G4-5): the read and write guards read `HOOK_FORMS` and
+        # `hook_handler` from the rules. The REAL module with only `HOOK_FORMS`
+        # taken out must fail the load and deny, not crash mid-call.
+        with open(os.path.join(SCRIPTS, "guard_rules.py"), encoding="utf-8") as fh:
+            real = fh.read()
+        start = real.index("HOOK_FORMS = (")
+        end = real.index(")\n", start) + 2
+        without = real[:start] + real[end:]
+        self.assertNotIn("HOOK_FORMS = (", without)
+        python = os.path.realpath(sys.executable)
+        for hook, argv, payload in self._calls():
+            if hook not in ("read_guard_hook.py", "write_guard_hook.py"):
+                continue
+            with self.subTest(hook=hook):
+                where = tempfile.mkdtemp(dir=self.root)
+                shutil.copy(os.path.join(SCRIPTS, hook), where)
+                with open(os.path.join(where, "guard_rules.py"), "w", encoding="utf-8") as fh:
+                    fh.write(without)
+                proc = self._launch(python, os.path.join(where, hook), argv, payload,
+                                    cwd=self.root)
+                self._assert_denied(proc, "the shared guard rules could not load")
+
     def test_the_real_rule_set_loads_and_allows_a_granted_read(self):
         # The control: the same launch with the real module beside the hook
         # ALLOWS the granted path, so the denials above are the fault's.
