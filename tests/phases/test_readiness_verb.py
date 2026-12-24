@@ -779,14 +779,25 @@ class TestTheSelectedHostsBinaryIsGating(_VerbCase):
         self.assertIs(False, row["on_path"])
 
     def test_the_remedy_names_the_binary_and_the_exact_session_invocation(self):
+        # A host the guard floor does not cover: session mode is a real way round
+        # a missing binary for it.
         d = self._repo(groups_yml=GROUPS_YML)
-        _code, text = self._run(d, "--host", "claude")
-        for token in ("claude", "--mode session", "headless"):
+        _code, text = self._run(d, "--host", "codex")
+        for token in ("codex", "--mode session", "headless"):
             with self.subTest(token=token):
                 self.assertIn(token, text)
         # The invocation has to be the one `orchestrate` really takes, not an
         # invented spelling.
-        self.assertIn("driver loop --host claude --mode session", text)
+        self.assertIn("driver loop --host codex --mode session", text)
+
+    def test_a_missing_claude_is_told_to_install_claude_code_at_the_floor(self):
+        # Gate run 1 (G5-3): the floor refuses a Claude host whose version cannot be
+        # read in session mode too, so the remedy must not point there.
+        d = self._repo(groups_yml=GROUPS_YML)
+        _code, text = self._run(d, "--host", "claude")
+        self.assertIn("install `claude` (Claude Code 2.1.295 or later)", text)
+        self.assertIn("Session mode is no substitute here", text)
+        self.assertNotIn("driver loop --host claude --mode session", text)
 
     def test_the_selected_row_is_marked_in_the_table(self):
         d = self._repo(groups_yml=GROUPS_YML)
@@ -1169,7 +1180,7 @@ class TestTheCiMachine(_VerbCase):
         row = body["cli"][0]
         self.assertEqual(DEFAULT_HOST, row["host"])
         self.assertIs(False, row["on_path"])
-        self.assertIn("--mode session", row["remedy"])
+        self.assertIn("Claude Code 2.1.295 or later", row["remedy"])
 
     def test_and_the_same_fixture_is_ready_once_that_binary_exists(self):
         """The other half, so the case above is pinning the CLI row and not
