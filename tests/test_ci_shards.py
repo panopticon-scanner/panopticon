@@ -368,6 +368,21 @@ class TheWorkflowJobGraphTest(unittest.TestCase):
         self.assertEqual(TEST_JOBS, set(gate["needs"]))
         self.assertEqual("always()", str(gate.get("if", "")).strip())
 
+    def test_a_seat_push_never_reports_a_required_check_name(self):
+        # Required checks match by name on the head SHA; a seat push tests the
+        # head alone, so it must report seat-* names only.
+        for job, required in (("lint", "lint"), ("tests-passed", "tests-passed")):
+            name = self.jobs[job]["name"]
+            self.assertIn("refs/heads/claudia/", name)
+            self.assertIn("refs/heads/claudette/", name)
+            self.assertIn("&& 'seat-%s' || '%s'" % (required, required), name)
+
+    def test_only_seat_runs_share_a_concurrency_group(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as fh:
+            conc = yaml.safe_load(fh)["concurrency"]
+        self.assertIn("&& github.ref || github.run_id", conc["group"])
+        self.assertIn("github.event_name == 'push'", str(conc["cancel-in-progress"]))
+
     def test_only_the_coverage_job_gates_on_a_coverage_floor(self):
         floors = {}
         for name, job in self.jobs.items():
