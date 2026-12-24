@@ -1,9 +1,11 @@
 """Host capability posture assessment and disclosure for the driver (#3402)."""
 import os
+import re
 import sys
 
 from scripts import hosts
 from scripts.runners import outage
+import scripts.guard_rules as guard_rules
 import scripts.host_disclosure as host_disclosure
 import scripts.host_probes as host_probes
 import scripts.probes.common as probes_common
@@ -272,6 +274,9 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     refusal = _unpinned_series_refusal(host, fresh, manifest)
     if refusal:
         return refusal
+    refusal = _guard_floor_refusal(host, fresh)
+    if refusal:
+        return refusal
     # A namespace that is not a run is RECORDED, never compared (fix round 1,
     # F2). Everything the drift refusal says is about one run -- "entries
     # already dispatched were built under the previous posture", and the remedy
@@ -522,6 +527,45 @@ _REFUSAL_REASON = {
 _REFUSAL_FALLBACK = "The reviewed tree supplies part of the reviewer."
 _REFUSAL_REMEDY = ("Remove the file(s), or re-run with --allow-unenforced to "
                    "proceed with enforcement explicitly refuted.")
+
+
+GUARD_FLOOR_REFUSAL = (
+    "refusing to run: the guards need Claude Code %s or later to refuse when they fail; "
+    "the claude this run would launch (%s) %s. Upgrade Claude Code and run again.")
+
+
+def _claude_version(text):
+    """`(major, minor, patch)` from the first line `claude --version` printed, or None."""
+    m = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)(?![\d.])", text) if isinstance(text, str) else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def _guard_floor_refusal(host, fresh):
+    """A Claude host older than `guard_rules.ON_FAILURE_MIN_CLAUDE`, or one whose
+    version cannot be read, is refused before anything launches.
+
+    The guards' entries carry `onFailure: block` so a guard that cannot answer refuses
+    the call; an older build's handling of that key is undocumented, and an entry it
+    dropped would leave the guard absent. The version is the one `app_trace` recorded
+    for the binary this run resolves and launches (`fresh["apps"]`), never a second
+    lookup. Not bypassed by `--allow-unenforced`: that flag accepts an unproven tool
+    policy, not a guard that may not be there."""
+    if host != "claude":
+        return None
+    binary = hosts.spec(host).cli_binary
+    apps = fresh.get("apps") if isinstance(fresh, dict) else None
+    rows = [a for a in apps if isinstance(a, dict) and a.get("name") == binary] \
+        if isinstance(apps, list) else []
+    floor = ".".join(map(str, guard_rules.ON_FAILURE_MIN_CLAUDE))
+    row = rows[0] if rows else {}
+    shown = row.get("path") or binary
+    version = _claude_version(row.get("version"))
+    if version is None:
+        why = row.get("reason") or "printed no version this run can read"
+        return GUARD_FLOOR_REFUSAL % (floor, shown, "has no readable version (%s)" % why)
+    if version < guard_rules.ON_FAILURE_MIN_CLAUDE:
+        return GUARD_FLOOR_REFUSAL % (floor, shown, "is %s" % ".".join(map(str, version)))
+    return None
 
 
 # #3962 (owner-approved): the refusal for an agy series with no pinned tool vocabulary.

@@ -763,6 +763,40 @@ def _trusted_hook_argv(script, label):
     return executable, "-I", "-B", os.path.abspath(script)
 
 
+# What Claude Code does with a hook that cannot answer: without this key, a hook
+# that fails to start, times out or exits with an unexpected code lets the tool
+# call go ahead (a fail-OPEN). "block" makes that failure do what exit 2 does:
+# refuse the call. Claude Code 2.1.295 or later.
+ON_FAILURE = "block"
+# The oldest Claude Code that honours it. What an older build does with an unknown
+# key inside a hook entry is undocumented -- it may drop the whole entry, which
+# would leave the guard silently absent -- so a Claude host below this is refused
+# before launch (`host_posture._guard_floor_refusal`).
+ON_FAILURE_MIN_CLAUDE = (2, 1, 295)
+
+# Every form of a guard's own entry that an install has armed, newest first. Only
+# the first is ever written; the rest are read as ours (`first_contact`, a headless
+# run's own settings) so an entry an earlier install left armed is recognised and
+# replaced at the next arm, never orphaned or halted on.
+#   current            -- `-I -B`, `onFailure: block`
+#   before-on-failure  -- `-I -B`, no `onFailure` (#3848 until this change)
+#   before-3848        -- `-I`,    no `onFailure`
+HOOK_FORMS = ("current", "before-on-failure", "before-3848")
+
+
+def hook_handler(argv, baked=(), form="current"):
+    """The `{"type": "command", ...}` handler running a guard's trusted `argv` with
+    the `baked` policy path(s) after it, in `form`."""
+    if form not in HOOK_FORMS:
+        raise ValueError("unknown hook form %r" % (form,))
+    if form == "before-3848":
+        argv = _earlier_hook_argv(argv)
+    handler = {"type": "command", "command": hook_command(*argv, *baked)}
+    if form == "current":
+        handler["onFailure"] = ON_FAILURE
+    return handler
+
+
 def _earlier_hook_argv(argv):
     """`argv`, a `_trusted_hook_argv`, as an install before #3848 armed it: `-I` alone.
 

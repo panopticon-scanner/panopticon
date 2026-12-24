@@ -621,10 +621,15 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         # today's two. Nothing halts on this file: it is the run's own, rebuilt at every arm.
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")
-        earlier = [write_guard_hook._hook_entry(guards.allowlist_path, earlier=True),
-                   read_guard_hook._hook_entry(guards.scope_path, earlier=True)]
-        assert [" -I -B " in command for command in self._commands(
-            {"hooks": {"PreToolUse": earlier}})] == [False, False]
+        # The run folder's own file: an earlier install's entries are not carried, and the arm
+        # writes today's. Each earlier form: before #3848 (no `-B`), and before `onFailure`.
+        for form in ("before-3848", "before-on-failure"):
+            self._earlier_form_is_replaced(guards, run_dir, form)
+
+    def _earlier_form_is_replaced(self, guards, run_dir, form):
+        earlier = [write_guard_hook._hook_entry(guards.allowlist_path, form=form),
+                   read_guard_hook._hook_entry(guards.scope_path, form=form)]
+        assert all("onFailure" not in e["hooks"][0] for e in earlier)
         runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
         base.own_settings(guards.settings_path)
         with open(guards.settings_path, encoding="utf-8") as fh:
@@ -637,6 +642,8 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
             write_guard_hook._hook_entry(guards.allowlist_path),
             read_guard_hook._hook_entry(guards.scope_path)]}}
         assert [" -I -B " in command for command in self._commands(doc)] == [True, True]
+        assert [e["hooks"][0].get("onFailure") for e in doc["hooks"]["PreToolUse"]] == [
+            "block", "block"]
 
     def test_nothing_else_survives_an_arm_whose_second_install_fails(self, tmp_path):
         root = os.path.realpath(str(tmp_path))

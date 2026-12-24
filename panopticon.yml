@@ -445,6 +445,12 @@ groups:
       # it from Hosts keeps the surface harness beside its direct tests while
       # both leaves stay below the cap.
       - tests/test_host_evidence_wiring.py
+      # The guards refuse when they cannot answer: the Claude floor (host_posture), the
+      # Claude entries' onFailure, and unreadable input on all five guards (the agy and
+      # Gemini hooks are claimed here). Hosts, beside the Claude guards, is at its cap.
+      - tests/test_guard_floor.py
+      - tests/test_guard_on_failure.py
+      - tests/test_guards_refuse_unreadable_input.py
       - tests/probes/test_agy.py
       - tests/probes/test_gemini.py
       - tests/runners/test_gemini.py

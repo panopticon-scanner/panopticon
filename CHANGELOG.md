@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The guards refuse when they cannot answer.**
+  - **Claude guard entries:** both now carry `"onFailure": "block"`. A guard that cannot start,
+    times out or exits unexpectedly now refuses the tool call, where Claude Code let it through
+    before.
+  - **Older entries:** an entry an earlier install left armed, without the key (and, before
+    #3848, without `-B`), is still read as panopticon's own and is rewritten at the next arm.
+  - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
+    it is undocumented, so preflight now refuses a Claude host below 2.1.295, or one whose
+    version cannot be read. `--allow-unenforced` does not lift this. The version is the one
+    recorded for the binary the run launches.
+  - **Unreadable payloads:** all five guards (Claude read and write, Kimi, agy, Gemini) now deny
+    a hook payload they cannot read, whether it is not JSON or is JSON but not an object, each
+    in its own host's deny shape. The Claude and Kimi guards used to let such a call through
+    with no decision.
+
 - **The output-shape probe no longer reports PROVEN when the CLI refuses the schema (#3972).**
   agy 1.6.1 refuses a `--json-schema` it cannot validate at once, on stderr, with no JSON
   envelope. Its runner copies that stderr into the launch's error, and the probe read any such

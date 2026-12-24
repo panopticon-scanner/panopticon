@@ -76,6 +76,9 @@ markers = [
     # that builds the default host's runner by accident says so loudly instead
     # of collecting one more failed entry.
     "claude_runner: test drives the claude family's own run_entry (with an injected runner=<fake>)",
+    # The guard floor (host_posture._guard_floor_refusal) is stood in by an
+    # autouse fixture in tests/conftest.py; this marker keeps the real one.
+    "guard_floor: test drives the real Claude guard floor (host_posture._guard_floor_refusal)",
     # ci/perf-serial-split: time-bound / performance tests -- they assert an upper
     # bound on elapsed CPU/wall time, a ratio of measured times, or completion within
     # a wall-clock deadline. Under `pytest -n auto` parallel workers inflate even

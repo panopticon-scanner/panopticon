@@ -466,15 +466,19 @@ class TestMain(unittest.TestCase):
             with self.subTest(error=error.__name__), mock.patch.object(guard.json, "load", side_effect=error):
                 self.assertTrue(denied(*run(deep(1)), error.__name__))
 
-    def test_a_malformed_payload_is_tolerantly_allowed(self):
-        # The payload is the CLI's, not the model's -- Claude's hook makes the
-        # same call, and denying on it would break legitimate work on a CLI
-        # whose payload shape moved.
-        out = io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO("not json")), \
-             contextlib.redirect_stdout(out):
-            self.assertEqual(guard.main(["read", self.scope_path], env={}), 0)
-        self.assertEqual(out.getvalue(), "")
+    def test_a_malformed_payload_denies(self):
+        # Owner decision: a payload the guard cannot read is a call it cannot answer for,
+        # so it refuses, as every guard does. It used to exit 0 with no decision.
+        for raw, reason in (("not json", "kimi guard: malformed JSON on stdin"),
+                            ("[1, 2]", "kimi guard: payload is not a JSON object")):
+            with self.subTest(raw=raw):
+                out = io.StringIO()
+                with mock.patch("sys.stdin", io.StringIO(raw)), \
+                     contextlib.redirect_stdout(out):
+                    self.assertEqual(guard.main(["read", self.scope_path], env={}), 0)
+                body = json.loads(out.getvalue())["hookSpecificOutput"]
+                self.assertEqual((body["permissionDecision"], body["permissionDecisionReason"]),
+                                 ("deny", reason))
 
     def test_a_short_argv_denies_and_names_the_invocation(self):
         # I6: argv is the CONFIG's, not the CLI's. A hook the config invoked

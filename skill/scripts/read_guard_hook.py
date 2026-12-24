@@ -62,7 +62,7 @@ _GUARD_RULES_USED = (
     "_resolve_path", "_readable", "_in_dir_grant", "_glob_pattern_climbs", "_names_git_store",
     "_glob_refusal", "grant_escapes", "ESCAPES_KEY", "grant_walk", "KEYCHAINS_KEY", "UNWALKED_KEY",
     "_keychain_refusal",
-    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv",
+    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
     "resolve_policy_path", "record_denial", "scope_paths_ok")
@@ -231,7 +231,7 @@ def adjudicate(payload, scope_path, env=None):
     if guard_rules is None:
         return False, "read guard: %s" % _GUARD_RULES_FAULT
     if not isinstance(payload, dict):
-        return True, ""
+        return False, "read guard: malformed payload (not a JSON object)"
     tool_name = payload.get("tool_name", "")
     if tool_name not in _READ_TOOLS:
         return True, ""
@@ -315,26 +315,25 @@ def __getattr__(name):
     if name == "_HOOK_CMD":
         return guard_rules.hook_command(*_trusted_hook_argv())
     if name == "_HOOK_ENTRY":
-        return {"matcher": _MATCHER,
-                "hooks": [{"type": "command",
-                           "command": guard_rules.hook_command(*_trusted_hook_argv())}]}
+        return _hook_entry()
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 DEFAULT_SETTINGS_PATH = ".claude/settings.local.json"
 DEFAULT_SCOPE_PATH = ".panopticon/read-scope.json"
 
 
-def _hook_entry(scope_path=None, *, earlier=False):
+def _hook_entry(scope_path=None, *, form="current"):
     """The PreToolUse entry to register; `scope_path` bakes the absolute scope
-    file into the command, so the hook never infers it from CWD. `earlier`: the
-    entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
-    argv = list(_trusted_hook_argv())
-    if earlier:
-        argv = list(guard_rules._earlier_hook_argv(argv))
-    if scope_path:
-        argv.append(os.path.abspath(scope_path))
-    cmd = guard_rules.hook_command(*argv)
-    return {"matcher": _MATCHER, "hooks": [{"type": "command", "command": cmd}]}
+    file into the command, so the hook never infers it from CWD. `form`: one of
+    `guard_rules.HOOK_FORMS`, an earlier install's entry when not "current"."""
+    baked = [os.path.abspath(scope_path)] if scope_path else []
+    handler = guard_rules.hook_handler(list(_trusted_hook_argv()), baked, form)
+    return {"matcher": _MATCHER, "hooks": [handler]}
+
+
+def _hook_entries(scope_path=None):
+    """Every form of this guard's entry an install has armed (`guard_rules.HOOK_FORMS`)."""
+    return tuple(_hook_entry(scope_path, form=f) for f in guard_rules.HOOK_FORMS)
 
 
 def _is_our_entry(entry):
@@ -468,11 +467,15 @@ def main(argv=None):
     try:
         payload = json.load(sys.stdin)
     except ValueError:
-        return 0  # tolerant: a malformed hook payload never blocks legitimate work
+        # A payload the guard cannot read is a call it cannot answer for: it refuses, as every
+        # other guard does. Allowing it let any unreadable input through unadjudicated.
+        print(_deny_response("read guard: malformed JSON on stdin"))
+        return 0
     except (RecursionError, MemoryError) as exc:     # #3186: a crash here would fail OPEN
         print(_deny_response("read guard: payload too deep to adjudicate (%s)" % type(exc).__name__))
         return 0
     if not isinstance(payload, dict):
+        print(_deny_response("read guard: payload is not a JSON object"))
         return 0
     try:
         # #2006: the interpreter check, INSIDE the envelope -- it used to run at import, where its
@@ -489,7 +492,7 @@ def main(argv=None):
             allow, reason = adjudicate(payload, policy)
     except Exception as exc:  # noqa: BLE001 -- fail CLOSED, never crash the hook
         # A non-2 exit is NON-blocking in Claude Code (the tool proceeds), so an uncaught
-        # exception here would fail OPEN despite every tolerant early return above.
+        # exception here would fail OPEN despite every refusal above.
         print(_deny_response("read guard crashed: %s" % exc))
         return 0
     if allow:

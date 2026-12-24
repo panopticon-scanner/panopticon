@@ -58,7 +58,7 @@ _GUARD_RULES_USED = (
     "ALLOWLIST_VERSION", "UNBOUND_ENTRY", "MARKER_PREFIX", "ENV_ENTRY_ID", "ARTIFACT_DIR",
     "SYMLINKED_COMPONENT", "UNMEASURABLE_COMPONENT", "ESCAPED_ARTIFACT_TREE", "PARENT_COMPONENT",
     "_escaped_component", "bind", "_load_allowlist", "hook_command", "_trusted_hook_argv",
-    "_earlier_hook_argv",
+    "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load", "atomic_write_json", "_write_hook_entry", "_remove_hook_entry",
     "_armed", "resolve_policy_path", "record_denial")
 
@@ -287,7 +287,7 @@ def adjudicate(payload, allowlist_path, env=None):
     if guard_rules is None:
         return False, "write guard: %s" % _GUARD_RULES_FAULT
     if not isinstance(payload, dict):
-        return True, ""
+        return False, "write guard: malformed payload (not a JSON object)"
     tool_name = payload.get("tool_name", "")
     if tool_name not in _WRITE_TOOLS:
         return True, ""
@@ -382,12 +382,16 @@ def main(argv=None):
     try:
         payload = json.load(sys.stdin)
     except ValueError:
-        return 0  # tolerant: a malformed hook payload never blocks legitimate work
+        # A payload the guard cannot read is a call it cannot answer for: it refuses, as every
+        # other guard does. Allowing it let any unreadable input through unadjudicated.
+        print(_deny_response("write guard: malformed JSON on stdin"))
+        return 0
     except (RecursionError, MemoryError) as exc:     # #3186: a crash here would fail OPEN
         print(_deny_response("write guard: payload too deep to adjudicate (%s)" % type(exc).__name__))
         return 0
     if not isinstance(payload, dict):
-        return 0  # tolerant: a well-formed-but-unexpected-shape payload never blocks
+        print(_deny_response("write guard: payload is not a JSON object"))
+        return 0
     try:
         # #2391/#2394: roster test, interpreter check and adjudication INSIDE the envelope: a non-2
         # exit is NON-blocking in Claude Code (the Write proceeds), so a raise here fails OPEN.
@@ -428,15 +432,17 @@ def __getattr__(name):
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
-def _hook_entry(allowlist_path=None, *, earlier=False):
+def _hook_entry(allowlist_path=None, *, form="current"):
     """The entry to register; `allowlist_path` is baked in absolutely, never inferred from a CWD.
-    `earlier`: the entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
-    argv = _trusted_hook_argv()
-    if earlier:
-        argv = guard_rules._earlier_hook_argv(argv)
+    `form`: one of `guard_rules.HOOK_FORMS`, an earlier install's entry when not "current"."""
     baked = [os.path.abspath(allowlist_path)] if allowlist_path else []
-    cmd = guard_rules.hook_command(*argv, *baked)
-    return {"matcher": _MATCHER, "hooks": [{"type": "command", "command": cmd}]}
+    handler = guard_rules.hook_handler(list(_trusted_hook_argv()), baked, form)
+    return {"matcher": _MATCHER, "hooks": [handler]}
+
+
+def _hook_entries(allowlist_path=None):
+    """Every form of this guard's entry an install has armed (`guard_rules.HOOK_FORMS`)."""
+    return tuple(_hook_entry(allowlist_path, form=f) for f in guard_rules.HOOK_FORMS)
 
 
 def _is_our_entry(entry):

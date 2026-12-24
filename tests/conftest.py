@@ -455,6 +455,37 @@ def _no_claude_entries(request, monkeypatch):
     monkeypatch.setattr(_claude_runner.Runner, "run_entry", _refuse_claude_run_entry)
 
 
+# --- the guard floor: real only where a test asks for it ----------------------
+# `host_posture._guard_floor_refusal` refuses a Claude host whose recorded
+# version is below the guard floor or cannot be read. The suite never launches a
+# real CLI, so the record is stood in for (`_no_live_host_launches` above) or the
+# whole probe run is (dozens of modules hand the posture step an artifact with no
+# `apps`). Read as written, every one of those is an unreadable version and would
+# refuse. So the floor is off unless a test carries `@pytest.mark.guard_floor`,
+# the way `claude_runner` opts into the real run_entry: tests/test_guard_floor.py
+# drives it on real records, through the posture step.
+# Patched for the whole SESSION, not per test: module-scoped fixtures run loops before any
+# function-scoped fixture (tests/test_fault_injection.py builds its outcomes that way), and
+# they would meet the real floor otherwise. A marked test gets the real one back.
+_REAL_GUARD_FLOOR = []                  # the real function, captured once per session
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _guard_floor_stood_in():
+    import scripts.host_posture as host_posture
+    _REAL_GUARD_FLOOR.append(host_posture._guard_floor_refusal)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(host_posture, "_guard_floor_refusal", lambda host, fresh: None)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _guard_floor_only_where_marked(request, monkeypatch):
+    if "guard_floor" in request.keywords:
+        import scripts.host_posture as host_posture
+        monkeypatch.setattr(host_posture, "_guard_floor_refusal", _REAL_GUARD_FLOOR[0])
+
+
 # --- #2873: every test starts, and ends, as a fresh scan does ----------------
 # `run_tools()` empties seven process-global ledgers when a run STARTS -- the
 # five postures the manifest reports (network, suppression, scanner config,
