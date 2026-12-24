@@ -630,10 +630,14 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         earlier = [write_guard_hook._hook_entry(guards.allowlist_path, form=form),
                    read_guard_hook._hook_entry(guards.scope_path, form=form)]
         assert all("onFailure" not in e["hooks"][0] for e in earlier)
+        today = [write_guard_hook._hook_entry(guards.allowlist_path),
+                 read_guard_hook._hook_entry(guards.scope_path)]
+        # Gate run 1 (G2-4): the rebuild carries them AS today's, in one write, so
+        # the file is never left without either guard.
         runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
         base.own_settings(guards.settings_path)
         with open(guards.settings_path, encoding="utf-8") as fh:
-            assert json.load(fh) == {}
+            assert json.load(fh) == {"hooks": {"PreToolUse": today}}
         runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
         guards.arm([self._entry(run_dir)])
         with open(guards.settings_path, encoding="utf-8") as fh:
@@ -644,6 +648,25 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         assert [" -I -B " in command for command in self._commands(doc)] == [True, True]
         assert [e["hooks"][0].get("onFailure") for e in doc["hooks"]["PreToolUse"]] == [
             "block", "block"]
+
+    def test_an_interrupted_re_arm_leaves_both_guards_registered(self, tmp_path):
+        # Gate run 1 (G2-4): a re-arm over an earlier install's entries, interrupted
+        # after the rebuild and before either installer runs. The file must still
+        # register both guards -- it used to be `{}` for that window.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        for form in ("before-on-failure", "before-3848"):
+            earlier = [write_guard_hook._hook_entry(guards.allowlist_path, form=form),
+                       read_guard_hook._hook_entry(guards.scope_path, form=form)]
+            runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
+            with mock.patch.object(write_guard_hook, "install",
+                                   side_effect=KeyboardInterrupt), \
+                    pytest.raises(KeyboardInterrupt):
+                guards.arm([self._entry(run_dir)])
+            with open(guards.settings_path, encoding="utf-8") as fh:
+                pre = json.load(fh)["hooks"]["PreToolUse"]
+            assert pre == [write_guard_hook._hook_entry(guards.allowlist_path),
+                           read_guard_hook._hook_entry(guards.scope_path)], form
 
     def test_nothing_else_survives_an_arm_whose_second_install_fails(self, tmp_path):
         root = os.path.realpath(str(tmp_path))

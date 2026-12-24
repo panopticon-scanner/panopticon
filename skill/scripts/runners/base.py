@@ -7,6 +7,7 @@ contract lives here rather than in __init__ (layout rule: docstring-only).
 import concurrent.futures
 import dataclasses
 import importlib
+import json
 import os
 import sys
 import time
@@ -38,23 +39,36 @@ def own_settings(path):
 
     The file is the run folder's, never the operator's: unlike a session's
     `.claude/settings.local.json` there is nothing of anyone else's in it to
-    keep, so it is built fresh rather than merged from disk. Only the exact
-    entries the two installers write for this run folder are carried, so a
-    re-arm while another fan-out is in flight never passes through a state
-    with either guard missing. Returns `path`."""
+    keep, so it is built fresh rather than merged from disk. Only the two
+    guards' own entries for this run folder are carried, each in today's form
+    (an earlier install's entry is rewritten as today's here, in the same write),
+    so a re-arm -- interrupted, or while another fan-out is in flight -- never
+    passes through a state with either guard missing. Returns `path`."""
     run_dir = os.path.dirname(path)
+    # Every form each guard has armed (`guard_rules.HOOK_FORMS`), mapped to today's
+    # entry: an earlier install's entry is carried AS today's, in this one atomic
+    # write, so a re-arm interrupted before its installers run still leaves both
+    # guards registered -- never the `{}` that dropping them first used to leave.
     try:
-        exact = [write_guard_hook._hook_entry(os.path.join(run_dir, ALLOWLIST_FILE)),
-                 read_guard_hook._hook_entry(os.path.join(run_dir, SCOPE_FILE))]
+        today = {}
+        for guard, policy in ((write_guard_hook, ALLOWLIST_FILE),
+                              (read_guard_hook, SCOPE_FILE)):
+            forms = guard._hook_entries(os.path.join(run_dir, policy))
+            for form in forms:
+                today[json.dumps(form, sort_keys=True)] = forms[0]
     except RuntimeError:                # no hook can be built: carry nothing
-        exact = []
+        today = {}
     try:
         doc = guard_rules._load(path)
     except RuntimeError:                # unreadable: nothing in it is kept
         doc = None
     hooks = doc.get("hooks") if isinstance(doc, dict) else None
     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-    ours = [h for h in pre if h in exact] if isinstance(pre, list) else []
+    ours = []
+    for entry in pre if isinstance(pre, list) else []:
+        mapped = today.get(json.dumps(entry, sort_keys=True)) if isinstance(entry, dict) else None
+        if mapped is not None and mapped not in ours:
+            ours.append(mapped)
     fresh = {"hooks": {"PreToolUse": ours}} if ours else {}
     if doc != fresh:
         guard_rules.atomic_write_json(path, fresh, indent=2)
