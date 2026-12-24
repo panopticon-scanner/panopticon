@@ -36,11 +36,28 @@ UNREADABLE = {
 }
 
 
-class _BrokenStdin(io.StringIO):
-    """A stdin whose read fails, as a closed or broken pipe does."""
+class _DiesMidRead(io.RawIOBase):
+    """A pipe that delivers the start of a payload, then fails: a guard cut off mid-call."""
 
-    def read(self, *_args):
-        raise OSError(5, "Input/output error")
+    def __init__(self):
+        super().__init__()
+        self.delivered = False
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self.delivered:
+            raise OSError(5, "Input/output error")
+        self.delivered = True
+        part = b'{"tool_name": "Read", "tool_input": {"file_path": "/tmp/x"'
+        buffer[:len(part)] = part
+        return len(part)
+
+
+def _stdin_that_dies_mid_read():
+    raw = _DiesMidRead()
+    return raw, io.TextIOWrapper(io.BufferedReader(raw), encoding="utf-8")
 
 
 def _claude_shape(text):
@@ -118,14 +135,17 @@ class TestEveryGuardRefusesUnreadableInput(unittest.TestCase):
                     run()
                 self.assertIn("%s: malformed JSON on stdin" % label, out.getvalue())
 
-    def test_a_stdin_that_cannot_be_read_is_refused(self):
-        # The read raising used to escape main() with no decision printed.
+    def test_a_guard_cut_off_mid_read_denies_and_never_allows(self):
+        # Gate run 1 (G4-6, G3-4), in-process: part of the payload arrives, then the read
+        # raises. That used to escape main() with no decision printed.
         for label, run, own_deny, shape in self._hooks():
             with self.subTest(guard=label):
                 out = io.StringIO()
-                with mock.patch("sys.stdin", _BrokenStdin()), \
+                raw, stdin = _stdin_that_dies_mid_read()
+                with mock.patch("sys.stdin", stdin), \
                         contextlib.redirect_stdout(out):
                     rc = run()
+                self.assertTrue(raw.delivered)        # it did start reading
                 self.assertEqual(rc, 0)
                 self.assertEqual(shape(out.getvalue().strip())[1], "deny")
                 self.assertEqual(shape(out.getvalue().strip()), shape(own_deny.strip()))

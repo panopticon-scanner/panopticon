@@ -13,6 +13,8 @@ test; that Claude Code counts a signal-killed hook as an unexpected exit is an
 inference from its docs ("a non-zero exit other than 0 or 2").
 """
 import os
+import shlex
+import sys
 import tempfile
 import unittest
 
@@ -35,6 +37,21 @@ class TestTheEntriesBlockOnFailure(unittest.TestCase):
                     self.assertEqual(set(handler), {"type", "command", "onFailure"})
                     self.assertEqual(handler["onFailure"], "block")
                     self.assertEqual(handler["type"], "command")
+
+    def test_a_guard_that_cannot_start_is_covered_by_its_entry(self):
+        # Gate run 1 (G4-6), at the entry level: the command names the interpreter and the
+        # hook by absolute path, so nothing on PATH stands in for a missing one, and
+        # `onFailure: block` is what refuses the call then. That Claude Code acts on it is
+        # the host's side, and not shown here.
+        for label, guard in GUARDS:
+            for policy in (None, "/tmp/policy.json"):
+                with self.subTest(guard=label, policy=policy):
+                    handler = guard._hook_entry(policy)["hooks"][0]
+                    argv = shlex.split(handler["command"])
+                    self.assertTrue(os.path.isabs(argv[0]), argv)
+                    self.assertEqual(argv[0], os.path.realpath(sys.executable))
+                    self.assertIn(os.path.abspath(guard.__file__), argv)
+                    self.assertEqual(handler["onFailure"], "block")
 
     def test_the_value_is_the_one_claude_code_names(self):
         self.assertEqual(guard_rules.ON_FAILURE, "block")
