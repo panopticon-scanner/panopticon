@@ -75,15 +75,17 @@ class TestTheEntriesBlockOnFailure(unittest.TestCase):
 class TestAGuardThatCannotAnswerGivesNoAllow(unittest.TestCase):
     """The guard as its entry runs it, through `sh` as the host does.
 
-    The shell script is a fixed literal, `exec "$@"`, and the guard's argv rides in as
-    separate arguments -- never interpolated into the script. That argv is the guard's own
-    trusted argv plus its policy path, and is checked to be exactly what the entry's
-    command spells."""
+    The shell script is a fixed literal (`"$@"`, or `exec "$@"` behind a readiness byte),
+    and the guard's argv rides in as separate arguments -- never interpolated into the
+    script. That argv is the guard's own trusted argv plus its policy path, and is checked
+    to be exactly what the entry's command spells."""
 
     # Before exec, the shell writes one byte to stderr: the test waits for it, so the
     # kill lands once the guard is starting -- no sleep, no timing guess.
     _READY_THEN_EXEC = 'printf r >&2; exec "$@"'
-    _EXEC = 'exec "$@"'
+    # Run as the shell's child, as the host runs a hook command. Not `exec`: when exec
+    # cannot find the program, macOS /bin/sh exits 126 where dash and bash exit 127.
+    _RUN = '"$@"'
 
     def _argv(self, guard):
         policy = os.path.join(tempfile.gettempdir(), "policy.json")
@@ -120,7 +122,7 @@ class TestAGuardThatCannotAnswerGivesNoAllow(unittest.TestCase):
             with self.subTest(guard=label):
                 argv = self._argv(guard)
                 argv[0] = os.path.join(tempfile.gettempdir(), "no-such-python-%d" % os.getpid())
-                proc = subprocess.run(["/bin/sh", "-c", self._EXEC, "sh", *argv],
+                proc = subprocess.run(["/bin/sh", "-c", self._RUN, "sh", *argv],
                                       input=b"{}", capture_output=True, timeout=10)
                 self.assertEqual(proc.returncode, 127)
                 self.assertNotIn(proc.returncode, (0, 2))
