@@ -315,10 +315,11 @@ def run_probes(host, review_root, session_root=None, registration_dir=None,
     # capability probes, and only on a headless run.
     cli_flags = {}
     session_root = session_root or os.getcwd()
+    guard_floor.reset()              # this trace decides afresh; `check` below re-pins
     apps = app_trace.host_apps(host, review_root)
     # Before any probe: a Claude below the guard floor, or with no readable version, is
     # refused here, so not even a canary launches it; a passing one is pinned, and every
-    # later bare `claude` launch runs that same file (`guard_floor`).
+    # later `claude` launch runs that same file (`guard_floor`).
     guard_floor.check(host, apps)
     cache = probe_cache.ProbeCache(
         host, apps, registration_dir=registration_dir,

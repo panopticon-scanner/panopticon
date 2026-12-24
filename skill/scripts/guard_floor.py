@@ -13,10 +13,11 @@ Three things hold that refusal in place:
   even by a canary (`host_probes.run_probes`). The posture step checks the
   recorded artifact again (`host_posture._guard_floor_refusal`).
 - A passing check PINS that real path (`pin`), for this process.
-- Every bare `claude` launch after that is held to the pin
-  (`runners.children.ChildProcesses.launch`): it runs the pinned file itself,
-  and refuses if PATH now resolves `claude` to a different one -- a binary
-  swapped between the check and the launch is never run.
+- Every `claude` launch after that is held to the pin
+  (`runners.children.ChildProcesses.launch`), whether it names the bare command
+  or a path to it, as the `--help` probes do: it runs the pinned file itself,
+  and refuses if `claude` now resolves to a different one -- a binary swapped
+  between the check and the launch is never run.
 """
 import os
 import re
@@ -97,16 +98,17 @@ def check(host, apps):
 
 
 def pinned(command):
-    """The checked real path for a bare `command`, or None when nothing was pinned
-    (another host, an absolute path, or no check in this process)."""
-    return _PINNED.get(command) if command == BINARY else None
+    """The checked real path for `command` -- `claude`, or any path to a file of that
+    name -- or None when nothing was pinned (another binary, or no check in this
+    process)."""
+    return _PINNED.get(BINARY) if os.path.basename(command) == BINARY else None
 
 
 def held_to_pin(command, resolved_path):
     """The path a launch of `command` must run: the pin, when there is one.
 
-    Raises `FloorRefused` when PATH now resolves `command` to a different real
-    file than the one whose version was checked."""
+    Raises `FloorRefused` when `command` now resolves to a different real file
+    than the one whose version was checked."""
     pin = pinned(command)
     if pin is None:
         return resolved_path
@@ -118,5 +120,6 @@ def held_to_pin(command, resolved_path):
 
 
 def reset():
-    """Forget the pin (tests; a fresh process starts with none)."""
+    """Forget the pin. `run_probes` does before it traces the binary again, so a
+    Claude upgraded during a long loop is checked and re-pinned, not refused."""
     _PINNED.clear()

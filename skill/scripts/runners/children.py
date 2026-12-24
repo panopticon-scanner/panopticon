@@ -290,8 +290,8 @@ class ChildProcesses:
         resolved = executable.resolve(requested_argv[0], review_root,
                                       child_env.get("PATH", ""))
         child_env["PATH"] = resolved.path_env
-        # A bare `claude` runs the very file whose version passed the guard floor, or
-        # does not run: `held_to_pin` raises if PATH now resolves it elsewhere.
+        # `claude` runs the very file whose version passed the guard floor, or does not
+        # run: `held_to_pin` raises if it now resolves elsewhere.
         launch_argv = [guard_floor.held_to_pin(requested_argv[0], resolved.path)] + \
             requested_argv[1:]
         encoding = locale.getpreferredencoding(False)

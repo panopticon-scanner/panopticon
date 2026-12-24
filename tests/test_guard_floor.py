@@ -331,9 +331,37 @@ class TestTheCheckedBinaryIsTheOneLaunched(unittest.TestCase):
         self.assertIn(self.other, str(caught.exception))
         self.assertIn(self.checked, str(caught.exception))
 
+    def test_a_path_to_claude_is_held_to_the_pin_too(self):
+        # The `--help` probes resolve `claude` themselves and launch the path.
+        guard_floor.check("claude", [_record("2.1.295 (Claude Code)", path=self.checked)])
+        self.assertEqual(self._launch([self.link, "--help"]), [[self.checked, "--help"]])
+        os.unlink(self.link)
+        os.symlink(self.other, self.link)
+        with self.assertRaises(guard_floor.FloorRefused):
+            self._launch([self.link, "--help"])
+
+    def test_an_upgrade_between_two_probe_runs_is_checked_again_not_refused(self):
+        root = tempfile.mkdtemp(prefix="review-root-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        _LaunchSpy(self)
+        pins_at_trace = []
+
+        def traced(path):
+            def host_apps(_host, _root):
+                pins_at_trace.append(guard_floor.pinned("claude"))
+                return [_record("2.1.300 (Claude Code)", path=path)]
+            return mock.patch("scripts.app_trace.host_apps", host_apps)
+        for path in (self.checked, self.other):
+            with traced(path):
+                host_probes.run_probes("claude", root)
+            self.assertEqual(guard_floor.pinned("claude"), path)
+        # No pin while the binary is traced, so its own `--version` read is not held
+        # to the previous one.
+        self.assertEqual(pins_at_trace, [None, None])
+
     def test_without_a_pin_and_for_other_binaries_nothing_changes(self):
         # No check in this process: the resolved path, as before.
         self.assertEqual(self._launch(["claude", "--version"]), [[self.checked, "--version"]])
         guard_floor.check("claude", [_record("2.1.295 (Claude Code)", path=self.checked)])
-        # An absolute path is not a bare `claude`: app_trace's own version read.
+        # Another file name is not `claude`.
         self.assertEqual(self._launch([self.other, "--version"]), [[self.other, "--version"]])
