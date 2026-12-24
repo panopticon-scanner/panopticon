@@ -18,7 +18,6 @@ import shlex
 import signal
 import subprocess
 import tempfile
-import time
 import unittest
 
 from scripts import guard_rules
@@ -74,27 +73,42 @@ class TestTheEntriesBlockOnFailure(unittest.TestCase):
 
 
 class TestAGuardThatCannotAnswerGivesNoAllow(unittest.TestCase):
-    """The real hook command from the entry, run as the host would: `sh -c`."""
+    """The guard as its entry runs it, through `sh` as the host does.
 
-    def _command(self, guard):
-        return guard._hook_entry(os.path.join(tempfile.gettempdir(), "policy.json"))[
-            "hooks"][0]["command"]
+    The shell script is a fixed literal, `exec "$@"`, and the guard's argv rides in as
+    separate arguments -- never interpolated into the script. That argv is the guard's own
+    trusted argv plus its policy path, and is checked to be exactly what the entry's
+    command spells."""
+
+    # Before exec, the shell writes one byte to stderr: the test waits for it, so the
+    # kill lands once the guard is starting -- no sleep, no timing guess.
+    _READY_THEN_EXEC = 'printf r >&2; exec "$@"'
+    _EXEC = 'exec "$@"'
+
+    def _argv(self, guard):
+        policy = os.path.join(tempfile.gettempdir(), "policy.json")
+        argv = [*guard._trusted_hook_argv(), os.path.abspath(policy)]
+        command = guard._hook_entry(policy)["hooks"][0]["command"]
+        self.assertEqual(shlex.split(command), argv)       # the entry runs exactly this
+        return argv
 
     def test_a_guard_killed_mid_call_exits_unexpectedly_with_no_decision(self):
         for label, guard in GUARDS:
             with self.subTest(guard=label):
-                # stdin is held open, so the guard is mid-call -- waiting on its payload --
-                # when it is killed.
-                proc = subprocess.Popen(["/bin/sh", "-c", "exec " + self._command(guard)],
+                # stdin is held open, so the guard is mid-call -- it has not been handed
+                # its payload -- when it is killed.
+                proc = subprocess.Popen(["/bin/sh", "-c", self._READY_THEN_EXEC, "sh",
+                                         *self._argv(guard)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE)
                 try:
-                    time.sleep(0.2)
+                    self.assertEqual(proc.stderr.read(1), b"r")    # the guard is starting
                     proc.send_signal(signal.SIGKILL)
                     out, _err = proc.communicate(timeout=10)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+                        proc.wait(timeout=10)
                 self.assertEqual(proc.returncode, -signal.SIGKILL)
                 self.assertNotIn(proc.returncode, (0, 2))    # neither an allow nor exit 2
                 self.assertEqual(out, b"")                    # no decision was printed
@@ -104,9 +118,9 @@ class TestAGuardThatCannotAnswerGivesNoAllow(unittest.TestCase):
         # deleted): the shell cannot start the guard at all.
         for label, guard in GUARDS:
             with self.subTest(guard=label):
-                argv = shlex.split(self._command(guard))
+                argv = self._argv(guard)
                 argv[0] = os.path.join(tempfile.gettempdir(), "no-such-python-%d" % os.getpid())
-                proc = subprocess.run(["/bin/sh", "-c", guard_rules.hook_command(*argv)],
+                proc = subprocess.run(["/bin/sh", "-c", self._EXEC, "sh", *argv],
                                       input=b"{}", capture_output=True, timeout=10)
                 self.assertEqual(proc.returncode, 127)
                 self.assertNotIn(proc.returncode, (0, 2))
