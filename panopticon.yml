@@ -419,6 +419,9 @@ groups:
       - skill/scripts/_bootstrap.py
       - skill/scripts/__init__.py
       - skill/scripts/host_posture.py
+      # The Claude Code floor the guards' onFailure entries need: the check run_probes
+      # makes before any probe, and the pin every later `claude` launch is held to.
+      - skill/scripts/guard_floor.py
       - skill/scripts/run_lock.py
       # #3493 / #3494: Orchestration:Hosts and Orchestration:Runners are at the
       # 48-file cap; keeping the agy and gemini guard hooks, probe harnesses,
