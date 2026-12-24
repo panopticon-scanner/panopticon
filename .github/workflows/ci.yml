@@ -3,10 +3,20 @@ name: CI
 on:
   # #3618: release/** is the stable line (release/5.5 first); it gets the same
   # gate as main, on push and on the backport PRs that target it.
+  # Seat branches (claudia/**, claudette/**) run the same jobs on push, so a dev
+  # seat can check its work before any PR exists; the coordinator opens the PR
+  # after the gates. House rule: a seat pushes once per batch of commits, not per
+  # commit, and `concurrency` below cancels a seat run its next push supersedes.
   push:
-    branches: [main, 'release/**']
+    branches: [main, 'release/**', 'claudia/**', 'claudette/**']
   pull_request:
     branches: [main, 'release/**']
+
+# One run per seat branch: a newer push cancels the older run. main, release/**
+# and PR runs are never cancelled (each SHA's run there is its own record).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/claudia/') || startsWith(github.ref, 'refs/heads/claudette/')) }}
 
 # #1784 (ARC-3955973987): stated here, not inherited. This file's package
 # installs are safe because its token is read-only, and until this block that
