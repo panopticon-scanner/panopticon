@@ -411,6 +411,12 @@ def _record_gemini_denial(payload, reason, env):
         pass
 
 
+
+def _no_constant(name):
+    """`json.load`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
 def main(argv=None, env=None):
     """`argv` is `[read_scope_path, write_allowlist_path]` (or `[mode, data_path]`).
     `argv` is strictly authoritative (environment variables never override policy
@@ -418,7 +424,11 @@ def main(argv=None, env=None):
     args = sys.argv[1:] if argv is None else list(argv)
     env = os.environ if env is None else env
     try:
-        payload = json.load(sys.stdin)
+        payload = json.load(sys.stdin, parse_constant=_no_constant)
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        _deny("gemini guard: stdin could not be read")
+        return 0
     except ValueError:
         _deny("gemini guard: malformed JSON on stdin")
         return 0

@@ -376,11 +376,21 @@ def _resolve_allowlist_path(argv_path=None):
                                            "write-allowlist.json")
 
 
+
+def _no_constant(name):
+    """`json.load`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
 def main(argv=None):
     """`argv` is the arg list AFTER the program name (default: the real one); [] = bare."""
     args = sys.argv[1:] if argv is None else argv
     try:
-        payload = json.load(sys.stdin)
+        payload = json.load(sys.stdin, parse_constant=_no_constant)
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        print(_deny_response("write guard: stdin could not be read"))
+        return 0
     except ValueError:
         # A payload the guard cannot read is a call it cannot answer for: it refuses, as every
         # other guard does. Allowing it let any unreadable input through unadjudicated.

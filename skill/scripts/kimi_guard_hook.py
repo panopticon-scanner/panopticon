@@ -303,6 +303,12 @@ def _data_path(argv_path, env_var, env):
     return env.get(env_var) or ""
 
 
+
+def _no_constant(name):
+    """`json.load`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
 def main(argv=None, env=None):
     """`argv` is [mode, data_path]; `env` defaults to os.environ. Always
     returns 0: a non-zero exit is NON-blocking on Kimi (fail-open), so every
@@ -310,7 +316,11 @@ def main(argv=None, env=None):
     args = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     try:
-        payload = json.load(sys.stdin)
+        payload = json.load(sys.stdin, parse_constant=_no_constant)
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        _deny("kimi guard: stdin could not be read")
+        return 0
     except ValueError:
         # A payload the guard cannot read is a call it cannot answer for: it
         # refuses, as every other guard does. Allowing it let any unreadable

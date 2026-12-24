@@ -29,7 +29,18 @@ UNREADABLE = {
     "a string": '"Read"',
     "a number": "3",
     "null": "null",
+    # Gate run 1: not JSON, though Python's parser accepts them by default.
+    "NaN": '{"tool_name": "Read", "note": NaN}',
+    "Infinity": '{"tool_name": "Read", "note": Infinity}',
+    "-Infinity": '{"tool_name": "Write", "note": -Infinity}',
 }
+
+
+class _BrokenStdin(io.StringIO):
+    """A stdin whose read fails, as a closed or broken pipe does."""
+
+    def read(self, *_args):
+        raise OSError(5, "Input/output error")
 
 
 def _claude_shape(text):
@@ -97,6 +108,28 @@ class TestEveryGuardRefusesUnreadableInput(unittest.TestCase):
                             contextlib.redirect_stdout(out):
                         run()
                     self.assertIn("%s: %s" % (label, says), out.getvalue())
+
+    def test_a_constant_that_is_not_json_is_refused_as_malformed(self):
+        for label, run, _own, _shape in self._hooks():
+            with self.subTest(guard=label):
+                out = io.StringIO()
+                with mock.patch("sys.stdin", io.StringIO('{"note": NaN}')), \
+                        contextlib.redirect_stdout(out):
+                    run()
+                self.assertIn("%s: malformed JSON on stdin" % label, out.getvalue())
+
+    def test_a_stdin_that_cannot_be_read_is_refused(self):
+        # The read raising used to escape main() with no decision printed.
+        for label, run, own_deny, shape in self._hooks():
+            with self.subTest(guard=label):
+                out = io.StringIO()
+                with mock.patch("sys.stdin", _BrokenStdin()), \
+                        contextlib.redirect_stdout(out):
+                    rc = run()
+                self.assertEqual(rc, 0)
+                self.assertEqual(shape(out.getvalue().strip())[1], "deny")
+                self.assertEqual(shape(out.getvalue().strip()), shape(own_deny.strip()))
+                self.assertIn("%s: stdin could not be read" % label, out.getvalue())
 
     def test_adjudicate_refuses_a_payload_that_is_not_an_object(self):
         for label, decide in (
