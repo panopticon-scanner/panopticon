@@ -1,5 +1,6 @@
 """driver loop (spec 4.3): the engine driven by a process, with a fake runner."""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import scripts.codex_host as codex_host
 import scripts.driver as driver
 import scripts.codex_read_tools as codex_read_tools
 import scripts.dispatch as dispatch
+import scripts.guard_rules as guard_rules
 import scripts.orchestrate as orchestrate
 import scripts.phases.runio as runio
 import scripts.read_guard_hook as read_guard_hook
@@ -690,6 +692,60 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         guards.arm([self._entry(run_dir)])
         with open(guards.settings_path, encoding="utf-8") as fh:
             assert list(json.load(fh)) == ["hooks"]
+
+    def test_a_file_that_cannot_be_read_refuses_the_arm_and_is_kept(self, tmp_path):
+        # Gate runs 2 and 3 (G3-6): an EIO read as "empty", and the rebuild wrote `{}`
+        # over a file that may have registered both guards.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        real_open = open
+
+        def failing(path, *args, **kwargs):
+            if path == guards.settings_path:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_open(path, *args, **kwargs)
+        with mock.patch.object(guard_rules, "open", failing, create=True), \
+                pytest.raises(RuntimeError, match="unreadable"):
+            guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+        assert len(json.loads(before)["hooks"]["PreToolUse"]) == 2
+
+    def test_the_rebuild_carries_a_duplicated_entry_once(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        write, read = (write_guard_hook._hook_entries(guards.allowlist_path),
+                       read_guard_hook._hook_entries(guards.scope_path))
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            *write, *read, write[0], read[0]]}})       # every form of each, and today's twice
+        base.own_settings(guards.settings_path)
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            assert json.load(fh) == {"hooks": {"PreToolUse": [write[0], read[0]]}}
+
+    def test_the_rebuild_keeps_nothing_of_a_wrong_typed_container(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        entry = write_guard_hook._hook_entry(guards.allowlist_path)
+        for doc in ({"hooks": {"PreToolUse": entry}}, {"hooks": {"PreToolUse": 7}},
+                    {"hooks": {"PreToolUse": None}}, {"hooks": [entry]}, [entry], 7,
+                    {"hooks": {"PreToolUse": [None, 7, "x", [entry]]}}):
+            runio._write_json(guards.settings_path, doc)
+            base.own_settings(guards.settings_path)
+            with open(guards.settings_path, encoding="utf-8") as fh:
+                assert json.load(fh) == {}, doc
+
+    def test_the_rebuild_leaves_an_unchanged_file_alone(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            write_guard_hook._hook_entry(guards.allowlist_path),
+            read_guard_hook._hook_entry(guards.scope_path)]}})
+        with mock.patch.object(base.guard_rules, "atomic_write_json") as written:
+            assert base.own_settings(guards.settings_path) == guards.settings_path
+        assert not written.called
 
     def test_a_session_s_settings_are_still_merged(self, tmp_path):
         # The session file is the operator's own; its keys stay.
