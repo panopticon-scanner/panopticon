@@ -24,7 +24,7 @@ FROM ${NVD_DATA_REF} AS nvd-data
 # The split is scheduled for 5.3 -- one stage per
 # toolchain, still ONE published image, so a break in one toolchain cannot invalidate
 # the others' layers.
-FROM python:3.12-slim@sha256:2c941e860699f878900b0edc2403613c234d4b32eda3cc9fa7036991a2a63c4a
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
