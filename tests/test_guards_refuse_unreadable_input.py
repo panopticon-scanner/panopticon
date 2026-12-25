@@ -154,11 +154,13 @@ class TestEveryGuardRefusesUnreadableInput(unittest.TestCase):
                     self.assertIn("%s: malformed JSON on stdin" % label, out.getvalue())
 
     def test_a_closed_stdin_is_refused(self):
-        for label, run, _own, _shape in self._hooks()[:3]:
+        # Python binds `sys.stdin` to None when fd 0 is closed at start-up.
+        for label, run, own_deny, shape in self._hooks():
             with self.subTest(guard=label):
                 out = io.StringIO()
                 with mock.patch("sys.stdin", None), contextlib.redirect_stdout(out):
                     self.assertEqual(run(), 0)
+                self.assertEqual(shape(out.getvalue().strip()), shape(own_deny.strip()))
                 self.assertIn("%s: stdin could not be read" % label, out.getvalue())
 
     def test_a_guard_cut_off_mid_read_denies_and_never_allows(self):

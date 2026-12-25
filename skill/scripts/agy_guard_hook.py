@@ -358,6 +358,8 @@ def main(argv=None, env=None):
     args = sys.argv[1:] if argv is None else list(argv)
     env = os.environ if env is None else env
     try:
+        if sys.stdin is None:            # the host started the hook with stdin closed
+            raise OSError("stdin is closed")
         payload = json.load(sys.stdin, parse_constant=_no_constant)
     except OSError:
         # The read itself failed: no payload, so no call this guard can answer for.
