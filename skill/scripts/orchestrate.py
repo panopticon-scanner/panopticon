@@ -64,6 +64,17 @@ def _after_first_run(review_root):
     return False
 
 
+def _content(path):
+    """The bytes at `path`: b"" when there is no such file, None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return b""
+    except OSError:
+        return None
+
+
 class Guards:
     """Arm and disarm both guards for one mode (spec 5.1)."""
 
@@ -92,18 +103,39 @@ class Guards:
             # root is cwd. Anything planted there since the contact halts here. Skipped
             # when it is a root the contact checked under another spelling (#3538 B1).
             first_contact.mark_session_root(self.session_root, self.assessed)
-        armed = {e.get("id") for e in self.armed_entries}
-        self.armed_entries += [e for e in entries
-                               if isinstance(e, dict) and e.get("id") not in armed]
+        # Counted as armed only once a grant of ours is on disk. An arm refused before that
+        # -- an unreadable settings file, no trusted interpreter, an interrupt -- armed
+        # nothing, and cleanup must not take down the guards it found there.
+        where = ({"settings_path": runners_base.own_settings(self.settings_path),
+                  "allowlist_path": self.allowlist_path} if self.mode == "headless"
+                 else {"session_root": self.session_root})
+        before = _content(self.allowlist_path)
+        try:
+            write_guard_hook.install(entries, **where)
+        except BaseException:
+            if None not in (before, after := _content(self.allowlist_path)) and after != before:
+                self._count_armed(entries)      # cut off after its grants landed
+            raise
+        self._count_armed(entries)
         if self.mode == "headless":
-            write_guard_hook.install(entries, settings_path=runners_base.own_settings(
-                self.settings_path), allowlist_path=self.allowlist_path)
             added = read_guard_hook.install(entries, settings_path=self.settings_path,
                                             scope_path=self.scope_path)
             self.entry_scopes.write(added)
         else:
-            write_guard_hook.install(entries, session_root=self.session_root)
             read_guard_hook.install(entries, session_root=self.session_root)
+
+    def _count_armed(self, entries):
+        armed = {e.get("id") for e in self.armed_entries}
+        self.armed_entries += [e for e in entries
+                               if isinstance(e, dict) and e.get("id") not in armed]
+
+    def release(self, entries):
+        """Disarm those of `entries` this object armed, and touch nothing when it armed
+        none: the cleanup after an arm that may have been refused."""
+        ids = {e.get("id") for e in entries if isinstance(e, dict)}
+        ours = [e for e in self.armed_entries if e.get("id") in ids]
+        if ours:
+            self.disarm(ours)
 
     def disarm(self, entries=None):
         """Scoped to `entries` when given (another fan-out may still be live), else total."""
@@ -353,7 +385,7 @@ def _loop(args, pause, held):
                     run_dir, iterations)), review_root, guards, ledger, namespace, mode, runner)
             done, total, handled, landed = 0, len(pending), [], []
             too_large_stops: list[str] = []
-            with opened.before_launch(teardown=lambda: guards.disarm(pending)):
+            with opened.before_launch(teardown=lambda: guards.release(pending)):
                 guards.arm(pending)
                 tally.pause_before_launch(mode, pending)   # #2506, before any launch
                 # #1732: the ONE shape proof, here not at posture time: the guards are armed NOW, so it is confined.

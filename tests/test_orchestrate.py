@@ -714,6 +714,59 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
             assert fh.read() == before
         assert len(json.loads(before)["hooks"]["PreToolUse"]) == 2
 
+    def test_a_hook_that_cannot_be_built_refuses_the_arm_and_keeps_the_file(self, tmp_path):
+        # Gate run 4 (G4-15): with no trusted interpreter nothing on file could be
+        # recognised as ours, and the rebuild wrote `{}` over both guards.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        with mock.patch.object(guard_rules.sys, "executable", ""), pytest.raises(RuntimeError):
+            guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+        assert guards.armed_entries == []
+
+    def test_an_arm_cut_off_after_its_grants_landed_is_recorded(self, tmp_path):
+        # The other half of "a refused arm records nothing": one whose grants reached the
+        # allowlist did arm something, and cleanup has to take exactly that down. In a real
+        # run folder, where the installer carries another fan-out's grant.
+        run_dir = os.path.join(os.path.realpath(str(tmp_path)), ".panopticon", "runs", "t1")
+        os.makedirs(run_dir)
+
+        def entry(domain):
+            return dict(self._entry(run_dir), id="review-app-" + domain,
+                        out_file=os.path.join(run_dir, "findings-app-%s.json" % domain))
+        orchestrate.Guards("headless", run_dir=run_dir).arm([entry("SEC")])
+        guards = orchestrate.Guards("headless", run_dir=run_dir)
+
+        def granted():
+            return sorted(write_guard_hook._read_allowlist(guards.allowlist_path))
+        with mock.patch.object(guard_rules, "_write_hook_entry", side_effect=KeyboardInterrupt), \
+                pytest.raises(KeyboardInterrupt):
+            guards.arm([entry("ACC")])
+        assert granted() == ["review-app-ACC", "review-app-SEC"]
+        assert [e["id"] for e in guards.armed_entries] == ["review-app-ACC"]
+        guards.release([entry("SEC"), entry("ACC")])
+        assert granted() == ["review-app-SEC"]
+        assert write_guard_hook.is_armed(guards.settings_path, guards.allowlist_path)[0]
+        assert read_guard_hook.is_armed(guards.settings_path, guards.scope_path)[0]
+
+    def test_a_release_with_nothing_armed_touches_nothing(self, tmp_path):
+        # Both guards registered, no grants on disk: a disarm of no entries would find no
+        # grant left and take the hooks down.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            write_guard_hook._hook_entry(guards.allowlist_path),
+            read_guard_hook._hook_entry(guards.scope_path)]}})
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        guards.release([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+
     def test_the_rebuild_carries_a_duplicated_entry_once(self, tmp_path):
         root = os.path.realpath(str(tmp_path))
         guards, _run_dir = self._guards(root, "setup")

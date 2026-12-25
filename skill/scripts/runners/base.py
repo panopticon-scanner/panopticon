@@ -49,15 +49,13 @@ def own_settings(path):
     # entry: an earlier install's entry is carried AS today's, in this one atomic
     # write, so a re-arm interrupted before its installers run still leaves both
     # guards registered -- never the `{}` that dropping them first used to leave.
-    try:
-        today = {}
-        for guard, policy in ((write_guard_hook, ALLOWLIST_FILE),
-                              (read_guard_hook, SCOPE_FILE)):
-            forms = guard._hook_entries(os.path.join(run_dir, policy))
-            for form in forms:
-                today[json.dumps(form, sort_keys=True)] = forms[0]
-    except RuntimeError:                # no hook can be built: carry nothing
-        today = {}
+    # With no trusted interpreter no hook can be built: that RuntimeError refuses the arm
+    # before this file is touched, since nothing on it could be recognised as ours.
+    today = {}
+    for guard, policy in ((write_guard_hook, ALLOWLIST_FILE), (read_guard_hook, SCOPE_FILE)):
+        forms = guard._hook_entries(os.path.join(run_dir, policy))
+        for form in forms:
+            today[json.dumps(form, sort_keys=True)] = forms[0]
     try:
         doc = guard_rules._load(path)
     except RuntimeError as exc:

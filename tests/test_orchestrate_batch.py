@@ -1,5 +1,6 @@
 """Loop batch discard and rollback tests."""
 import contextlib
+import errno
 import io
 import os
 import shutil
@@ -10,6 +11,7 @@ from unittest import mock
 
 
 import scripts.driver as driver
+import scripts.guard_rules as guard_rules
 import scripts.ledger as ledger_mod
 import scripts.loop_batch as loop_batch
 import scripts.orchestrate as orchestrate
@@ -584,6 +586,58 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                                   if r.get("status") == ledger_mod.CANCELLED])
                 if name == "interrupt":
                     self.assertIn(loop_batch.INTERRUPTED_IDLE, status["message"])
+
+    def test_a_refused_re_arm_leaves_the_guards_already_there_alone(self):
+        # Gate run 4 (G3-6, G4-12, G5-7), through the loop. The run folder already holds
+        # both guards, armed for the same entries by a loop that died. This loop's arm is
+        # refused before anything of its own lands, and its cleanup -- the window's
+        # teardown, then `_finish` -- used to take them down.
+        real_open = open
+
+        def one_eio(path):
+            failed = []
+
+            def opener(name, *args, **kwargs):
+                if name == path and not failed:
+                    failed.append(name)               # the next read succeeds
+                    raise OSError(errno.EIO, "Input/output error")
+                return real_open(name, *args, **kwargs)
+            return mock.patch.object(guard_rules, "open", opener, create=True)
+
+        faults = {
+            "EIO on the first read": one_eio,
+            "interrupt at the first installer": lambda _path: mock.patch.object(
+                write_guard_hook, "install", side_effect=KeyboardInterrupt),
+            "no trusted interpreter": lambda _path: mock.patch.object(
+                write_guard_hook, "_trusted_hook_argv", side_effect=RuntimeError("untrusted")),
+        }
+        for name, fault in faults.items():
+            with self.subTest(fault=name):
+                d, floor = self._repo(floor=("SEC",))
+                runner = FakeRunner()
+                real_arm, before = orchestrate.Guards.arm, {}
+
+                def arm(guards, entries):
+                    dead = orchestrate.Guards("headless", run_dir=runner.run_dir)
+                    real_arm(dead, entries)
+                    for path in (guards.settings_path, guards.allowlist_path, guards.scope_path):
+                        with open(path, "rb") as fh:
+                            before[path] = fh.read()
+                    with fault(guards.settings_path):
+                        real_arm(guards, entries)
+
+                with mock.patch.object(orchestrate.Guards, "arm", arm), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    status = self._return_persist(d, floor, runner)
+                self.assertEqual(status["status"], "error", status)
+                self.assertEqual(runner.launched, [])
+                self.assertEqual(len(before), 3)
+                for path, body in before.items():
+                    self.assertTrue(os.path.exists(path), path)
+                    with open(path, "rb") as fh:
+                        self.assertEqual(fh.read(), body, path)
+                self.assertEqual((True, True), self._guards_armed(runner))
+                self.assertEqual([], self._manifests(runner.run_dir))
 
     def test_the_guards_come_down_before_the_lock_is_released(self):
         # #3227 review: the batch record IS the lock, so its grants come down
