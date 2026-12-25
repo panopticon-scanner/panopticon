@@ -39,7 +39,7 @@ REFUSAL = (
 # not `\s`, which also matches control characters such as 0x1C. A
 # prerelease ("2.1.295-rc.1"), a glued suffix ("2.1.295garbled") or anything else
 # is not a release this floor can place, so it reads as unreadable and refuses.
-_VERSION = re.compile(r"[ \t]*v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?=[ \t\r\n]|\Z)")
+_VERSION = re.compile(r"[ \t]*v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?=[ \t]|\Z)")
 _MAX_SHOWN = 4096
 
 # {bare command name: the real path its version was checked on}, for this process.

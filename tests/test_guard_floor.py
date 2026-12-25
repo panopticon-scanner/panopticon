@@ -10,6 +10,7 @@ is the one `app_trace` recorded for the binary this run resolves and launches.
 The suite stands this refusal in everywhere else (tests/conftest.py); this
 module keeps the real one.
 """
+import errno
 import os
 import shutil
 import tempfile
@@ -163,7 +164,7 @@ class TestAClippedVersionLineIsNeverJudged(unittest.TestCase):
                     self.assertIsNone(guard_floor.claude_version("2.1.295%s-rc.1" % control))
 
     def test_an_ordinary_line_and_a_long_description_still_pass(self):
-        for printed in ("2.1.295\n", "2.1.295 (Claude Code)\n", "\n2.1.295\nmore\n",
+        for printed in ("2.1.295\n", "2.1.295 (Claude Code)\n", "2.1.295\nmore\n",
                         "2.1.295 " + "a long description " * 40 + "\n"):
             with self.subTest(printed=printed[:30]):
                 self.assertIsNone(self._refusal(printed))
@@ -194,6 +195,65 @@ class TestAClippedVersionLineIsNeverJudged(unittest.TestCase):
 
     def test_a_number_too_long_for_an_int_is_unreadable_not_a_crash(self):
         self.assertIsNone(guard_floor.claude_version("2.1." + "9" * 5000))
+
+
+class TestTheVersionIsReadFromTheFirstLinesBytes(unittest.TestCase):
+    """Gate run 4: the capture itself changed what the binary printed before anything
+    judged it. A real child, through the real launcher, for each case."""
+
+    def _trace(self, printed, reader=None):
+        """The `claude` record for a CLI printing `printed`, a `printf` format."""
+        from scripts import app_trace
+        from scripts.runners import children
+        with tempfile.TemporaryDirectory() as trusted, tempfile.TemporaryDirectory() as target:
+            path = os.path.join(trusted, "claude")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nprintf '%s'\n" % printed)
+            os.chmod(path, 0o700)
+            with mock.patch.dict(os.environ, {"PATH": trusted}), \
+                    mock.patch.object(app_trace, "DEFAULT_RUNNER", children.launch), \
+                    mock.patch.object(children.tools_base, "read_capped",
+                                      reader or children.tools_base.read_capped):
+                return app_trace.trace_command("claude", target)
+
+    def _refused(self, record):
+        self.assertIsNone(record["version"])
+        self.assertIn("has no readable version", str(guard_floor.refusal("claude", [record])))
+
+    def test_a_bare_carriage_return_is_not_a_line_break(self):
+        for printed in (r"2.1.295\r-rc.1\n", r"2.1.295\r\r\n", r"2.1.295\r",
+                        r"\r2.1.295\n"):
+            with self.subTest(printed=printed):
+                self._refused(self._trace(printed))
+
+    def test_a_read_that_fails_part_way_is_refused(self):
+        def dies(_stream, _cap, chunks):
+            chunks.append(b"2.1.295")            # the start of `2.1.295-not-a-release`
+            raise OSError(errno.EIO, "Input/output error")
+        record = self._trace(r"2.1.295-not-a-release\n", reader=dies)
+        self._refused(record)
+        self.assertIn("`--version` failed", record["reason"])
+
+    def test_a_blank_first_line_is_refused(self):
+        for printed in (r"\n2.1.295\n", r"  \t\n2.1.295\n", r"\r\n2.1.295\r\n", r"\n", ""):
+            with self.subTest(printed=printed):
+                self._refused(self._trace(printed))
+
+    def test_a_first_line_that_is_not_utf_8_is_refused(self):
+        self._refused(self._trace(r"2.1.295 \377\n"))
+
+    def test_what_follows_the_first_line_is_not_read(self):
+        for tail in (r"\377\n", r"2.1.1\n", r"\r-rc.1", r"\000"):
+            with self.subTest(tail=tail):
+                record = self._trace(r"2.1.295 (Claude Code)\n" + tail)
+                self.assertEqual(record["version"], "2.1.295 (Claude Code)")
+                self.assertIsNone(guard_floor.refusal("claude", [record]))
+
+    def test_the_valid_controls_still_pass(self):
+        for printed in (r"2.1.295\r\n", r"2.1.295 (Claude Code)\r\nmore\r\n", "2.1.295",
+                        "2.1.295 " + "a long description " * 40 + r"\n"):
+            with self.subTest(printed=printed[:30]):
+                self.assertIsNone(guard_floor.refusal("claude", [self._trace(printed)]))
 
 
 class TestARefusalIsRedacted(unittest.TestCase):
@@ -454,6 +514,15 @@ class TestTheCheckedBinaryIsTheOneLaunched(unittest.TestCase):
         record = app_trace.trace("claude", self.link, runner)
         self.assertEqual(seen, [self.checked])               # the file, not the link
         self.assertEqual(record["path"], self.checked)
+
+    def test_only_an_absolute_path_is_pinned(self):
+        # Gate run 4 (G4-14): a relative one would be pinned under whatever the cwd was.
+        for path in ("claude", "bin/claude", "./claude", None, 7):
+            with self.subTest(path=path):
+                guard_floor.reset()
+                guard_floor.check("claude", [_record("2.1.295", path=path)])
+                self.assertIsNone(guard_floor.pinned("claude"))
+                self.assertEqual(guard_floor.held_to_pin("claude", self.checked), self.checked)
 
     def test_a_bare_claude_runs_the_pinned_file(self):
         guard_floor.check("claude", [_record("2.1.295 (Claude Code)", path=self.checked)])

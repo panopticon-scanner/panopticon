@@ -39,7 +39,6 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _VERSION = re.compile(r"[ -~]{1,%d}\Z" % MAX_VERSION)
 _PRINTABLE = re.compile(r"[ -~]+\Z")
-_BLANK = " \t\r\n"                     # what may be trimmed off a line: no control character
 _MAX_PATH = 4096
 _MAX_REASON = 200
 _MAX_APPS = 8
@@ -64,22 +63,30 @@ def _digest(path):
 
 
 def _version(path, runner, launch_kwargs):
-    """The version fields of the record, from the first line `<path> --version` prints:
-    `{}` when it printed none, else `version`, that line bounded to MAX_VERSION.
+    """The version fields of the record, from the FIRST line `<path> --version` prints:
+    `{}` when that line is blank or not printable, else `version`, bounded to MAX_VERSION.
 
-    A line longer than that is CLIPPED, and a clipped string may not be judged as a
+    Captured as bytes and cut at the first `\\n` alone, with one `\\r` before it allowed
+    (CRLF). A text-mode capture turns a bare `\\r` into a line break, and
+    `str.splitlines` breaks on 0x1C and others: either hides the rest of the line behind
+    a clean-looking version. Nothing after the first line is decoded or judged. A read
+    that failed raises out of the launcher, and a first line that is not UTF-8 raises
+    here; `trace` records both as a version it could not read.
+
+    A line longer than the bound is CLIPPED, and a clipped string may not be judged as a
     version: what the cut took could be the suffix that makes it another release. So a
     clipped record also carries `version_token`, the first blank-delimited token of the
     COMPLETE line, or None when that token alone is over the bound. `guard_floor` reads
-    the token then, never the clipped line.
-
-    Split on the newline only: `str.splitlines` also breaks on 0x1C and other control
-    characters, which would hide the rest of the line behind a clean-looking version."""
-    proc = runner([path, "--version"], capture_output=True, text=True,
+    the token then, never the clipped line."""
+    proc = runner([path, "--version"], capture_output=True, text=False,
                   timeout=VERSION_TIMEOUT, **launch_kwargs)
-    out = proc.stdout or ""
-    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
-    line = text.lstrip(_BLANK).split("\n", 1)[0].rstrip(_BLANK)
+    out = proc.stdout or b""
+    if isinstance(out, str):             # a runner that captures text whatever it is asked
+        out = out.encode("utf-8")
+    first, newline, _rest = out.partition(b"\n")
+    if newline and first.endswith(b"\r"):
+        first = first[:-1]
+    line = first.decode("utf-8").strip(" \t")
     if proc.returncode != 0 or not _PRINTABLE.match(line):
         return {}
     if len(line) <= MAX_VERSION:

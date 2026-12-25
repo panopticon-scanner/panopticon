@@ -117,6 +117,7 @@ class _Capture:
 
     def __init__(self, proc, data, stop_on=None):
         self.proc, self.chunks, self.capped = proc, [], False
+        self.read_error = None
         self.stop_on, self.stop, self.window = stop_on, threading.Event(), b""
         self.feeder = None
         if proc.stdin is not None:
@@ -150,8 +151,10 @@ class _Capture:
     def _read(self):
         try:
             self.capped = tools_base.read_capped(self.proc.stdout, STDOUT_CAP, self.chunks)
-        except (OSError, ValueError):       # the pipe was closed under us
-            pass
+        except (OSError, ValueError) as exc:
+            # The pipe was closed under us, on the way out of a launch already ending --
+            # or the read itself failed, and `chunks` is a prefix: `launch` decides.
+            self.read_error = exc
 
     def wait(self, timeout):
         """"done", "capped", "stopped" or "timeout"; on "done" the child has exited."""
@@ -268,7 +271,8 @@ class ChildProcesses:
         #3246: the wait is `_Capture`, `communicate` bounded. stdout past
         `STDOUT_CAP` ends the group and raises `HostOutputExceeded`, which every
         family's `except Exception` turns into a failed entry; stderr keeps its
-        last `STDERR_CAP` bytes.
+        last `STDERR_CAP` bytes. A stdout read that FAILS raises OSError: a partial
+        reply is never returned as a whole one.
 
         `capture_output` exists for signature parity and must be true: both
         streams are always piped, because the parsers downstream read both and
@@ -323,7 +327,7 @@ class ChildProcesses:
                         raise HostStopped(requested_argv, out, err)
                     raise subprocess.TimeoutExpired(requested_argv, timeout, output=out, stderr=err)
                 out, err = capture.streams(PARTIAL_OUTPUT_GRACE)
-                if text:
+                if text and capture.read_error is None:
                     out, err = _text(out, encoding), _text(err, encoding)
             except (subprocess.TimeoutExpired, HostOutputExceeded, HostStopped):
                 raise
@@ -359,6 +363,11 @@ class ChildProcesses:
                         pipe.close()
                     except OSError:         # already closed by a reader
                         pass
+        if capture.read_error is not None:
+            # The child exited, and its stdout was cut short: what was read is a prefix of
+            # what it said, so it is never returned as its answer.
+            raise OSError("stdout of %s could not be read to its end: %s" % (
+                requested_argv[0], type(capture.read_error).__name__)) from capture.read_error
         return subprocess.CompletedProcess(requested_argv, proc.returncode, out, err)
 
     def register_child(self, proc):
