@@ -463,7 +463,7 @@ class TestMain(unittest.TestCase):
                 self.assertTrue("too deep" not in out or denied(rc, out, "RecursionError"))
         # The parse failing, whatever the depth that makes it fail here: a deny naming the error.
         for error in (RecursionError, MemoryError):
-            with self.subTest(error=error.__name__), mock.patch.object(guard.json, "load", side_effect=error):
+            with self.subTest(error=error.__name__), mock.patch.object(guard, "_read_payload", side_effect=error):
                 self.assertTrue(denied(*run(deep(1)), error.__name__))
 
     def test_a_malformed_payload_denies(self):

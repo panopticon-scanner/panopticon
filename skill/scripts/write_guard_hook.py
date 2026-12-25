@@ -378,15 +378,29 @@ def _resolve_allowlist_path(argv_path=None):
 
 
 def _no_constant(name):
-    """`json.load`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    """`json.loads`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
     payload carrying one is malformed and refused, never adjudicated."""
     raise ValueError("non-standard JSON constant %s" % name)
+
+
+def _read_payload():
+    """The hook payload on stdin, from its BYTES decoded strictly as UTF-8.
+
+    The text layer over stdin can be lenient: it smuggles an undecodable byte through as
+    a surrogate, and the guard would then adjudicate a call the host did not send. Bytes
+    that are not UTF-8 raise UnicodeDecodeError, a ValueError: malformed, so refused."""
+    if sys.stdin is None:                # the host started the hook with stdin closed
+        raise OSError("stdin is closed")
+    raw = getattr(sys.stdin, "buffer", None)      # a text-only stdin has no byte layer
+    text = sys.stdin.read() if raw is None else raw.read().decode("utf-8")
+    return json.loads(text, parse_constant=_no_constant)
+
 
 def main(argv=None):
     """`argv` is the arg list AFTER the program name (default: the real one); [] = bare."""
     args = sys.argv[1:] if argv is None else argv
     try:
-        payload = json.load(sys.stdin, parse_constant=_no_constant)
+        payload = _read_payload()
     except OSError:
         # The read itself failed: no payload, so no call this guard can answer for.
         print(_deny_response("write guard: stdin could not be read"))

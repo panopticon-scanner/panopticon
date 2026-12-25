@@ -1074,7 +1074,7 @@ class TestMain(unittest.TestCase):
                 self.assertTrue("too deep" not in out or denied(rc, out, "RecursionError"))
         # The parse failing, whatever the depth that makes it fail here: a deny naming the error.
         for error in (RecursionError, MemoryError):
-            with self.subTest(error=error.__name__), mock.patch.object(wg.json, "load", side_effect=error):
+            with self.subTest(error=error.__name__), mock.patch.object(wg, "_read_payload", side_effect=error):
                 self.assertTrue(denied(*self._run_main(deep(1), allowlist_paths=["a.py"]), error.__name__))
 
     def test_missing_allowlist_file_denies_write(self):

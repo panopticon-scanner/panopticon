@@ -135,6 +135,32 @@ class TestEveryGuardRefusesUnreadableInput(unittest.TestCase):
                     run()
                 self.assertIn("%s: malformed JSON on stdin" % label, out.getvalue())
 
+    def test_bytes_that_are_not_utf_8_are_refused_as_malformed(self):
+        # The bad byte is in the tool name: smuggled through as a surrogate, the name
+        # matches no guarded tool, and the guard said nothing -- which is an allow.
+        # The stream is lenient, as the hooks' own stdin is.
+        payloads = (b'{"tool_name": "Read\xff", "tool_input": {"file_path": "/etc/passwd"}}',
+                    b'{"tool_name": "Write", "tool_input": {"file_path": "/tmp/\xff"}}',
+                    b"\xff")
+        for label, run, own_deny, shape in self._hooks()[:3]:       # Claude's two, and Kimi's
+            for raw in payloads:
+                with self.subTest(guard=label, raw=raw):
+                    out = io.StringIO()
+                    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8",
+                                             errors="surrogateescape")
+                    with mock.patch("sys.stdin", stdin), contextlib.redirect_stdout(out):
+                        self.assertEqual(run(), 0)
+                    self.assertEqual(shape(out.getvalue().strip()), shape(own_deny.strip()))
+                    self.assertIn("%s: malformed JSON on stdin" % label, out.getvalue())
+
+    def test_a_closed_stdin_is_refused(self):
+        for label, run, _own, _shape in self._hooks()[:3]:
+            with self.subTest(guard=label):
+                out = io.StringIO()
+                with mock.patch("sys.stdin", None), contextlib.redirect_stdout(out):
+                    self.assertEqual(run(), 0)
+                self.assertIn("%s: stdin could not be read" % label, out.getvalue())
+
     def test_a_guard_cut_off_mid_read_denies_and_never_allows(self):
         # Gate run 1 (G4-6, G3-4), in-process: part of the payload arrives, then the read
         # raises. That used to escape main() with no decision printed.

@@ -11,6 +11,7 @@ import ast
 import contextlib
 import errno
 import inspect
+import itertools
 import json
 import os
 import shutil
@@ -294,19 +295,17 @@ class TestABrokenRuleSetDeniesAtLaunch(_HookLaunch):
 
     def test_the_claude_guards_refuse_rules_without_the_entry_forms(self):
         # Gate run 1 (G4-5): the read and write guards read `HOOK_FORMS` and
-        # `hook_handler` from the rules. The REAL module with only `HOOK_FORMS`
+        # `hook_handler` from the rules. The REAL module with only one of them
         # taken out must fail the load and deny, not crash mid-call.
         with open(os.path.join(SCRIPTS, "guard_rules.py"), encoding="utf-8") as fh:
             real = fh.read()
-        start = real.index("HOOK_FORMS = (")
-        end = real.index(")\n", start) + 2
-        without = real[:start] + real[end:]
-        self.assertNotIn("HOOK_FORMS = (", without)
         python = os.path.realpath(sys.executable)
-        for hook, argv, payload in self._calls():
+        for name, (hook, argv, payload) in itertools.product(
+                ("HOOK_FORMS", "hook_handler"), self._calls()):
             if hook not in ("read_guard_hook.py", "write_guard_hook.py"):
                 continue
-            with self.subTest(hook=hook):
+            without = "%s\ndel %s\n" % (real, name)
+            with self.subTest(hook=hook, missing=name):
                 where = tempfile.mkdtemp(dir=self.root)
                 shutil.copy(os.path.join(SCRIPTS, hook), where)
                 with open(os.path.join(where, "guard_rules.py"), "w", encoding="utf-8") as fh:
