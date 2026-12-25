@@ -23,6 +23,10 @@ from scripts import guard_floor
 from scripts import host_posture
 from scripts import host_probes
 from scripts import hosts
+from scripts.phases import persist
+from scripts.phases import runio
+from scripts.probes import claude as claude_probes
+from scripts.probes import common as probes_common
 from tests.test_host_evidence_wiring import _Args
 
 pytestmark = pytest.mark.guard_floor
@@ -102,7 +106,7 @@ class TestTheFloor(unittest.TestCase):
     def test_no_record_of_the_claude_binary_is_refused(self):
         # Nothing recorded, the key absent, a shape that is not a list, or only
         # another app's record: there is no version of the launched binary to read.
-        for apps in ([], None, "claude", [_record("2.1.330", name="codex")], [{}]):
+        for apps in ([], None, "claude", 7, 0, {}, [_record("2.1.330", name="codex")], [{}]):
             with self.subTest(apps=apps):
                 self.assertIsNotNone(self._refusal(apps))
         self.assertIsNotNone(host_posture._guard_floor_refusal("claude", {"capabilities": {}}))
@@ -124,6 +128,92 @@ class TestTheFloor(unittest.TestCase):
 
     def test_the_floor_is_onfailures_own_release(self):
         self.assertEqual(guard_floor.MIN_CLAUDE, (2, 1, 295))
+
+
+class TestAClippedVersionLineIsNeverJudged(unittest.TestCase):
+    """Gate runs 2 and 3: `app_trace` bounds the recorded line at MAX_VERSION, and the
+    floor read that clipped string, so a suffix past the cut was accepted. Driven
+    through the real `trace`, from what the binary prints to the refusal."""
+
+    def _refusal(self, printed):
+        from scripts import app_trace
+
+        def runner(_argv, **_kwargs):
+            return mock.Mock(returncode=0, stdout=printed)
+        record = app_trace.trace("claude", "/opt/claude/bin/claude", runner)
+        self.assertLessEqual(len(record["version"] or ""), app_trace.MAX_VERSION)
+        return guard_floor.refusal("claude", [record])
+
+    def test_a_suffix_past_the_cut_is_refused(self):
+        for name, token in (
+                ("zero-padded", "2.1." + "0" * 300 + "295"),
+                ("zero-padded, glued suffix", "2.1." + "0" * 193 + "295-rc.1"),
+                ("long digits, glued suffix", "2.1." + "9" * 196 + "garbled"),
+                ("cut exactly before the suffix", "2.1." + "9" * 196 + "-rc.1")):
+            for tail in ("\n", " (Claude Code)\n"):
+                with self.subTest(token=name, tail=tail):
+                    self.assertIn("has no readable version", str(self._refusal(token + tail)))
+
+    def test_a_control_character_does_not_end_the_version(self):
+        # `str.splitlines` breaks on most of these, and `\s` matches some of them.
+        for control in "\x0b\x0c\x1c\x1d\x1e\x1f\x85\u2028\x00\x1b\t":
+            with self.subTest(control=repr(control)):
+                self.assertIsNotNone(self._refusal("2.1.295%s-rc.1\n" % control))
+                if control != "\t":                  # a blank ends a token; these do not
+                    self.assertIsNone(guard_floor.claude_version("2.1.295%s-rc.1" % control))
+
+    def test_an_ordinary_line_and_a_long_description_still_pass(self):
+        for printed in ("2.1.295\n", "2.1.295 (Claude Code)\n", "\n2.1.295\nmore\n",
+                        "2.1.295 " + "a long description " * 40 + "\n"):
+            with self.subTest(printed=printed[:30]):
+                self.assertIsNone(self._refusal(printed))
+        self.assertIn("is 2.1.294", self._refusal("2.1.294 " + "words " * 80))
+
+    def test_a_clipped_record_is_judged_by_its_whole_token_alone(self):
+        # Pinned apart from the digit bound, which refuses an over-long token too and so
+        # would hide the loss of this rule.
+        for token, refused in (("2.1.295", False), ("2.1.295-rc.1", True), (None, True)):
+            with self.subTest(token=token):
+                row = dict(_record("2.1.295 (Claude Code)"), version_token=token)
+                self.assertEqual(guard_floor.refusal("claude", [row]) is not None, refused)
+
+    def test_the_trace_records_the_whole_token_or_none(self):
+        from scripts import app_trace
+        bound = app_trace.MAX_VERSION
+        for printed, want in (
+                ("2.1.295 (Claude Code)", {"version": "2.1.295 (Claude Code)"}),
+                ("9" * bound, {"version": "9" * bound}),
+                ("2.1.295 " + "x" * bound,
+                 {"version": ("2.1.295 " + "x" * bound)[:bound], "version_token": "2.1.295"}),
+                ("9" * bound + "-rc.1", {"version": "9" * bound, "version_token": None})):
+            with self.subTest(printed=printed[:12]):
+                record = app_trace.trace("claude", "/opt/claude/bin/claude", lambda *_a, **_k:
+                                         mock.Mock(returncode=0, stdout=printed + "\n"))
+                self.assertEqual({k: v for k, v in record.items()
+                                  if k.startswith("version")}, want)
+
+    def test_a_number_too_long_for_an_int_is_unreadable_not_a_crash(self):
+        self.assertIsNone(guard_floor.claude_version("2.1." + "9" * 5000))
+
+
+class TestARefusalIsRedacted(unittest.TestCase):
+    """The path and the reason go through the shared redactor."""
+
+    SECRET = "ghp_" + "A1b2" * 9
+
+    def test_the_floor_refusal(self):
+        path = "/home/x/%s/claude" % self.SECRET
+        for row in (_record("2.1.294", path=path),
+                    _record(None, path=path, reason="could not run %s" % path)):
+            refusal = guard_floor.refusal("claude", [row])
+            self.assertNotIn(self.SECRET, refusal)
+            self.assertIn("[REDACTED", refusal)
+
+    def test_the_pin_refusal(self):
+        guard_floor.check("claude", [_record("2.1.295", path="/a/%s/claude" % self.SECRET)])
+        with self.assertRaises(guard_floor.FloorRefused) as caught:
+            guard_floor.held_to_pin("claude", "/b/%s/claude" % self.SECRET)
+        self.assertNotIn(self.SECRET, str(caught.exception))
 
 
 class TestThePostureStepRefuses(unittest.TestCase):
@@ -263,6 +353,53 @@ class TestNothingLaunchesBelowTheFloor(unittest.TestCase):
                 self.assertIsNone(guard_floor.pinned("claude"))   # the pin is dropped
 
 
+class TestAResumedRunIsCheckedAgain(unittest.TestCase):
+    """Gate runs 2 and 3 (G4-3): a check skipped once the settings, or the posture, are
+    on disk survived the suite, because each of the two checks hid the other's absence.
+    So each is driven alone here, with both files saved by a first batch at the floor."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="review-root-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.manifest = {"host": "claude", "run_id": "r1" * 4, "created": "2026-12-24",
+                         "security_mode": "standard", "session_dir": self.root}
+        self.args = _Args(target=self.root, session_dir=None, mode="headless", run_home=None)
+        self.spy = _LaunchSpy(self)
+        # The first batch: its posture recorded at the floor, its settings armed.
+        with self._probes([_record("2.1.295 (Claude Code)")]):
+            self.assertIsNone(driver._establish_host_posture(
+                self.root, self.manifest, self.args))
+        self.settings = probes_common.headless_settings_path(self.root)
+        runio._write_json(self.settings, {"hooks": {"PreToolUse": []}})
+        self.posture = os.path.join(persist.run_dir(self.root), runio.HOST_CAPABILITIES)
+        self.assertTrue(os.path.isfile(self.settings))
+        self.assertTrue(os.path.isfile(self.posture))
+
+    def _probes(self, apps):
+        return mock.patch.object(host_probes, "run_probes", return_value=_fresh(apps))
+
+    def test_run_probes_itself_refuses_a_downgrade(self):
+        # Called directly: the posture step's own check cannot cover for it.
+        for version in ("2.1.294 (Claude Code)", None):
+            with self.subTest(version=version), \
+                    mock.patch("scripts.app_trace.host_apps", return_value=[_record(version)]), \
+                    self.assertRaises(guard_floor.FloorRefused):
+                host_probes.run_probes("claude", self.root, session_root=self.root,
+                                       settings_path=self.settings)
+        self.assertEqual(self.spy.calls, [])
+
+    def test_the_posture_step_itself_refuses_old_version_evidence(self):
+        # The probe run stood in, so only the backstop sees the old version.
+        with open(self.posture, encoding="utf-8") as fh:
+            before = fh.read()
+        for version in ("2.1.294 (Claude Code)", None):
+            with self.subTest(version=version), self._probes([_record(version)]):
+                err = driver._establish_host_posture(self.root, self.manifest, self.args)
+                self.assertIn("2.1.295 or later", str(err))
+        with open(self.posture, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)          # the refused evidence is not saved
+
+
 class TestTheCheckedBinaryIsTheOneLaunched(unittest.TestCase):
     """Gate run 1 (G2-1, G5-2, G4-1, G1-3): the version is read on the binary's real
     path, that path is pinned, and a later bare `claude` launch runs it -- or, when
@@ -339,6 +476,38 @@ class TestTheCheckedBinaryIsTheOneLaunched(unittest.TestCase):
         os.symlink(self.other, self.link)
         with self.assertRaises(guard_floor.FloorRefused):
             self._launch([self.link, "--help"])
+
+    def test_the_help_probes_are_held_to_the_pin_before_they_launch(self):
+        # `executable.resolve` hands them the REAL file, whose own name here is
+        # `claude-2.1.295`: the launcher does not know it for `claude`, so the probes
+        # ask the pin themselves.
+        settings = os.path.join(self.cwd, "host-settings.json")
+        probes = (
+            ("cli flags", lambda: probes_common.probe_cli_flags("claude", self.cwd)),
+            ("usage source", lambda: claude_probes._headless_usage_source(
+                "claude", settings, self.cwd)))
+        for name, probe in probes:
+            with self.subTest(probe=name), \
+                    mock.patch.dict(os.environ, {"PATH": self.bin}):
+                launched = []
+
+                def runner(argv, **_kwargs):
+                    launched.append(argv[0])
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                with mock.patch("scripts.runners.claude.DEFAULT_RUNNER", runner):
+                    self._point_at(self.checked)
+                    guard_floor.check("claude", [_record("2.1.295", path=self.checked)])
+                    probe()
+                    self.assertEqual(launched, [self.checked])       # the control
+                    del launched[:]
+                    self._point_at(self.other)
+                    with self.assertRaises(guard_floor.FloorRefused):
+                        probe()
+                    self.assertEqual(launched, [])
+
+    def _point_at(self, target):
+        os.unlink(self.link)
+        os.symlink(target, self.link)
 
     def test_an_upgrade_between_two_probe_runs_is_checked_again_not_refused(self):
         root = tempfile.mkdtemp(prefix="review-root-")

@@ -13,14 +13,19 @@ Three things hold that refusal in place:
   even by a canary (`host_probes.run_probes`). The posture step checks the
   recorded artifact again (`host_posture._guard_floor_refusal`).
 - A passing check PINS that real path (`pin`), for this process.
-- Every `claude` launch after that is held to the pin
-  (`runners.children.ChildProcesses.launch`), whether it names the bare command
-  or a path to it, as the `--help` probes do: it runs the pinned file itself,
-  and refuses if `claude` now resolves to a different one -- a binary swapped
-  between the check and the launch is never run.
+- Every `claude` launch after that is held to the pin (`held_to_pin`): the
+  launcher (`runners.children.ChildProcesses.launch`) and the two `--help` probes,
+  which resolve `claude` themselves. It launches the pinned path, and refuses if
+  PATH now resolves `claude` to a different file path.
+
+The pin is a PATH, not the bytes behind it: a file replaced in place, at the same
+path, is not noticed. That takes write access to the operator's own install, which
+is out of scope here.
 """
 import os
 import re
+
+import scripts.redact as redact
 
 # The oldest Claude Code that honours `onFailure: block` (guard_rules.ON_FAILURE).
 MIN_CLAUDE = (2, 1, 295)
@@ -30,10 +35,12 @@ REFUSAL = (
     "refusing to run: the guards need Claude Code %s or later to refuse when they fail; "
     "the claude this run would launch (%s) %s. Upgrade Claude Code and run again.")
 
-# The WHOLE version token: digits.digits.digits, then whitespace or the end. A
+# The WHOLE version token: digits.digits.digits, then a blank or the end -- a blank,
+# not `\s`, which also matches control characters such as 0x1C. A
 # prerelease ("2.1.295-rc.1"), a glued suffix ("2.1.295garbled") or anything else
 # is not a release this floor can place, so it reads as unreadable and refuses.
-_VERSION = re.compile(r"\s*v?(\d+)\.(\d+)\.(\d+)(?=\s|\Z)")
+_VERSION = re.compile(r"[ \t]*v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?=[ \t\r\n]|\Z)")
+_MAX_SHOWN = 4096
 
 # {bare command name: the real path its version was checked on}, for this process.
 _PINNED: dict[str, str] = {}
@@ -66,6 +73,18 @@ def _record(apps):
     return rows[0] if rows else {}
 
 
+def _recorded_version(row):
+    """The version in a record. A clipped line is never judged: such a record names
+    the complete line's first token (`app_trace._version`), and that is read instead."""
+    return claude_version(row["version_token"] if "version_token" in row
+                          else row.get("version"))
+
+
+def _shown(text):
+    """A path or a reason as a refusal may print it: through the shared redactor."""
+    return redact.redact_diagnostic(text, _MAX_SHOWN)
+
+
 def refusal(host, apps):
     """The refusal for `host` given its `app_trace` records, or None.
 
@@ -74,10 +93,10 @@ def refusal(host, apps):
     if not covers(host):
         return None
     row = _record(apps)
-    shown = row.get("path") or BINARY
-    version = claude_version(row.get("version"))
+    shown = _shown(row.get("path") or BINARY)
+    version = _recorded_version(row)
     if version is None:
-        why = row.get("reason") or "printed no version this run can read"
+        why = _shown(row.get("reason") or "printed no version this run can read")
         return REFUSAL % (floor_text(), shown, "has no readable version (%s)" % why)
     if version < MIN_CLAUDE:
         return REFUSAL % (floor_text(), shown, "is %s" % ".".join(map(str, version)))
@@ -107,7 +126,7 @@ def pinned(command):
 def held_to_pin(command, resolved_path):
     """The path a launch of `command` must run: the pin, when there is one.
 
-    Raises `FloorRefused` when `command` now resolves to a different real file
+    Raises `FloorRefused` when `command` now resolves to a different real path
     than the one whose version was checked."""
     pin = pinned(command)
     if pin is None:
@@ -115,7 +134,8 @@ def held_to_pin(command, resolved_path):
     if os.path.realpath(resolved_path) != pin:
         raise FloorRefused(
             "refusing to launch %s: it now resolves to %s, not %s, whose version was "
-            "checked against the guard floor" % (command, os.path.realpath(resolved_path), pin))
+            "checked against the guard floor"
+            % (_shown(command), _shown(os.path.realpath(resolved_path)), _shown(pin)))
     return pin
 
 

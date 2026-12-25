@@ -318,8 +318,8 @@ def run_probes(host, review_root, session_root=None, registration_dir=None,
     guard_floor.reset()              # this trace decides afresh; `check` below re-pins
     apps = app_trace.host_apps(host, review_root)
     # Before any probe: a Claude below the guard floor, or with no readable version, is
-    # refused here, so not even a canary launches it; a passing one is pinned, and every
-    # later `claude` launch runs that same file (`guard_floor`).
+    # refused here, so not even a canary launches it; a passing one's path is pinned, and
+    # later `claude` launches are held to that path (`guard_floor`).
     guard_floor.check(host, apps)
     cache = probe_cache.ProbeCache(
         host, apps, registration_dir=registration_dir,

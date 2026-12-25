@@ -39,6 +39,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _VERSION = re.compile(r"[ -~]{1,%d}\Z" % MAX_VERSION)
 _PRINTABLE = re.compile(r"[ -~]+\Z")
+_BLANK = " \t\r\n"                     # what may be trimmed off a line: no control character
 _MAX_PATH = 4096
 _MAX_REASON = 200
 _MAX_APPS = 8
@@ -63,13 +64,29 @@ def _digest(path):
 
 
 def _version(path, runner, launch_kwargs):
-    """The first line `<path> --version` prints, or None."""
+    """The version fields of the record, from the first line `<path> --version` prints:
+    `{}` when it printed none, else `version`, that line bounded to MAX_VERSION.
+
+    A line longer than that is CLIPPED, and a clipped string may not be judged as a
+    version: what the cut took could be the suffix that makes it another release. So a
+    clipped record also carries `version_token`, the first blank-delimited token of the
+    COMPLETE line, or None when that token alone is over the bound. `guard_floor` reads
+    the token then, never the clipped line.
+
+    Split on the newline only: `str.splitlines` also breaks on 0x1C and other control
+    characters, which would hide the rest of the line behind a clean-looking version."""
     proc = runner([path, "--version"], capture_output=True, text=True,
                   timeout=VERSION_TIMEOUT, **launch_kwargs)
     out = proc.stdout or ""
-    lines = (out.decode("utf-8", "replace") if isinstance(out, bytes) else out).strip().splitlines()
-    first = lines[0].strip()[:MAX_VERSION] if lines else ""
-    return first if proc.returncode == 0 and _VERSION.match(first) else None
+    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+    line = text.lstrip(_BLANK).split("\n", 1)[0].rstrip(_BLANK)
+    if proc.returncode != 0 or not _PRINTABLE.match(line):
+        return {}
+    if len(line) <= MAX_VERSION:
+        return {"version": line}
+    token = line.split(" ", 1)[0]
+    return {"version": line[:MAX_VERSION],
+            "version_token": token if len(token) <= MAX_VERSION else None}
 
 
 def trace(name, path, runner=None, **launch_kwargs):
@@ -86,7 +103,7 @@ def trace(name, path, runner=None, **launch_kwargs):
     try:
         # The real path, not the PATH entry that led to it: the version, the sha256 and
         # the guard floor's pin then all name one file (`guard_floor`).
-        record["version"] = _version(real, runner, launch_kwargs)
+        record.update(_version(real, runner, launch_kwargs))
         if record["version"] is None:
             reasons.append("`--version` printed no version")
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
