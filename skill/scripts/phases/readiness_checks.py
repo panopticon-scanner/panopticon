@@ -152,13 +152,14 @@ def advisory_data_row(tools_flag, image_ok):
     return (ADVISORY_DATA_ROW, "warn" if stale else True, stale or advisory_data.line(block))
 
 
-# A Claude host is refused below the guard floor (`host_posture._guard_floor_refusal`)
-# in headless AND session mode, and a `claude` this run cannot find has no readable
-# version, so session mode is no way round a missing binary for it: install it.
+# A Claude host is refused below the guard floor (`host_posture._guard_floor_refusal`).
+# The version measured is that of the `claude` on PATH, whichever mode is asked for --
+# never the running session's -- so with none on PATH session mode is refused too, and
+# is no way round a missing binary: install it.
 CLAUDE_FLOOR_REMEDY = (
     "not on PATH — install `claude` (Claude Code %s or later). Session mode is no "
     "substitute here: the guards need %s or later to refuse when they fail, and a "
-    "run refuses a Claude host whose version it cannot read, in either mode")
+    "run reads that version from the `claude` on PATH, not from your session")
 
 SESSION_REMEDY = (
     "not on PATH — install `%(binary)s`, or drive this host in session mode: "

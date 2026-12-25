@@ -166,8 +166,11 @@ The host contract (5.2, plan 6):
   so a binary that is not there is a
   loop that cannot start, and the row's remedy names both ways out (install it, or
   `driver loop --host H --mode session`). Claude is the exception: a run refuses a Claude host
-  below Claude Code 2.1.295, or one whose version it cannot read, in session mode as well, so its
-  remedy is to install Claude Code 2.1.295 or later. A resolved host that names no CLI of ours — `generic` —
+  when the `claude` on PATH is below Claude Code 2.1.295, or has no version it can read. It measures
+  that binary, not the running session, so with no `claude` on PATH session mode is refused too, and
+  the remedy is to install Claude Code 2.1.295 or later. A run pins the path PATH resolved `claude`
+  to, and refuses a later launch if PATH then resolves it to a different file path; a file replaced in
+  place, at the same path, is not detected. A resolved host that names no CLI of ours — `generic` —
   passes: session mode needs no binary. Every OTHER host's `cli` row, and every `sub_skills` row, is
   reported and never gates — session mode and the built-in defaults in SKILL.md's Dependencies
   section respectively cover them. A row with nothing to remedy carries `null` there and renders
