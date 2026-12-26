@@ -240,7 +240,22 @@ class TestTheVersionIsReadFromTheFirstLinesBytes(unittest.TestCase):
                 self._refused(self._trace(printed))
 
     def test_a_first_line_that_is_not_utf_8_is_refused(self):
-        self._refused(self._trace(r"2.1.295 \377\n"))
+        record = self._trace(r"2.1.295 \377\n")
+        self._refused(record)
+        self.assertEqual(record["reason"].split("; ")[-1], "`--version` failed: UnicodeDecodeError")
+
+    def test_a_reader_that_dies_of_anything_else_is_refused_too(self):
+        def dies(_stream, _cap, chunks):
+            chunks.append(b"2.1.295")
+            raise MemoryError()
+        self._refused(self._trace(r"2.1.295-not-a-release\n", reader=dies))
+
+    def test_a_launch_that_captured_nothing_is_refused_not_a_crash(self):
+        from scripts import app_trace
+        record = app_trace.trace("claude", "/opt/claude/bin/claude",
+                                 lambda *_a, **_k: mock.Mock(returncode=0, stdout=None))
+        self._refused(record)
+        self.assertIn("`--version` printed no version", record["reason"])
 
     def test_what_follows_the_first_line_is_not_read(self):
         for tail in (r"\377\n", r"2.1.1\n", r"\r-rc.1", r"\000"):

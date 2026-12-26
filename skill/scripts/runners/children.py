@@ -151,9 +151,10 @@ class _Capture:
     def _read(self):
         try:
             self.capped = tools_base.read_capped(self.proc.stdout, STDOUT_CAP, self.chunks)
-        except (OSError, ValueError) as exc:
-            # The pipe was closed under us, on the way out of a launch already ending --
-            # or the read itself failed, and `chunks` is a prefix: `launch` decides.
+        except BaseException as exc:        # noqa: BLE001 -- recorded, and raised by `launch`
+            # Of ANY kind: an exception that only ends this thread leaves `chunks` a prefix
+            # that reads as a finished capture. (Or the pipe was closed under us, on the
+            # way out of a launch that is already raising.)
             self.read_error = exc
 
     def wait(self, timeout):
@@ -271,8 +272,8 @@ class ChildProcesses:
         #3246: the wait is `_Capture`, `communicate` bounded. stdout past
         `STDOUT_CAP` ends the group and raises `HostOutputExceeded`, which every
         family's `except Exception` turns into a failed entry; stderr keeps its
-        last `STDERR_CAP` bytes. A stdout read that FAILS raises OSError: a partial
-        reply is never returned as a whole one.
+        last `STDERR_CAP` bytes. A stdout read that FAILS, of anything at all,
+        raises OSError: a partial reply is never returned as a whole one.
 
         `capture_output` exists for signature parity and must be true: both
         streams are always piped, because the parsers downstream read both and
