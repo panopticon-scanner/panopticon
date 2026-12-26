@@ -455,6 +455,43 @@ def _no_claude_entries(request, monkeypatch):
     monkeypatch.setattr(_claude_runner.Runner, "run_entry", _refuse_claude_run_entry)
 
 
+# --- the guard floor: real only where a test asks for it ----------------------
+# `guard_floor.refusal` refuses a Claude host whose recorded version is below the
+# guard floor or cannot be read; `run_probes` calls it before any probe and the
+# posture step calls it again. The suite never launches a real CLI, so the record
+# is stood in for (`_no_live_host_launches` above) or the whole probe run is
+# (dozens of modules hand the posture step an artifact with no `apps`). Read as
+# written, every one of those is an unreadable version and would refuse. So the
+# floor is off unless a test carries `@pytest.mark.guard_floor`, the way
+# `claude_runner` opts into the real run_entry: tests/test_guard_floor.py drives
+# it on real records. Patched for the whole SESSION, not per test: module-scoped
+# fixtures run loops before any function-scoped fixture
+# (tests/test_fault_injection.py builds its outcomes that way). A marked test gets
+# the real one back, and starts and ends with no pinned binary.
+_REAL_GUARD_FLOOR = []                  # the real function, captured once per session
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _guard_floor_stood_in():
+    import scripts.guard_floor as guard_floor
+    _REAL_GUARD_FLOOR.append(guard_floor.refusal)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(guard_floor, "refusal", lambda host, apps: None)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _guard_floor_only_where_marked(request, monkeypatch):
+    if "guard_floor" in request.keywords:
+        import scripts.guard_floor as guard_floor
+        monkeypatch.setattr(guard_floor, "refusal", _REAL_GUARD_FLOOR[0])
+        guard_floor.reset()
+        yield
+        guard_floor.reset()
+    else:
+        yield
+
+
 # --- #2873: every test starts, and ends, as a fresh scan does ----------------
 # `run_tools()` empties seven process-global ledgers when a run STARTS -- the
 # five postures the manifest reports (network, suppression, scanner config,

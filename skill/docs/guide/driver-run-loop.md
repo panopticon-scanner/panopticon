@@ -165,7 +165,12 @@ The host contract (5.2, plan 6):
   `skill/scripts/runners/<H>.py` exists, which is a fact about this repo and not about this machine,
   so a binary that is not there is a
   loop that cannot start, and the row's remedy names both ways out (install it, or
-  `driver loop --host H --mode session`). A resolved host that names no CLI of ours — `generic` —
+  `driver loop --host H --mode session`). Claude is the exception: a run refuses a Claude host
+  when the `claude` on PATH is below Claude Code 2.1.295, or has no version it can read. It measures
+  that binary, not the running session, so with no `claude` on PATH session mode is refused too, and
+  the remedy is to install Claude Code 2.1.295 or later. A run pins the path PATH resolved `claude`
+  to, and refuses a later launch if PATH then resolves it to a different file path; a file replaced in
+  place, at the same path, is not detected. A resolved host that names no CLI of ours — `generic` —
   passes: session mode needs no binary. Every OTHER host's `cli` row, and every `sub_skills` row, is
   reported and never gates — session mode and the built-in defaults in SKILL.md's Dependencies
   section respectively cover them. A row with nothing to remedy carries `null` there and renders
@@ -571,10 +576,13 @@ on Claude hooks, and always uses the return-persist path.
   id (the read-scope row stamp of #3436 was removed in #3533). First contact also reads the session
   root's `.claude/settings.local.json` (#3541): a guard hook entry there other than the one arming
   writes halts the run (H6), with nothing rewritten; remove panopticon's entries from its
-  `hooks.PreToolUse` and re-run. The owner's own entries never halt it. One earlier form does not
-  halt it either: the armed command is `<python> -I -B <hook> <policy file>` (#3848), and an entry
-  an earlier install left there, the same command without `-B`, is read as arming's own. The next
-  arming replaces it.
+  `hooks.PreToolUse` and re-run. The owner's own entries never halt it. Nor do the two earlier
+  forms: the armed entry is `<python> -I -B <hook> <policy file>` with `"onFailure": "block"`, and
+  an entry an earlier install left there is read as arming's own in either earlier form, the same
+  command without `onFailure` (`before-on-failure`) or, before #3848, without `-B` as well
+  (`before-3848`). The next arming replaces it with today's entry, which carries
+  `"onFailure": "block"`: a guard that cannot start, times out or exits unexpectedly then refuses
+  the tool call.
 - **The loop dispatches one agent per entry** through the runner: `enforced` →
   `--agent entry["agent"]` (a registered `panopticon-*` shell, tools+model host-enforced) plus one
   `--allowedTools=Edit(//<absolute out_file>)` token, the Write permission for that entry's own file

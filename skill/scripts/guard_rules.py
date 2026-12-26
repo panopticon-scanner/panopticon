@@ -710,6 +710,32 @@ def _parse_allowlist(loaded):
     return out, ""
 
 
+def stored(path):
+    """The JSON at `path` for a writer about to replace it: None when the file is absent
+    or is not JSON, and RuntimeError when it cannot be READ -- what it holds is then
+    unknown, and a union that took it for empty would drop every grant in it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (FileNotFoundError, ValueError):
+        return None
+    except OSError as exc:
+        raise RuntimeError("refusing to overwrite unreadable %s: %s" % (path, exc)) from exc
+
+
+def stored_for_teardown(path):
+    """`stored`, for a teardown: read once more when the first read fails, so a passing
+    fault does not cost another fan-out its grants. Still unreadable, it is None: no
+    grant can be told from another, and the caller takes them all down."""
+    try:
+        return stored(path)
+    except RuntimeError:
+        try:
+            return stored(path)
+        except RuntimeError:
+            return None
+
+
 def _load_allowlist(allowlist_path):
     """(mapping, error): the armed {entry id: [path]} map, or (None, why)."""
     try:
@@ -761,6 +787,37 @@ def _trusted_hook_argv(script, label):
     if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
         raise RuntimeError("%s interpreter is unavailable: %s" % (label, executable))
     return executable, "-I", "-B", os.path.abspath(script)
+
+
+# What Claude Code does with a hook that cannot answer: without this key, a hook
+# that fails to start, times out or exits with an unexpected code lets the tool
+# call go ahead (a fail-OPEN). "block" makes that failure do what exit 2 does:
+# refuse the call. Claude Code 2.1.295 or later.
+ON_FAILURE = "block"
+# The oldest Claude Code that honours it is `guard_floor.MIN_CLAUDE`; a Claude host
+# below it is refused before launch.
+
+# Every form of a guard's own entry that an install has armed, newest first. Only
+# the first is ever written; the rest are read as ours (`first_contact`, a headless
+# run's own settings) so an entry an earlier install left armed is recognised and
+# replaced at the next arm, never orphaned or halted on.
+#   current            -- `-I -B`, `onFailure: block`
+#   before-on-failure  -- `-I -B`, no `onFailure` (#3848 until this change)
+#   before-3848        -- `-I`,    no `onFailure`
+HOOK_FORMS = ("current", "before-on-failure", "before-3848")
+
+
+def hook_handler(argv, baked=(), form="current"):
+    """The `{"type": "command", ...}` handler running a guard's trusted `argv` with
+    the `baked` policy path(s) after it, in `form`."""
+    if form not in HOOK_FORMS:
+        raise ValueError("unknown hook form %r" % (form,))
+    if form == "before-3848":
+        argv = _earlier_hook_argv(argv)
+    handler = {"type": "command", "command": hook_command(*argv, *baked)}
+    if form == "current":
+        handler["onFailure"] = ON_FAILURE
+    return handler
 
 
 def _earlier_hook_argv(argv):
@@ -820,7 +877,7 @@ def _load(settings_path):
             "refusing to overwrite unreadable %s: %s" % (settings_path, exc)) from exc
 
 
-def atomic_write_json(path, data, indent=None):
+def atomic_write_json(path, data, indent=None, landed=None):
     """Stage at `<path>.tmp`, then rename -- never writing THROUGH a symlink
     planted at that temp name (I7).
 
@@ -837,6 +894,10 @@ def atomic_write_json(path, data, indent=None):
     O_EXCL|O_NOFOLLOW refuses both a symlink and a stale regular leftover, so
     the leftover is removed first and the open then creates a fresh file or
     fails loudly -- it never silently writes somewhere else.
+
+    `landed`, when given, is called with `path` once this write has REPLACED it, even
+    when an interrupt arrives right after the rename: the staged file is then gone. A
+    write that failed before the rename calls nothing.
     """
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
@@ -849,7 +910,11 @@ def atomic_write_json(path, data, indent=None):
         json.dump(data, fh, indent=indent)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    finally:
+        if landed is not None and not os.path.lexists(tmp):
+            landed(path)
 
 
 def _write_hook_entry(settings_path, script, entry):

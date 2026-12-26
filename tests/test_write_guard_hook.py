@@ -1038,15 +1038,20 @@ class TestMain(unittest.TestCase):
         self.assertEqual(
             json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_malformed_syntax_stdin_is_tolerated(self):
+    def test_malformed_syntax_stdin_denies(self):
+        # It used to exit 0 with no decision, and the host then let the Write through.
         rc, out = self._run_main("{ not json", allowlist_paths="[]")
         self.assertEqual(rc, 0)
-        self.assertEqual(out, "")
+        body = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((body["permissionDecision"], body["permissionDecisionReason"]),
+                         ("deny", "write guard: malformed JSON on stdin"))
 
-    def test_non_dict_stdin_is_tolerated(self):
+    def test_non_dict_stdin_denies(self):
         rc, out = self._run_main("[1,2,3]", allowlist_paths="[]")
         self.assertEqual(rc, 0)
-        self.assertEqual(out, "")
+        body = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual((body["permissionDecision"], body["permissionDecisionReason"]),
+                         ("deny", "write guard: payload is not a JSON object"))
 
     def test_a_payload_too_deep_to_parse_denies_instead_of_crashing_open(self):
         """#3186: as the read guard's -- a deep payload escaped the parse as RecursionError, exit 1,
@@ -1069,7 +1074,7 @@ class TestMain(unittest.TestCase):
                 self.assertTrue("too deep" not in out or denied(rc, out, "RecursionError"))
         # The parse failing, whatever the depth that makes it fail here: a deny naming the error.
         for error in (RecursionError, MemoryError):
-            with self.subTest(error=error.__name__), mock.patch.object(wg.json, "load", side_effect=error):
+            with self.subTest(error=error.__name__), mock.patch.object(wg, "_read_payload", side_effect=error):
                 self.assertTrue(denied(*self._run_main(deep(1), allowlist_paths=["a.py"]), error.__name__))
 
     def test_missing_allowlist_file_denies_write(self):
@@ -1832,17 +1837,16 @@ class TestWriteGuardHookLive(unittest.TestCase):
         self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(proc.stderr, "")
 
-    def test_malformed_payload_is_tolerated(self):
-        proc = self._run_hook("{ not json", allowlist_paths=[".panopticon/findings-g1-x.json"])
-        self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "")
-        self.assertEqual(proc.stderr, "")
-
-    def test_non_dict_payload_is_tolerated(self):
-        proc = self._run_hook("[1, 2, 3]", allowlist_paths=[".panopticon/findings-g1-x.json"])
-        self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "")
-        self.assertEqual(proc.stderr, "")
+    def test_malformed_payload_denies(self):
+        # The real hook process, as Claude Code runs it: a payload it cannot read is refused
+        # on the deny channel, never let through with no decision.
+        for raw in ("{ not json", "[1, 2, 3]"):
+            with self.subTest(raw=raw):
+                proc = self._run_hook(raw, allowlist_paths=[".panopticon/findings-g1-x.json"])
+                self.assertEqual(proc.returncode, 0)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertEqual(proc.stderr, "")
 
 
 class TestAtomicWriteRefusesASymlinkedTmp(unittest.TestCase):

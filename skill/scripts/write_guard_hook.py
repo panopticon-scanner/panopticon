@@ -58,9 +58,10 @@ _GUARD_RULES_USED = (
     "ALLOWLIST_VERSION", "UNBOUND_ENTRY", "MARKER_PREFIX", "ENV_ENTRY_ID", "ARTIFACT_DIR",
     "SYMLINKED_COMPONENT", "UNMEASURABLE_COMPONENT", "ESCAPED_ARTIFACT_TREE", "PARENT_COMPONENT",
     "_escaped_component", "bind", "_load_allowlist", "hook_command", "_trusted_hook_argv",
-    "_earlier_hook_argv",
+    "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load", "atomic_write_json", "_write_hook_entry", "_remove_hook_entry",
-    "_armed", "resolve_policy_path", "record_denial")
+    "_armed", "resolve_policy_path", "record_denial", "stored", "stored_for_teardown",
+    "_parse_allowlist")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
@@ -287,7 +288,7 @@ def adjudicate(payload, allowlist_path, env=None):
     if guard_rules is None:
         return False, "write guard: %s" % _GUARD_RULES_FAULT
     if not isinstance(payload, dict):
-        return True, ""
+        return False, "write guard: malformed payload (not a JSON object)"
     tool_name = payload.get("tool_name", "")
     if tool_name not in _WRITE_TOOLS:
         return True, ""
@@ -376,18 +377,46 @@ def _resolve_allowlist_path(argv_path=None):
                                            "write-allowlist.json")
 
 
+
+def _no_constant(name):
+    """`json.loads`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
+def _read_payload():
+    """The hook payload on stdin, from its BYTES decoded strictly as UTF-8.
+
+    The text layer over stdin can be lenient: it smuggles an undecodable byte through as
+    a surrogate, and the guard would then adjudicate a call the host did not send. Bytes
+    that are not UTF-8 raise UnicodeDecodeError, a ValueError: malformed, so refused."""
+    if sys.stdin is None:                # the host started the hook with stdin closed
+        raise OSError("stdin is closed")
+    raw = getattr(sys.stdin, "buffer", None)      # a text-only stdin has no byte layer
+    text = sys.stdin.read() if raw is None else raw.read().decode("utf-8")
+    return json.loads(text, parse_constant=_no_constant)
+
+
 def main(argv=None):
     """`argv` is the arg list AFTER the program name (default: the real one); [] = bare."""
     args = sys.argv[1:] if argv is None else argv
     try:
-        payload = json.load(sys.stdin)
+        payload = _read_payload()
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        print(_deny_response("write guard: stdin could not be read"))
+        return 0
     except ValueError:
-        return 0  # tolerant: a malformed hook payload never blocks legitimate work
+        # A payload the guard cannot read is a call it cannot answer for: it refuses, as every
+        # other guard does. Allowing it let any unreadable input through unadjudicated.
+        print(_deny_response("write guard: malformed JSON on stdin"))
+        return 0
     except (RecursionError, MemoryError) as exc:     # #3186: a crash here would fail OPEN
         print(_deny_response("write guard: payload too deep to adjudicate (%s)" % type(exc).__name__))
         return 0
     if not isinstance(payload, dict):
-        return 0  # tolerant: a well-formed-but-unexpected-shape payload never blocks
+        print(_deny_response("write guard: payload is not a JSON object"))
+        return 0
     try:
         # #2391/#2394: roster test, interpreter check and adjudication INSIDE the envelope: a non-2
         # exit is NON-blocking in Claude Code (the Write proceeds), so a raise here fails OPEN.
@@ -428,15 +457,17 @@ def __getattr__(name):
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
-def _hook_entry(allowlist_path=None, *, earlier=False):
+def _hook_entry(allowlist_path=None, *, form="current"):
     """The entry to register; `allowlist_path` is baked in absolutely, never inferred from a CWD.
-    `earlier`: the entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
-    argv = _trusted_hook_argv()
-    if earlier:
-        argv = guard_rules._earlier_hook_argv(argv)
+    `form`: one of `guard_rules.HOOK_FORMS`, an earlier install's entry when not "current"."""
     baked = [os.path.abspath(allowlist_path)] if allowlist_path else []
-    cmd = guard_rules.hook_command(*argv, *baked)
-    return {"matcher": _MATCHER, "hooks": [{"type": "command", "command": cmd}]}
+    handler = guard_rules.hook_handler(list(_trusted_hook_argv()), baked, form)
+    return {"matcher": _MATCHER, "hooks": [handler]}
+
+
+def _hook_entries(allowlist_path=None):
+    """Every form of this guard's entry an install has armed (`guard_rules.HOOK_FORMS`)."""
+    return tuple(_hook_entry(allowlist_path, form=f) for f in guard_rules.HOOK_FORMS)
 
 
 def _is_our_entry(entry):
@@ -752,7 +783,9 @@ def _resolve(settings_path, allowlist_path, session_root):
             allowlist_path or DEFAULT_ALLOWLIST_PATH, not explicit)
 
 
-def install(plan, settings_path=None, allowlist_path=None, *, session_root=None):
+def install(plan, settings_path=None, allowlist_path=None, *, session_root=None, landed=None):
+    """Arm the write guard for `plan`'s entries. `landed` is called once their grants
+    are on disk (`guard_rules.atomic_write_json`), so a caller cut off after that knows."""
     _trusted_hook_argv()   # refuse before ANY write, the allowlist document included
     # #11: UNION with any existing allowlist rather than REPLACING it wholesale.
     # A re-arm while a prior fan-out is still in flight (an overlapping/nested
@@ -778,6 +811,7 @@ def install(plan, settings_path=None, allowlist_path=None, *, session_root=None)
             "started in>, or explicit settings_path/allowlist_path if you really "
             "mean this location."
             % (os.path.abspath(settings_path), os.path.abspath(os.curdir)))
+    existing = guard_rules._parse_allowlist(guard_rules.stored(allowlist_path))[0] or {}
     added = allowlist_from_plan(plan)
     # #1482: an install that grants NOTHING is always a caller error -- a
     # malformed plan, or a plan whose entries declare no out_file. Letting it
@@ -792,7 +826,7 @@ def install(plan, settings_path=None, allowlist_path=None, *, session_root=None)
             "refusing to install a write-guard that grants nothing: the plan "
             "declared no out_file. This would clear %d existing grant(s) and "
             "deny every in-flight write. Use uninstall() to tear the guard "
-            "down." % len(union_paths(_read_allowlist(allowlist_path))))
+            "down." % len(union_paths(existing)))
     # #run10 SEC-C1D: the union above trusted whatever was already on disk. A
     # target repo can ship its own `.panopticon/write-allowlist.json` (the path is
     # inside the scanned tree), so a planted entry -- `~/.ssh/authorized_keys`, a
@@ -802,12 +836,13 @@ def install(plan, settings_path=None, allowlist_path=None, *, session_root=None)
     # with a count on stderr. Inside the run folder, a path that is not its
     # entry's own artifact (#1831 SEC-611772336) is carried (#3533): first
     # contact halts on a planted allowlist.
-    carried = _carried_paths_this_run_owns(_read_allowlist(allowlist_path), added)
+    carried = _carried_paths_this_run_owns(existing, added)
     # #1571: the union is merged PER ENTRY ID, so a concurrent fan-out's grant
     # survives (the #11 property) without becoming writable by this batch's
     # reviewers -- which is exactly what a flat union made it.
     guard_rules.atomic_write_json(allowlist_path,
-                                  allowlist_document(_merge_grants(carried, added)))
+                                  allowlist_document(_merge_grants(carried, added)),
+                                  landed=landed)
     guard_rules._write_hook_entry(settings_path, __file__, _hook_entry(allowlist_path))
     return added
 
@@ -866,7 +901,9 @@ def uninstall(settings_path=None, allowlist_path=None, *, plan=None,
         # teardown, whatever a future plan's shape.
         drop = allowlist_from_plan(plan)
         remaining = {}
-        for eid, paths in _read_allowlist(allowlist_path).items():
+        granted = guard_rules._parse_allowlist(
+            guard_rules.stored_for_teardown(allowlist_path))[0] or {}
+        for eid, paths in granted.items():
             kept = sorted(set(paths) - set(drop.get(eid, ())))
             if kept:
                 remaining[eid] = kept

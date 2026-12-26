@@ -152,12 +152,30 @@ def advisory_data_row(tools_flag, image_ok):
     return (ADVISORY_DATA_ROW, "warn" if stale else True, stale or advisory_data.line(block))
 
 
+# A Claude host is refused below the guard floor (`host_posture._guard_floor_refusal`).
+# The version measured is that of the `claude` on PATH, whichever mode is asked for --
+# never the running session's -- so with none on PATH session mode is refused too, and
+# is no way round a missing binary: install it.
+CLAUDE_FLOOR_REMEDY = (
+    "not on PATH — install `claude` (Claude Code %s or later). Session mode is no "
+    "substitute here: the guards need %s or later to refuse when they fail, and a "
+    "run reads that version from the `claude` on PATH, not from your session")
+
 SESSION_REMEDY = (
     "not on PATH — install `%(binary)s`, or drive this host in session mode: "
     "`driver loop --host %(host)s --mode session`. `driver loop` picks headless "
     "whenever skill/scripts/runners/%(host)s.py exists, which is a fact about "
     "this repo and not about this machine, so it would resolve to headless here "
     "and find no binary")
+
+def _missing_binary_remedy(host, binary):
+    """What to do about a selected host whose CLI is not on PATH."""
+    from scripts import guard_floor
+    if guard_floor.covers(host):
+        floor = guard_floor.floor_text()
+        return CLAUDE_FLOOR_REMEDY % (floor, floor)
+    return SESSION_REMEDY % {"binary": binary, "host": host}
+
 
 # #1639 P15 I2: declared Python runtime packages, as (import name, pip name).
 # All are declared in `pyproject.toml`'s `[project] dependencies` and
@@ -247,7 +265,7 @@ def _cli_rows(host):
                      "path": found, "selected": selected,
                      "remedy": (hosts.unselectable_host_message(name, "loop")
                                 if selected and not selectable else
-                                SESSION_REMEDY % {"binary": binary, "host": name}
+                                _missing_binary_remedy(name, binary)
                                 if selected and binary and not found else
                                 setup_preflight.host_auth_hazard(name)
                                 if selected else None)})

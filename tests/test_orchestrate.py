@@ -1,5 +1,6 @@
 """driver loop (spec 4.3): the engine driven by a process, with a fake runner."""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import scripts.codex_host as codex_host
 import scripts.driver as driver
 import scripts.codex_read_tools as codex_read_tools
 import scripts.dispatch as dispatch
+import scripts.guard_rules as guard_rules
 import scripts.orchestrate as orchestrate
 import scripts.phases.runio as runio
 import scripts.read_guard_hook as read_guard_hook
@@ -621,14 +623,23 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         # today's two. Nothing halts on this file: it is the run's own, rebuilt at every arm.
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")
-        earlier = [write_guard_hook._hook_entry(guards.allowlist_path, earlier=True),
-                   read_guard_hook._hook_entry(guards.scope_path, earlier=True)]
-        assert [" -I -B " in command for command in self._commands(
-            {"hooks": {"PreToolUse": earlier}})] == [False, False]
+        # The run folder's own file: an earlier install's entries are not carried, and the arm
+        # writes today's. Each earlier form: before #3848 (no `-B`), and before `onFailure`.
+        for form in ("before-3848", "before-on-failure"):
+            self._earlier_form_is_replaced(guards, run_dir, form)
+
+    def _earlier_form_is_replaced(self, guards, run_dir, form):
+        earlier = [write_guard_hook._hook_entry(guards.allowlist_path, form=form),
+                   read_guard_hook._hook_entry(guards.scope_path, form=form)]
+        assert all("onFailure" not in e["hooks"][0] for e in earlier)
+        today = [write_guard_hook._hook_entry(guards.allowlist_path),
+                 read_guard_hook._hook_entry(guards.scope_path)]
+        # Gate run 1 (G2-4): the rebuild carries them AS today's, in one write, so
+        # the file is never left without either guard.
         runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
         base.own_settings(guards.settings_path)
         with open(guards.settings_path, encoding="utf-8") as fh:
-            assert json.load(fh) == {}
+            assert json.load(fh) == {"hooks": {"PreToolUse": today}}
         runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
         guards.arm([self._entry(run_dir)])
         with open(guards.settings_path, encoding="utf-8") as fh:
@@ -637,6 +648,27 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
             write_guard_hook._hook_entry(guards.allowlist_path),
             read_guard_hook._hook_entry(guards.scope_path)]}}
         assert [" -I -B " in command for command in self._commands(doc)] == [True, True]
+        assert [e["hooks"][0].get("onFailure") for e in doc["hooks"]["PreToolUse"]] == [
+            "block", "block"]
+
+    def test_an_interrupted_re_arm_leaves_both_guards_registered(self, tmp_path):
+        # Gate run 1 (G2-4): a re-arm over an earlier install's entries, interrupted
+        # after the rebuild and before either installer runs. The file must still
+        # register both guards -- it used to be `{}` for that window.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        for form in ("before-on-failure", "before-3848"):
+            earlier = [write_guard_hook._hook_entry(guards.allowlist_path, form=form),
+                       read_guard_hook._hook_entry(guards.scope_path, form=form)]
+            runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": earlier}})
+            with mock.patch.object(write_guard_hook, "install",
+                                   side_effect=KeyboardInterrupt), \
+                    pytest.raises(KeyboardInterrupt):
+                guards.arm([self._entry(run_dir)])
+            with open(guards.settings_path, encoding="utf-8") as fh:
+                pre = json.load(fh)["hooks"]["PreToolUse"]
+            assert pre == [write_guard_hook._hook_entry(guards.allowlist_path),
+                           read_guard_hook._hook_entry(guards.scope_path)], form
 
     def test_nothing_else_survives_an_arm_whose_second_install_fails(self, tmp_path):
         root = os.path.realpath(str(tmp_path))
@@ -660,6 +692,182 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         guards.arm([self._entry(run_dir)])
         with open(guards.settings_path, encoding="utf-8") as fh:
             assert list(json.load(fh)) == ["hooks"]
+
+    def test_a_file_that_cannot_be_read_refuses_the_arm_and_is_kept(self, tmp_path):
+        # Gate runs 2 and 3 (G3-6): an EIO read as "empty", and the rebuild wrote `{}`
+        # over a file that may have registered both guards.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        real_open = open
+
+        def failing(path, *args, **kwargs):
+            if path == guards.settings_path:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_open(path, *args, **kwargs)
+        with mock.patch.object(guard_rules, "open", failing, create=True), \
+                pytest.raises(RuntimeError, match="unreadable"):
+            guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+        assert len(json.loads(before)["hooks"]["PreToolUse"]) == 2
+
+    def test_a_file_that_is_not_utf_8_refuses_the_arm_and_is_kept(self, tmp_path):
+        # Gate run 5 (G5-10): a decode error read as "not JSON", so the rebuild wrote the
+        # hooks away. The bytes cannot be read, exactly as after an EIO.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            text = fh.read()
+        for body in (text.encode("utf-16"), text.encode("utf-8") + b"\xff"):
+            with open(guards.settings_path, "wb") as fh:
+                fh.write(body)
+            again = orchestrate.Guards("headless", run_dir=run_dir)
+            with pytest.raises(RuntimeError, match="unreadable"):
+                again.arm([self._entry(run_dir)])
+            with open(guards.settings_path, "rb") as fh:
+                assert fh.read() == body
+            assert again.armed_entries == []
+
+    def test_an_allowlist_write_that_fails_arms_nothing(self, tmp_path):
+        # Nothing of this arm's reached the disk, so there is nothing to take down.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+        with open(guards.allowlist_path, "rb") as fh:
+            before = fh.read()
+        for step in ("fsync", "replace"):
+            with mock.patch.object(guard_rules.os, step, side_effect=OSError(errno.ENOSPC, "full")), \
+                    pytest.raises(OSError):
+                guards.arm([self._entry(run_dir)])
+            assert guards.armed_entries == [], step
+            with open(guards.allowlist_path, "rb") as fh:
+                assert fh.read() == before
+
+    def test_a_policy_file_that_cannot_be_read_is_never_overwritten(self, tmp_path):
+        # Read as empty, the union dropped every grant another fan-out held.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        real_open = open
+        for path in (guards.allowlist_path, guards.scope_path):
+            with real_open(path, "rb") as fh:
+                before = fh.read()
+
+            def failing(name, *args, **kwargs):
+                if name == path and "r" in (args[0] if args else kwargs.get("mode", "r")):
+                    raise OSError(errno.EIO, "Input/output error")
+                return real_open(name, *args, **kwargs)
+            with mock.patch("builtins.open", failing), \
+                    pytest.raises(RuntimeError, match="unreadable"):
+                orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+            with real_open(path, "rb") as fh:
+                assert fh.read() == before
+
+    def test_cleanup_removes_its_grants_though_the_files_stay_unreadable(self, tmp_path):
+        # No grant can be told from another then, so none may be left behind.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        real_open, policies = open, (guards.allowlist_path, guards.scope_path)
+
+        def failing(name, *args, **kwargs):
+            if name in policies:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_open(name, *args, **kwargs)
+        with mock.patch("builtins.open", failing):
+            guards.release([self._entry(run_dir)])
+        assert [os.path.exists(p) for p in policies] == [False, False]
+        assert guards.armed_entries == []
+
+    def test_a_hook_that_cannot_be_built_refuses_the_arm_and_keeps_the_file(self, tmp_path):
+        # Gate run 4 (G4-15): with no trusted interpreter nothing on file could be
+        # recognised as ours, and the rebuild wrote `{}` over both guards.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        with mock.patch.object(guard_rules.sys, "executable", ""), pytest.raises(RuntimeError):
+            guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+        assert guards.armed_entries == []
+
+    def test_an_arm_cut_off_after_its_grants_landed_is_recorded(self, tmp_path):
+        # The other half of "a refused arm records nothing": one whose grants reached the
+        # allowlist did arm something, and cleanup has to take exactly that down. In a real
+        # run folder, where the installer carries another fan-out's grant.
+        run_dir = os.path.join(os.path.realpath(str(tmp_path)), ".panopticon", "runs", "t1")
+        os.makedirs(run_dir)
+
+        def entry(domain):
+            return dict(self._entry(run_dir), id="review-app-" + domain,
+                        out_file=os.path.join(run_dir, "findings-app-%s.json" % domain))
+        orchestrate.Guards("headless", run_dir=run_dir).arm([entry("SEC")])
+        guards = orchestrate.Guards("headless", run_dir=run_dir)
+
+        def granted():
+            return sorted(write_guard_hook._read_allowlist(guards.allowlist_path))
+        with mock.patch.object(guard_rules, "_write_hook_entry", side_effect=KeyboardInterrupt), \
+                pytest.raises(KeyboardInterrupt):
+            guards.arm([entry("ACC")])
+        assert granted() == ["review-app-ACC", "review-app-SEC"]
+        assert [e["id"] for e in guards.armed_entries] == ["review-app-ACC"]
+        guards.release([entry("SEC"), entry("ACC")])
+        assert granted() == ["review-app-SEC"]
+        assert write_guard_hook.is_armed(guards.settings_path, guards.allowlist_path)[0]
+        assert read_guard_hook.is_armed(guards.settings_path, guards.scope_path)[0]
+
+    def test_a_release_with_nothing_armed_touches_nothing(self, tmp_path):
+        # Both guards registered, no grants on disk: a disarm of no entries would find no
+        # grant left and take the hooks down.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            write_guard_hook._hook_entry(guards.allowlist_path),
+            read_guard_hook._hook_entry(guards.scope_path)]}})
+        with open(guards.settings_path, "rb") as fh:
+            before = fh.read()
+        guards.release([self._entry(run_dir)])
+        with open(guards.settings_path, "rb") as fh:
+            assert fh.read() == before
+
+    def test_the_rebuild_carries_a_duplicated_entry_once(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        write, read = (write_guard_hook._hook_entries(guards.allowlist_path),
+                       read_guard_hook._hook_entries(guards.scope_path))
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            *write, *read, write[0], read[0]]}})       # every form of each, and today's twice
+        base.own_settings(guards.settings_path)
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            assert json.load(fh) == {"hooks": {"PreToolUse": [write[0], read[0]]}}
+
+    def test_the_rebuild_keeps_nothing_of_a_wrong_typed_container(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        entry = write_guard_hook._hook_entry(guards.allowlist_path)
+        for doc in ({"hooks": {"PreToolUse": entry}}, {"hooks": {"PreToolUse": 7}},
+                    {"hooks": {"PreToolUse": None}}, {"hooks": [entry]}, [entry], 7,
+                    {"hooks": {"PreToolUse": [None, 7, "x", [entry]]}}):
+            runio._write_json(guards.settings_path, doc)
+            base.own_settings(guards.settings_path)
+            with open(guards.settings_path, encoding="utf-8") as fh:
+                assert json.load(fh) == {}, doc
+
+    def test_the_rebuild_leaves_an_unchanged_file_alone(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, _run_dir = self._guards(root, "setup")
+        runio._write_json(guards.settings_path, {"hooks": {"PreToolUse": [
+            write_guard_hook._hook_entry(guards.allowlist_path),
+            read_guard_hook._hook_entry(guards.scope_path)]}})
+        with mock.patch.object(base.guard_rules, "atomic_write_json") as written:
+            assert base.own_settings(guards.settings_path) == guards.settings_path
+        assert not written.called
 
     def test_a_session_s_settings_are_still_merged(self, tmp_path):
         # The session file is the operator's own; its keys stay.

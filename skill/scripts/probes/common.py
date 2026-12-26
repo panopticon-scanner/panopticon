@@ -18,7 +18,7 @@ import re
 import stat
 from collections import namedtuple
 
-from scripts import dispatch, executable, hosts, plan_contract
+from scripts import dispatch, executable, guard_floor, hosts, plan_contract
 from scripts.tools import base as tool_base
 
 from . import surface
@@ -325,7 +325,9 @@ def probe_cli_flags(host, review_root):
             "detail": "no trusted `%s` on PATH outside review root %s: nothing to "
                       "interrogate, so no reply will be schema-constrained"
                       % (cli, runner.review_root)}}
-    found = resolved.path
+    # The same check as a launch, on the name PATH was asked for: `resolved.path` is the
+    # real file, whose own name (a versioned install) the launcher would not recognise.
+    found = guard_floor.held_to_pin(cli, resolved.path)
     launch_env["PATH"] = resolved.path_env
     text, _verdict, why = _cli_help(
         launch, found, env=launch_env,

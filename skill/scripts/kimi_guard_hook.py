@@ -260,11 +260,9 @@ def adjudicate(payload, mode, data_path, env=None):
     if guard_rules is None:
         return False, "kimi guard: %s" % _GUARD_RULES_FAULT
     if not isinstance(payload, dict):
-        # Deliberately ALLOW, mirroring read_guard_hook/write_guard_hook: this
-        # is the host's payload, and a hook that denied on an unrecognised
-        # payload shape would block every tool call the moment the CLI's JSON
-        # moved. The argv paths in `main` are the opposite case and deny (I6).
-        return True, ""
+        # A payload the guard cannot read is a call it cannot answer for: it
+        # refuses, as every other guard does.
+        return False, "kimi guard: malformed payload (not a JSON object)"
     tool_name = payload.get("tool_name", "")
     guarded = _READ_TOOLS if mode == "read" else _WRITE_TOOLS
     if tool_name not in guarded:
@@ -305,6 +303,26 @@ def _data_path(argv_path, env_var, env):
     return env.get(env_var) or ""
 
 
+
+def _no_constant(name):
+    """`json.loads`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
+def _read_payload():
+    """The hook payload on stdin, from its BYTES decoded strictly as UTF-8.
+
+    The text layer over stdin can be lenient: it smuggles an undecodable byte through as
+    a surrogate, and the guard would then adjudicate a call the host did not send. Bytes
+    that are not UTF-8 raise UnicodeDecodeError, a ValueError: malformed, so refused."""
+    if sys.stdin is None:                # the host started the hook with stdin closed
+        raise OSError("stdin is closed")
+    raw = getattr(sys.stdin, "buffer", None)      # a text-only stdin has no byte layer
+    text = sys.stdin.read() if raw is None else raw.read().decode("utf-8")
+    return json.loads(text, parse_constant=_no_constant)
+
+
 def main(argv=None, env=None):
     """`argv` is [mode, data_path]; `env` defaults to os.environ. Always
     returns 0: a non-zero exit is NON-blocking on Kimi (fail-open), so every
@@ -312,17 +330,22 @@ def main(argv=None, env=None):
     args = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     try:
-        payload = json.load(sys.stdin)
+        payload = _read_payload()
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        _deny("kimi guard: stdin could not be read")
+        return 0
     except ValueError:
-        return 0  # tolerant: a malformed hook payload never blocks legitimate work
+        # A payload the guard cannot read is a call it cannot answer for: it
+        # refuses, as every other guard does. Allowing it let any unreadable
+        # input through unadjudicated.
+        _deny("kimi guard: malformed JSON on stdin")
+        return 0
     except (RecursionError, MemoryError) as exc:     # #3186: a crash here would fail OPEN
         _deny("kimi guard: payload too deep to adjudicate (%s)" % type(exc).__name__)
         return 0
     if not isinstance(payload, dict):
-        # Same call as `adjudicate`'s, and as Claude's hook makes: the PAYLOAD
-        # is the CLI's, not the model's, so a shape this version does not
-        # recognise is a platform change and denying on it would refuse every
-        # legitimate tool call. argv below is a different thing entirely.
+        _deny("kimi guard: payload is not a JSON object")
         return 0
     if len(args) < 2 or args[0] not in ("read", "write"):
         # I6: argv is the CONFIG's, written by runners/kimi.py -- a hook the
