@@ -59,8 +59,8 @@ def own_settings(path):
     try:
         doc = guard_rules._load(path)
     except RuntimeError as exc:
-        if isinstance(exc.__cause__, OSError):
-            # The read failed, so what the file holds is unknown -- it may register both
+        if isinstance(exc.__cause__, (OSError, UnicodeDecodeError)):
+            # The read or the decode failed, so what the file holds is unknown -- it may register both
             # guards. Refuse the arm and leave it; rebuilding would write `{}` over it.
             raise
         doc = None                      # read, and not JSON: nothing in it is kept

@@ -64,17 +64,6 @@ def _after_first_run(review_root):
     return False
 
 
-def _content(path):
-    """The bytes at `path`: b"" when there is no such file, None when it cannot be read."""
-    try:
-        with open(path, "rb") as fh:
-            return fh.read()
-    except FileNotFoundError:
-        return b""
-    except OSError:
-        return None
-
-
 class Guards:
     """Arm and disarm both guards for one mode (spec 5.1)."""
 
@@ -109,14 +98,12 @@ class Guards:
         where = ({"settings_path": runners_base.own_settings(self.settings_path),
                   "allowlist_path": self.allowlist_path} if self.mode == "headless"
                  else {"session_root": self.session_root})
-        before = _content(self.allowlist_path)
+        landed: list[str] = []      # told by the write itself, never inferred by reading the file back
         try:
-            write_guard_hook.install(entries, **where)
-        except BaseException:
-            if None not in (before, after := _content(self.allowlist_path)) and after != before:
-                self._count_armed(entries)      # cut off after its grants landed
-            raise
-        self._count_armed(entries)
+            write_guard_hook.install(entries, landed=landed.append, **where)
+        finally:
+            if landed:
+                self._count_armed(entries)
         if self.mode == "headless":
             added = read_guard_hook.install(entries, settings_path=self.settings_path,
                                             scope_path=self.scope_path)

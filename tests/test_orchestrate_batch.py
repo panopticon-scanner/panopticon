@@ -2,13 +2,16 @@
 import contextlib
 import errno
 import io
+import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
 from unittest import mock
 
+import pytest
 
 import scripts.driver as driver
 import scripts.guard_rules as guard_rules
@@ -19,6 +22,8 @@ import scripts.phases.review as review
 import scripts.runners.batch as batch_mod
 import scripts.phases.runio as runio
 import scripts.runners.base as base
+import scripts.runners.children as children
+import scripts.runners.claude as claude_runner
 import scripts.write_guard_hook as write_guard_hook
 from tests._test_helpers import (all_proven_artifact as _all_proven_artifact, dead_pid,
                            write_guard_not_proven as _write_guard_not_proven)
@@ -638,6 +643,113 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                         self.assertEqual(fh.read(), body, path)
                 self.assertEqual((True, True), self._guards_armed(runner))
                 self.assertEqual([], self._manifests(runner.run_dir))
+
+    def test_an_interrupted_arm_never_leaves_its_own_grant(self):
+        # Gate run 5 (G1-5, G3-12, G4-18), through the loop. The run folder holds another
+        # fan-out's grant. This loop's arm is interrupted after its own reached the
+        # allowlist, with one read of that file failing: before the arm wrote, or after.
+        # Its grant must go and the other must stay.
+        real_open, real_hook = open, guard_rules._write_hook_entry
+        for when in ("no read fails", "the first read", "the read after the interrupt"):
+            with self.subTest(fails=when):
+                d, floor = self._repo(floor=("SEC",))
+                runner = FakeRunner()
+                real_arm, state, seen = orchestrate.Guards.arm, {"eio": False}, {}
+
+                def opener(name, *args, **kwargs):
+                    mode = args[0] if args else kwargs.get("mode", "r")
+                    if state["eio"] and name == seen["allowlist"] and "r" in mode:
+                        state["eio"] = False
+                        raise OSError(errno.EIO, "Input/output error")
+                    return real_open(name, *args, **kwargs)
+
+                def cut(settings_path, script, entry):
+                    seen["landed"] = sorted(write_guard_hook._read_allowlist(seen["allowlist"]))
+                    state["eio"] = when == "the read after the interrupt"
+                    raise KeyboardInterrupt
+
+                def arm(guards, entries):
+                    seen["allowlist"], seen["ours"] = guards.allowlist_path, entries[0]["id"]
+                    other = {"id": "review-other-SEC", "agent": "a", "model": "m",
+                             "out_file": os.path.join(runner.run_dir, "findings-other-SEC.json"),
+                             "scope": {"files": [], "dirs": [], "reads": []}}
+                    real_arm(orchestrate.Guards("headless", run_dir=runner.run_dir), [other])
+                    state["eio"] = when == "the first read"
+                    with mock.patch.object(guard_rules, "_write_hook_entry", cut):
+                        real_arm(guards, entries)
+
+                with mock.patch.object(orchestrate.Guards, "arm", arm), \
+                        mock.patch("builtins.open", opener), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    status = self._return_persist(d, floor, runner)
+                self.assertIs(real_hook, guard_rules._write_hook_entry)
+                self.assertEqual(status["status"], "error", status)
+                self.assertEqual(runner.launched, [])
+                self.assertFalse(state["eio"], "the fault never fired")
+                if when != "the first read":             # that one may refuse before it writes
+                    self.assertIn(seen["ours"], seen["landed"])
+                self.assertEqual(["review-other-SEC"],
+                                 sorted(write_guard_hook._read_allowlist(seen["allowlist"])))
+                self.assertEqual((True, True), self._guards_armed(runner))
+
+    @pytest.mark.claude_runner
+    def test_a_review_whose_read_is_cut_short_is_never_certified(self):
+        # Gate run 5 (G4-17), through the loop: an ordinary review launch, text mode, the
+        # Claude family's own `run_entry` over a real child. What was read before the
+        # failure is a complete, valid envelope, so only the failed read can refuse it.
+        real_read = children.tools_base.read_capped
+
+        class Reviewing(FakeRunner):
+            fault, modes = None, []
+
+            def run_entry(self, entry, env):
+                self.launched.append(entry["id"])
+                reply = "```json\n%s\n```" % json.dumps(self._answer(entry))
+                path = os.path.join(self.run_dir, "reply-%d" % len(self.launched))
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({"type": "result", "subtype": "success", "is_error": False,
+                               "result": reply, "session_id": "s", "num_turns": 1,
+                               "total_cost_usd": 0.0, "usage": {}, "modelUsage": {},
+                               "permission_denials": []}, fh)
+
+                def launch(_argv, **kwargs):
+                    self.modes.append(kwargs["text"])
+                    return children.ChildProcesses().launch(
+                        [sys.executable, "-c", "import sys; sys.stdin.read(); "
+                         "print(open(sys.argv[1]).read())", path], **kwargs)
+                family = claude_runner.Runner("claude", runner=launch)
+                family.settings_path, family.review_root = self.settings_path, self.review_root
+
+                def read(stream, cap, chunks):
+                    capped = real_read(stream, cap, chunks)
+                    if self.fault is not None and entry["id"].startswith("review-"):
+                        raise self.fault
+                    return capped
+                with mock.patch.object(children.tools_base, "read_capped", read):
+                    return family.run_entry(entry, env)
+
+        for fault in (None, OSError(errno.EIO, "Input/output error"), MemoryError(),
+                      RuntimeError("reader bug")):
+            with self.subTest(fault=type(fault).__name__):
+                d, floor = self._repo(floor=("SEC",))
+                runner = Reviewing()
+                runner.fault, runner.modes = fault, []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    status = self._return_persist(d, floor, runner, "--concurrency", "1")
+                self.assertEqual({True}, set(runner.modes))
+                cell = os.path.join(runner.run_dir, "findings-app-SEC.json")
+                report = runio._load_json((status.get("artifacts") or {}).get("report", ""))
+                gate = report["summary"]["gate"]
+                if fault is None:                                   # the control
+                    self.assertTrue(os.path.isfile(cell))
+                    self.assertNotIn("cells_exhausted", status)
+                    self.assertNotEqual("INCONCLUSIVE", gate)
+                else:
+                    self.assertFalse(os.path.exists(cell))
+                    self.assertEqual((1, True), (status.get("cells_exhausted"),
+                                                 status.get("review_axis_empty")), status)
+                    self.assertEqual("INCONCLUSIVE", gate)
+                    self.assertFalse([e for e in runner.launched if not e.startswith("review-")])
 
     def test_the_guards_come_down_before_the_lock_is_released(self):
         # #3227 review: the batch record IS the lock, so its grants come down

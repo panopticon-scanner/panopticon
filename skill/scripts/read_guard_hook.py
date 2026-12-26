@@ -65,7 +65,7 @@ _GUARD_RULES_USED = (
     "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
-    "resolve_policy_path", "record_denial", "scope_paths_ok")
+    "resolve_policy_path", "record_denial", "scope_paths_ok", "stored", "stored_for_teardown")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
@@ -348,10 +348,12 @@ def _read_scope_file(scope_path):
     (Enforcement fails closed on a malformed file in `_load_scope`; this only
     feeds the union arithmetic.)"""
     try:
-        with open(scope_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
-    except (OSError, ValueError):
+        return _scope_rows(guard_rules.stored(scope_path))
+    except RuntimeError:
         return {}
+
+
+def _scope_rows(loaded):
     if not isinstance(loaded, dict):
         return {}
     return {k: v for k, v in loaded.items() if isinstance(k, str) and isinstance(v, dict)}
@@ -405,7 +407,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
     # #3533: first contact halts on a planted scope file (#3532). R-P5-4 holds: ours wins on a
     # shared id.
     merged = {}
-    for eid, row in sorted(_read_scope_file(scope_path).items()):
+    for eid, row in sorted(_scope_rows(guard_rules.stored(scope_path)).items()):
         if eid in added:
             continue
         if not all(guard_rules.scope_paths_ok(row.get(k)) for k in guard_rules.SCOPE_KEYS):
@@ -441,7 +443,7 @@ def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=No
     while any other fan-out's remain (#11); without it, tear the guard down."""
     settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
     if plan is not None:
-        remaining = _read_scope_file(scope_path)
+        remaining = _scope_rows(guard_rules.stored_for_teardown(scope_path))
         for eid in scope_from_plan(plan):
             remaining.pop(eid, None)
         if remaining:

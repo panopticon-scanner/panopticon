@@ -710,6 +710,32 @@ def _parse_allowlist(loaded):
     return out, ""
 
 
+def stored(path):
+    """The JSON at `path` for a writer about to replace it: None when the file is absent
+    or is not JSON, and RuntimeError when it cannot be READ -- what it holds is then
+    unknown, and a union that took it for empty would drop every grant in it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (FileNotFoundError, ValueError):
+        return None
+    except OSError as exc:
+        raise RuntimeError("refusing to overwrite unreadable %s: %s" % (path, exc)) from exc
+
+
+def stored_for_teardown(path):
+    """`stored`, for a teardown: read once more when the first read fails, so a passing
+    fault does not cost another fan-out its grants. Still unreadable, it is None: no
+    grant can be told from another, and the caller takes them all down."""
+    try:
+        return stored(path)
+    except RuntimeError:
+        try:
+            return stored(path)
+        except RuntimeError:
+            return None
+
+
 def _load_allowlist(allowlist_path):
     """(mapping, error): the armed {entry id: [path]} map, or (None, why)."""
     try:
@@ -851,7 +877,7 @@ def _load(settings_path):
             "refusing to overwrite unreadable %s: %s" % (settings_path, exc)) from exc
 
 
-def atomic_write_json(path, data, indent=None):
+def atomic_write_json(path, data, indent=None, landed=None):
     """Stage at `<path>.tmp`, then rename -- never writing THROUGH a symlink
     planted at that temp name (I7).
 
@@ -868,6 +894,10 @@ def atomic_write_json(path, data, indent=None):
     O_EXCL|O_NOFOLLOW refuses both a symlink and a stale regular leftover, so
     the leftover is removed first and the open then creates a fresh file or
     fails loudly -- it never silently writes somewhere else.
+
+    `landed`, when given, is called with `path` once this write has REPLACED it, even
+    when an interrupt arrives right after the rename: the staged file is then gone. A
+    write that failed before the rename calls nothing.
     """
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
@@ -880,7 +910,11 @@ def atomic_write_json(path, data, indent=None):
         json.dump(data, fh, indent=indent)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    finally:
+        if landed is not None and not os.path.lexists(tmp):
+            landed(path)
 
 
 def _write_hook_entry(settings_path, script, entry):

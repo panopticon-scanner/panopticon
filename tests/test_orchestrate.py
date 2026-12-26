@@ -714,6 +714,75 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
             assert fh.read() == before
         assert len(json.loads(before)["hooks"]["PreToolUse"]) == 2
 
+    def test_a_file_that_is_not_utf_8_refuses_the_arm_and_is_kept(self, tmp_path):
+        # Gate run 5 (G5-10): a decode error read as "not JSON", so the rebuild wrote the
+        # hooks away. The bytes cannot be read, exactly as after an EIO.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            text = fh.read()
+        for body in (text.encode("utf-16"), text.encode("utf-8") + b"\xff"):
+            with open(guards.settings_path, "wb") as fh:
+                fh.write(body)
+            again = orchestrate.Guards("headless", run_dir=run_dir)
+            with pytest.raises(RuntimeError, match="unreadable"):
+                again.arm([self._entry(run_dir)])
+            with open(guards.settings_path, "rb") as fh:
+                assert fh.read() == body
+            assert again.armed_entries == []
+
+    def test_an_allowlist_write_that_fails_arms_nothing(self, tmp_path):
+        # Nothing of this arm's reached the disk, so there is nothing to take down.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+        with open(guards.allowlist_path, "rb") as fh:
+            before = fh.read()
+        for step in ("fsync", "replace"):
+            with mock.patch.object(guard_rules.os, step, side_effect=OSError(errno.ENOSPC, "full")), \
+                    pytest.raises(OSError):
+                guards.arm([self._entry(run_dir)])
+            assert guards.armed_entries == [], step
+            with open(guards.allowlist_path, "rb") as fh:
+                assert fh.read() == before
+
+    def test_a_policy_file_that_cannot_be_read_is_never_overwritten(self, tmp_path):
+        # Read as empty, the union dropped every grant another fan-out held.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        real_open = open
+        for path in (guards.allowlist_path, guards.scope_path):
+            with real_open(path, "rb") as fh:
+                before = fh.read()
+
+            def failing(name, *args, **kwargs):
+                if name == path and "r" in (args[0] if args else kwargs.get("mode", "r")):
+                    raise OSError(errno.EIO, "Input/output error")
+                return real_open(name, *args, **kwargs)
+            with mock.patch("builtins.open", failing), \
+                    pytest.raises(RuntimeError, match="unreadable"):
+                orchestrate.Guards("headless", run_dir=run_dir).arm([self._entry(run_dir)])
+            with real_open(path, "rb") as fh:
+                assert fh.read() == before
+
+    def test_cleanup_removes_its_grants_though_the_files_stay_unreadable(self, tmp_path):
+        # No grant can be told from another then, so none may be left behind.
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        real_open, policies = open, (guards.allowlist_path, guards.scope_path)
+
+        def failing(name, *args, **kwargs):
+            if name in policies:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_open(name, *args, **kwargs)
+        with mock.patch("builtins.open", failing):
+            guards.release([self._entry(run_dir)])
+        assert [os.path.exists(p) for p in policies] == [False, False]
+        assert guards.armed_entries == []
+
     def test_a_hook_that_cannot_be_built_refuses_the_arm_and_keeps_the_file(self, tmp_path):
         # Gate run 4 (G4-15): with no trusted interpreter nothing on file could be
         # recognised as ours, and the rebuild wrote `{}` over both guards.

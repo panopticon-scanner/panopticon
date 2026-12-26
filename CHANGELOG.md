@@ -9,9 +9,11 @@
   - **Older entries:** an entry an earlier install left armed, without the key (and, before
     #3848, without `-B`), is still read as panopticon's own and is rewritten at the next arm. A
     headless run folder's rebuild carries it as today's entry in the same write, so an
-    interrupted re-arm never leaves the settings without a guard. If that file cannot be read,
-    or the guards' command cannot be built, the arm is refused and the file is left as it is. An
-    arm refused before it granted anything no longer has cleanup remove the guards already there.
+    interrupted re-arm never leaves the settings without a guard. If that file cannot be read or is
+    not UTF-8, or the guards' command cannot be built, the arm is refused and the file is left as it
+    is. So is an arm whose allowlist or read-scope file cannot be read, where the grants in it used
+    to be dropped. Cleanup after a refused or interrupted arm removes that arm's own grants, and
+    leaves the guards and grants it found.
   - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
     it is undocumented, so a run now refuses a Claude host below 2.1.295, or one whose version
     cannot be read, before any probe launches it.
@@ -31,8 +33,8 @@
     an object, NaN or Infinity, or a stdin that is closed or whose read fails. The Claude and
     Kimi guards also refuse bytes that are not UTF-8. They used to let an unreadable call through
     with no decision.
-  - **Host launches:** on every host, a launch whose stdout cannot be read to its end now fails. The
-    part that was read used to be returned as the whole reply.
+  - **Host launches:** on every host, a launch whose stdout cannot be read to its end, for any
+    reason, now fails. The part that was read used to be returned as the whole reply.
 
 - **The output-shape probe no longer reports PROVEN when the CLI refuses the schema (#3972).**
   agy 1.6.1 refuses a `--json-schema` it cannot validate at once, on stderr, with no JSON
