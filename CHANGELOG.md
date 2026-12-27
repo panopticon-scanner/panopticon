@@ -11,9 +11,10 @@
     headless run folder's rebuild carries it as today's entry in the same write, so an
     interrupted re-arm never leaves the settings without a guard. If that file cannot be read or is
     not UTF-8, or the guards' command cannot be built, the arm is refused and the file is left as it
-    is. So is an arm whose allowlist or read-scope file cannot be read, where the grants in it used
-    to be dropped. Cleanup after a refused or interrupted arm removes that arm's own grants, and
-    leaves the guards and grants it found.
+    is. So is an arm whose allowlist or read-scope file cannot be read, is not UTF-8 or is not JSON,
+    where the grants in it used to be dropped. Cleanup after a refused or interrupted arm removes
+    that arm's own grants, and leaves the guards and grants it found. If it cannot read one of those
+    files, it leaves the file and its guard in place, and the run ends in an error that names it.
   - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
     it is undocumented, so a run now refuses a Claude host below 2.1.295, or one whose version
     cannot be read, before any probe launches it.

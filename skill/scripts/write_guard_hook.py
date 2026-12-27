@@ -60,7 +60,7 @@ _GUARD_RULES_USED = (
     "_escaped_component", "bind", "_load_allowlist", "hook_command", "_trusted_hook_argv",
     "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load", "atomic_write_json", "_write_hook_entry", "_remove_hook_entry",
-    "_armed", "resolve_policy_path", "record_denial", "stored", "stored_for_teardown",
+    "_armed", "resolve_policy_path", "record_denial", "stored", "stored_for_teardown", "remove_policy",
     "_parse_allowlist")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
@@ -900,21 +900,21 @@ def uninstall(settings_path=None, allowlist_path=None, *, plan=None,
         # to a still-running entry can no longer be dropped by another entry's
         # teardown, whatever a future plan's shape.
         drop = allowlist_from_plan(plan)
-        remaining = {}
+        remaining, ours = {}, False
         granted = guard_rules._parse_allowlist(
             guard_rules.stored_for_teardown(allowlist_path))[0] or {}
         for eid, paths in granted.items():
             kept = sorted(set(paths) - set(drop.get(eid, ())))
+            ours = ours or len(kept) < len(set(paths))
             if kept:
                 remaining[eid] = kept
+        if not ours:
+            return   # nothing here is this plan's -> neither is the hook entry
         if remaining:
             guard_rules.atomic_write_json(allowlist_path, allowlist_document(remaining))
             return   # other fan-outs still armed -> keep the hook entry + file
     guard_rules._remove_hook_entry(settings_path, __file__)
-    try:
-        os.remove(allowlist_path)
-    except OSError:
-        pass
+    guard_rules.remove_policy(allowlist_path)
 
 
 if __name__ == "__main__":

@@ -125,16 +125,26 @@ class Guards:
             self.disarm(ours)
 
     def disarm(self, entries=None):
-        """Scoped to `entries` when given (another fan-out may still be live), else total."""
-        if self.mode == "headless":
-            write_guard_hook.uninstall(plan=entries, settings_path=self.settings_path,
-                                       allowlist_path=self.allowlist_path)
-            read_guard_hook.uninstall(plan=entries, settings_path=self.settings_path,
-                                      scope_path=self.scope_path)
+        """Scoped to `entries` when given (another fan-out may still be live), else total.
+
+        Each guard is taken down whether or not the other could be, and a failure is
+        raised after both: the entries then stay counted as armed, still owed."""
+        headless = self.mode == "headless"
+        failures: list[Exception] = []
+        for hook, policy in ((write_guard_hook, {"allowlist_path": self.allowlist_path}),
+                             (read_guard_hook, {"scope_path": self.scope_path})):
+            where = (dict(policy, settings_path=self.settings_path) if headless
+                     else {"session_root": self.session_root})
+            try:
+                hook.uninstall(plan=entries, **where)
+            except Exception as exc:     # noqa: BLE001 -- raised below, once both were tried
+                failures.append(exc)
+        if headless:
             self.entry_scopes.clear(entries)
-        else:
-            write_guard_hook.uninstall(plan=entries, session_root=self.session_root)
-            read_guard_hook.uninstall(plan=entries, session_root=self.session_root)
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise RuntimeError("; ".join(str(exc) for exc in failures)) from failures[0]
         # #3227: down is no longer armed, or `_finish`'s error exit takes it down again under another loop.
         gone = {e.get("id") for e in (self.armed_entries if entries is None else entries) if isinstance(e, dict)}
         self.armed_entries = [e for e in self.armed_entries if e.get("id") not in gone]

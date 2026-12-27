@@ -65,7 +65,8 @@ _GUARD_RULES_USED = (
     "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
-    "resolve_policy_path", "record_denial", "scope_paths_ok", "stored", "stored_for_teardown")
+    "resolve_policy_path", "record_denial", "scope_paths_ok", "stored", "stored_for_teardown",
+    "remove_policy")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
@@ -443,17 +444,16 @@ def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=No
     while any other fan-out's remain (#11); without it, tear the guard down."""
     settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
     if plan is not None:
-        remaining = _scope_rows(guard_rules.stored_for_teardown(scope_path))
-        for eid in scope_from_plan(plan):
-            remaining.pop(eid, None)
+        granted, drop = (_scope_rows(guard_rules.stored_for_teardown(scope_path)),
+                         scope_from_plan(plan))
+        remaining = {eid: row for eid, row in granted.items() if eid not in drop}
+        if len(remaining) == len(granted):
+            return                      # nothing here is this plan's: neither is the hook entry
         if remaining:
             guard_rules.atomic_write_json(scope_path, remaining)
             return
     guard_rules._remove_hook_entry(settings_path, __file__)
-    try:
-        os.remove(scope_path)
-    except OSError:
-        pass
+    guard_rules.remove_policy(scope_path)
 
 
 def _resolve_scope_path(argv_path=None):

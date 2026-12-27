@@ -711,29 +711,41 @@ def _parse_allowlist(loaded):
 
 
 def stored(path):
-    """The JSON at `path` for a writer about to replace it: None when the file is absent
-    or is not JSON, and RuntimeError when it cannot be READ -- what it holds is then
-    unknown, and a union that took it for empty would drop every grant in it."""
+    """The JSON at `path` for a writer about to replace it: None when the file is absent,
+    and RuntimeError when it cannot be read, is not UTF-8 or is not JSON -- what it holds
+    is then unknown, and a union that took it for empty would drop every grant in it."""
     try:
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
         return None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise RuntimeError("refusing to overwrite unreadable %s: %s" % (path, exc)) from exc
 
 
 def stored_for_teardown(path):
-    """`stored`, for a teardown: read once more when the first read fails, so a passing
-    fault does not cost another fan-out its grants. Still unreadable, it is None: no
-    grant can be told from another, and the caller takes them all down."""
+    """`stored`, for a scoped teardown: read once more when the first read fails. Still
+    unreadable, it raises: no grant in it can be shown to be the caller's own, so the
+    file and its hook stay as they are. The guard denies while it cannot read its policy,
+    where unregistering it would leave another fan-out unguarded."""
     try:
         return stored(path)
     except RuntimeError:
         try:
             return stored(path)
-        except RuntimeError:
-            return None
+        except RuntimeError as exc:
+            raise RuntimeError("left %s and its guard in place, since its grants cannot be "
+                               "told apart: %s" % (path, exc.__cause__ or exc)) from exc
+
+
+def remove_policy(path):
+    """Unlink a guard's policy file; one that is there and will not go is an error."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise RuntimeError("could not remove %s: %s" % (path, exc)) from exc
 
 
 def _load_allowlist(allowlist_path):
@@ -918,9 +930,12 @@ def atomic_write_json(path, data, indent=None, landed=None):
 
 
 def _write_hook_entry(settings_path, script, entry):
-    """Register `entry` in place of every PreToolUse entry that runs `script`."""
+    """Register `entry` in place of every PreToolUse entry that runs `script`. A file that
+    already registers exactly `entry` is left as it is, byte for byte."""
     settings = _load(settings_path)
     hooks = settings.setdefault("hooks", {})
+    if [h for h in hooks.get("PreToolUse", []) if _is_our_entry(h, script)] == [entry]:
+        return
     pre = [h for h in hooks.get("PreToolUse", []) if not _is_our_entry(h, script)]
     pre.append(entry)
     hooks["PreToolUse"] = pre

@@ -767,21 +767,58 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
             with real_open(path, "rb") as fh:
                 assert fh.read() == before
 
-    def test_cleanup_removes_its_grants_though_the_files_stay_unreadable(self, tmp_path):
-        # No grant can be told from another then, so none may be left behind.
+    def test_cleanup_leaves_what_it_cannot_read_and_says_so(self, tmp_path):
+        # Round 6, reversing round 5: with the file unreadable nothing in it can be shown
+        # to be ours, and unregistering the hook would leave another fan-out unguarded.
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")
         guards.arm([self._entry(run_dir)])
         real_open, policies = open, (guards.allowlist_path, guards.scope_path)
+        before = {}
+        for path in (guards.settings_path, *policies):
+            with open(path, "rb") as fh:
+                before[path] = fh.read()
 
         def failing(name, *args, **kwargs):
             if name in policies:
                 raise OSError(errno.EIO, "Input/output error")
             return real_open(name, *args, **kwargs)
-        with mock.patch("builtins.open", failing):
+        with mock.patch("builtins.open", failing), pytest.raises(RuntimeError) as caught:
             guards.release([self._entry(run_dir)])
+        for path in policies:                            # both tried, both named
+            assert path in str(caught.value)
+        for path, body in before.items():
+            with open(path, "rb") as fh:
+                assert fh.read() == body
+        assert [e["id"] for e in guards.armed_entries] == ["e1"]        # still owed
+        guards.release([self._entry(run_dir)])           # readable again: taken down
         assert [os.path.exists(p) for p in policies] == [False, False]
         assert guards.armed_entries == []
+
+    def test_a_policy_file_that_cannot_be_unlinked_is_reported(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        for release in (lambda: guards.release([self._entry(run_dir)]), guards.disarm):
+            guards.arm([self._entry(run_dir)])
+            with mock.patch.object(os, "remove", side_effect=PermissionError(13, "denied")), \
+                    pytest.raises((OSError, RuntimeError)) as caught:
+                release()
+            for path in (guards.allowlist_path, guards.scope_path):
+                assert path in str(caught.value)
+
+    def test_a_scoped_teardown_with_nothing_of_its_own_on_file_changes_nothing(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir, 1)])
+        for gone in (False, True):
+            if gone:                                     # hooks registered, policies absent
+                os.remove(guards.allowlist_path)
+                os.remove(guards.scope_path)
+            with open(guards.settings_path, "rb") as fh:
+                before = fh.read()
+            orchestrate.Guards("headless", run_dir=run_dir).disarm([self._entry(run_dir, 2)])
+            with open(guards.settings_path, "rb") as fh:
+                assert fh.read() == before
 
     def test_a_hook_that_cannot_be_built_refuses_the_arm_and_keeps_the_file(self, tmp_path):
         # Gate run 4 (G4-15): with no trusted interpreter nothing on file could be
