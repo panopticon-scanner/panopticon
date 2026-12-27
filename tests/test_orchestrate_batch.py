@@ -2,6 +2,7 @@
 import contextlib
 import errno
 import io
+import itertools
 import json
 import os
 import shutil
@@ -18,7 +19,10 @@ import scripts.guard_rules as guard_rules
 import scripts.ledger as ledger_mod
 import scripts.loop_batch as loop_batch
 import scripts.orchestrate as orchestrate
+import scripts.phases.persist as persist
 import scripts.phases.review as review
+import scripts.read_guard_hook as read_guard_hook
+import scripts.runners.agy as agy_runner
 import scripts.runners.batch as batch_mod
 import scripts.phases.runio as runio
 import scripts.runners.base as base
@@ -692,33 +696,55 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                                  sorted(write_guard_hook._read_allowlist(seen["allowlist"])))
                 self.assertEqual((True, True), self._guards_armed(runner))
 
+    def _claude_family(self, runner, launch):
+        family = claude_runner.Runner("claude", runner=launch)
+        family.settings_path, family.review_root = runner.settings_path, runner.review_root
+        return family, {}, lambda reply: {
+            "type": "result", "subtype": "success", "is_error": False, "result": reply,
+            "session_id": "s", "num_turns": 1, "total_cost_usd": 0.0, "usage": {},
+            "modelUsage": {}, "permission_denials": []}
+
+    def _agy_family(self, runner, launch):
+        family = agy_runner.Runner("agy", runner=launch)
+        family.agy_home = family.workspace_dir = runner.run_dir
+        family.review_root, family.auth_route = runner.review_root, "signin"
+        return family, {"model": "gemini-4-argon-high", "enforced": False, "effort": None}, lambda reply: {
+            "conversation_id": "c", "status": "SUCCESS", "response": reply,
+            "duration_seconds": 1.0, "num_turns": 1,
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+
     @pytest.mark.claude_runner
     def test_a_review_whose_read_is_cut_short_is_never_certified(self):
-        # Gate run 5 (G4-17), through the loop: an ordinary review launch, text mode, the
-        # Claude family's own `run_entry` over a real child. What was read before the
-        # failure is a complete, valid envelope, so only the failed read can refuse it.
+        # Gate run 5 (G4-17).
+        self._cut_short(self._claude_family, (
+            OSError(errno.EIO, "Input/output error"), MemoryError(), RuntimeError("bug")), None)
+
+    def test_a_watched_review_whose_read_is_cut_short_is_never_certified(self):
+        # Gate run 6 (G4-17): agy's launch carries a stop line, which waits another way.
+        self._cut_short(self._agy_family, (
+            OSError(errno.EIO, "Input/output error"), MemoryError()), agy_runner.INTERACTIVE_AUTH)
+
+    def _cut_short(self, build, faults, watched):
+        """An ordinary review launch, text mode, `build`'s own `run_entry` over a real
+        child, through report synthesis. What was read before the failure is a complete,
+        valid envelope, so only the failed read can refuse it."""
         real_read = children.tools_base.read_capped
 
         class Reviewing(FakeRunner):
-            fault, modes = None, []
+            fault, launches = None, []
 
             def run_entry(self, entry, env):
                 self.launched.append(entry["id"])
-                reply = "```json\n%s\n```" % json.dumps(self._answer(entry))
                 path = os.path.join(self.run_dir, "reply-%d" % len(self.launched))
-                with open(path, "w", encoding="utf-8") as fh:
-                    json.dump({"type": "result", "subtype": "success", "is_error": False,
-                               "result": reply, "session_id": "s", "num_turns": 1,
-                               "total_cost_usd": 0.0, "usage": {}, "modelUsage": {},
-                               "permission_denials": []}, fh)
 
                 def launch(_argv, **kwargs):
-                    self.modes.append(kwargs["text"])
+                    self.launches.append((kwargs["text"], kwargs.get("stop_on")))
                     return children.ChildProcesses().launch(
                         [sys.executable, "-c", "import sys; sys.stdin.read(); "
                          "print(open(sys.argv[1]).read())", path], **kwargs)
-                family = claude_runner.Runner("claude", runner=launch)
-                family.settings_path, family.review_root = self.settings_path, self.review_root
+                family, changed, envelope = build(self, launch)
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(envelope("```json\n%s\n```" % json.dumps(self._answer(entry))), fh)
 
                 def read(stream, cap, chunks):
                     capped = real_read(stream, cap, chunks)
@@ -726,17 +752,16 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                         raise self.fault
                     return capped
                 with mock.patch.object(children.tools_base, "read_capped", read):
-                    return family.run_entry(entry, env)
+                    return family.run_entry(dict(entry, **changed), env)
 
-        for fault in (None, OSError(errno.EIO, "Input/output error"), MemoryError(),
-                      RuntimeError("reader bug")):
+        for fault in (None, *faults):
             with self.subTest(fault=type(fault).__name__):
                 d, floor = self._repo(floor=("SEC",))
                 runner = Reviewing()
-                runner.fault, runner.modes = fault, []
+                runner.fault, runner.launches = fault, []
                 with contextlib.redirect_stderr(io.StringIO()):
                     status = self._return_persist(d, floor, runner, "--concurrency", "1")
-                self.assertEqual({True}, set(runner.modes))
+                self.assertEqual({(True, watched)}, set(runner.launches))
                 cell = os.path.join(runner.run_dir, "findings-app-SEC.json")
                 report = runio._load_json((status.get("artifacts") or {}).get("report", ""))
                 gate = report["summary"]["gate"]
@@ -750,6 +775,201 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                                                  status.get("review_axis_empty")), status)
                     self.assertEqual("INCONCLUSIVE", gate)
                     self.assertFalse([e for e in runner.launched if not e.startswith("review-")])
+
+    # --- Round 6: an arm beside an earlier fan-out's guards, through the loop -----
+
+    def _beside_an_earlier_fan_out(self, mode, fault):
+        """One loop whose arm meets another fan-out's guards and `fault(guards, arm, seen)`.
+        Returns (status, stderr, launched, seen); `seen` holds the guards and whatever the
+        fault recorded."""
+        d, floor = self._repo(floor=("SEC",))
+        runner, real_arm, seen = FakeRunner(), orchestrate.Guards.arm, {}
+
+        def arm(guards, entries):
+            run_dir = persist.run_dir(d)
+            other = {"id": "review-other-SEC", "agent": "a", "model": "m",
+                     "out_file": os.path.join(run_dir, "findings-other-SEC.json"),
+                     "scope": {"files": [], "dirs": [], "reads": []}}
+            real_arm(orchestrate.Guards(mode, run_dir=run_dir,
+                                        session_root=getattr(guards, "session_root", None),
+                                        assessed=guards.assessed), [other])
+            seen["guards"], seen["ours"] = guards, entries[0]["id"]
+            fault(guards, lambda: real_arm(guards, entries), seen)
+        err = io.StringIO()
+        with mock.patch.object(orchestrate.Guards, "arm", arm), contextlib.redirect_stderr(err):
+            if mode == "headless":
+                status = self._return_persist(d, floor, runner)
+            else:
+                args = self._args(d, "--mode", "session", "--session-dir", self._session_root(d))
+                with mock.patch.object(orchestrate, "_after_first_run", side_effect=lambda rr:
+                                       self._seed_coverage(rr, floor)), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    status = orchestrate.loop(args)
+        return status, err.getvalue(), runner.launched, seen
+
+    @staticmethod
+    def _bytes(guards):
+        out = {}
+        for path in (guards.settings_path, guards.allowlist_path, guards.scope_path):
+            with open(path, "rb") as fh:
+                out[path] = fh.read()
+        return out
+
+    def _faulted(self, fault, mode="headless"):
+        """`_beside_an_earlier_fan_out`, where `open` fails the next `seen["eio"]` reads of
+        `seen["path"]`, and `seen["before"]` is what the three files held before the arm."""
+        holder, real_open = {}, open
+
+        def opener(name, *args, **kwargs):
+            seen = holder.get("seen") or {}
+            if seen.get("eio") and name == seen["path"] and "r" in (
+                    args[0] if args else kwargs.get("mode", "r")):
+                seen["eio"] -= 1
+                raise OSError(errno.EIO, "Input/output error")
+            return real_open(name, *args, **kwargs)
+
+        def keep(guards, arm, seen):
+            holder["seen"], seen["before"] = seen, self._bytes(guards)
+            fault(guards, arm, seen)
+        with mock.patch("builtins.open", opener):
+            return self._beside_an_earlier_fan_out(mode, keep)
+
+    def test_a_policy_file_that_cannot_be_decoded_or_parsed_refuses_the_arm(self):
+        # G4-20, G1-7, G2-7, G3-14: read as empty, it was written over, grants and all.
+        bodies = {"an invalid byte": lambda b: b + b"\xff",
+                  "UTF-16": lambda b: b.decode("utf-8").encode("utf-16"),
+                  "not JSON": lambda b: b[:-1],
+                  "readable": lambda b: b}
+        for mode, name, body in itertools.product(
+                ("headless", "session"), ("allowlist_path", "scope_path"), bodies):
+            with self.subTest(mode=mode, file=name, body=body):
+                def fault(guards, arm, seen):
+                    path = getattr(guards, name)
+                    with open(path, "rb") as fh:
+                        was = fh.read()
+                    with open(path, "wb") as fh:
+                        fh.write(bodies[body](was))
+                    seen["before"] = self._bytes(guards)
+                    arm()
+                status, _err, launched, seen = self._beside_an_earlier_fan_out(mode, fault)
+                if body == "readable":                              # the control
+                    self.assertEqual("complete" if mode == "headless" else "dispatch",
+                                     status["status"], status)
+                    continue
+                self.assertEqual("error", status["status"], status)
+                self.assertIn(getattr(seen["guards"], name), status["message"])
+                self.assertEqual([], launched)
+                self.assertEqual(seen["before"], self._bytes(seen["guards"]))
+
+    def test_a_scope_file_unreadable_after_the_write_grant_landed(self):
+        # G2-6: the write grant goes; the read guard, not provably ours, stays.
+        real_install = write_guard_hook.install
+
+        def fault(guards, arm, seen):
+            seen["path"] = guards.scope_path
+
+            def install(*args, **kwargs):
+                real_install(*args, **kwargs)
+                seen["landed"] = sorted(write_guard_hook._read_allowlist(guards.allowlist_path))
+                seen["eio"] = 10 ** 6
+            with mock.patch.object(write_guard_hook, "install", install):
+                arm()
+        for mode in ("headless", "session"):
+            with self.subTest(mode=mode):
+                status, _err, launched, seen = self._faulted(fault, mode)
+                self.assertIn(seen["ours"], seen["landed"])
+                self.assertEqual(("error", []), (status["status"], launched), status)
+                self.assertIn("guards not disarmed", status["message"])
+                self.assertIn(seen["path"], status["message"])
+                self.assertEqual(seen["before"], self._bytes(seen["guards"]))
+
+    def test_an_allowlist_unreadable_after_an_interrupted_write(self):
+        # G1-6: our grant cannot be taken out of a file nobody can read. It stays, under
+        # a guard that denies while it cannot read it, and the run says so.
+        def fault(guards, arm, seen):
+            seen["path"] = guards.allowlist_path
+
+            def cut(*_a, **_k):
+                seen["eio"] = 10 ** 6
+                raise KeyboardInterrupt
+            with mock.patch.object(guard_rules, "_write_hook_entry", cut):
+                arm()
+        status, _err, launched, seen = self._faulted(fault)
+        self.assertEqual(("error", []), (status["status"], launched), status)
+        self.assertIn("guards not disarmed", status["message"])
+        self.assertIn(seen["path"], status["message"])
+        after = self._bytes(seen["guards"])
+        for path in (seen["guards"].settings_path, seen["guards"].scope_path):
+            self.assertEqual(seen["before"][path], after[path])
+        was, now = (json.loads(b[seen["path"]])["entries"] for b in (seen["before"], after))
+        self.assertEqual(was["review-other-SEC"], now["review-other-SEC"])
+
+    def test_a_full_disk_then_unreadable_then_undeletable_scope_file(self):
+        # G3-13: ENOSPC on the scope write, EIO on both teardown reads, EACCES on unlink.
+        real_write, real_remove = guard_rules.atomic_write_json, os.remove
+
+        def fault(guards, arm, seen):
+            seen["path"] = guards.scope_path
+
+            def write(path, *args, **kwargs):
+                if path == guards.scope_path:
+                    seen["eio"] = 2
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return real_write(path, *args, **kwargs)
+
+            def remove(path, *args, **kwargs):
+                if path == guards.scope_path:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                return real_remove(path, *args, **kwargs)
+            for patcher in (mock.patch.object(guard_rules, "atomic_write_json", write),
+                            mock.patch.object(os, "remove", remove)):
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            arm()
+        status, err, launched, seen = self._faulted(fault)
+        self.assertEqual(("error", []), (status["status"], launched), status)
+        self.assertIn("No space left", status["message"])
+        self.assertIn(seen["path"], err)                 # the first teardown's own report
+        self.assertEqual(seen["before"], self._bytes(seen["guards"]))
+
+    def test_an_interrupt_between_the_rename_and_its_return(self):
+        # G4-22 (A04): the grant is on disk although `os.replace` never returned.
+        real_replace = os.replace
+
+        def fault(guards, arm, seen):
+            def replace(src, dst, **kwargs):
+                real_replace(src, dst, **kwargs)
+                if dst == guards.allowlist_path:
+                    seen["landed"] = sorted(write_guard_hook._read_allowlist(dst))
+                    raise KeyboardInterrupt
+            with mock.patch.object(guard_rules.os, "replace", replace):
+                arm()
+        status, _err, launched, seen = self._faulted(fault)
+        self.assertEqual(("error", []), (status["status"], launched), status)
+        self.assertIn(seen["ours"], seen["landed"])
+        self.assertEqual(seen["before"], self._bytes(seen["guards"]))
+
+    def test_a_teardown_whose_scope_read_fails_once_keeps_the_earlier_grant(self):
+        # G4-23 (A10).
+        real_hook = guard_rules._write_hook_entry
+
+        def fault(guards, arm, seen):
+            seen["path"] = guards.scope_path
+
+            def cut(settings_path, script, entry):
+                if script != read_guard_hook.__file__:
+                    return real_hook(settings_path, script, entry)
+                seen["landed"] = sorted(read_guard_hook._read_scope_file(guards.scope_path))
+                seen["eio"] = 1
+                raise KeyboardInterrupt
+            with mock.patch.object(guard_rules, "_write_hook_entry", cut):
+                arm()
+        status, err, launched, seen = self._faulted(fault)
+        self.assertEqual(("error", []), (status["status"], launched), status)
+        self.assertIn(seen["ours"], seen["landed"])
+        self.assertEqual(0, seen["eio"])
+        self.assertNotIn("not disarmed", status["message"] + err)
+        self.assertEqual(seen["before"], self._bytes(seen["guards"]))
 
     def test_the_guards_come_down_before_the_lock_is_released(self):
         # #3227 review: the batch record IS the lock, so its grants come down
