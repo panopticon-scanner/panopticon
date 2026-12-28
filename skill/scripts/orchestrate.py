@@ -278,6 +278,11 @@ def _loop(args, pause, held):
     handled: list[dict[str, Any]] = []
     req = {}
     try:
+        if mode == "session":
+            # A finished entry's grants, taken down while the request on disk still names it:
+            # `_first_run` rewrites that request, and an invocation stopped after that had
+            # nothing left to tell the next one whose grants were still up.
+            loop_batch.disarm_finished(guards, prev_req)
         status = _first_run(args, namespace, resolved)
         # `--reset` is CONSUMED by that call. `driver.run` reads `args.reset` on every invocation
         # and the loop hands it the same `args` each iteration, so left set it cleared the run
@@ -382,12 +387,12 @@ def _loop(args, pause, held):
                 # Branched on the MODE, not on a None the headless path can no
                 # longer return: the session runner prints the batch, launches
                 # nothing, and the loop exits `dispatch` still armed (spec 4.3).
-                guards.arm(pending)
                 # I4: only now, with a live checkpoint of this invocation's own, whose pending
-                # set is the authority on what is still running. The finished ones fall away
-                # AFTER the arm: taken down before it, the pending ones went too, and an arm
-                # then refused or cut off left running agents with no guard and no grant.
+                # set is the authority on what is still running. Whatever else the previous
+                # request named goes BEFORE the arm, so none of it outlives an arm that is
+                # refused or cut off; a pending entry keeps its guards until it is re-armed.
                 loop_batch.disarm_previous(guards, prev_req, pending)
+                guards.arm(pending)
                 # #3740: what each entry's retry budget has left, and how often it has
                 # been emitted again unchanged. In the printed batch and in the status.
                 runner.dispatches = ({} if namespace == "setup" else persist.dispatch_budget(

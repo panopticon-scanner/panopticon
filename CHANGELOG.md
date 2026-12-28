@@ -16,8 +16,10 @@
     a file too. Cleanup after a refused or interrupted arm puts each guard back to what that arm
     found, even when the arm repeats an earlier one's entries. If it cannot read a file it has to
     take a grant out of, it leaves the file and its guard in place, and the run ends in an error
-    that names it. A session re-entry drops the finished entries' grants after it has armed the
-    pending ones, no longer before, so agents still running keep their guards if the arm fails.
+    that names it. A session re-entry drops the finished entries' grants before it arms anything,
+    and before it rewrites the request that names them, so a retry still finds any left up. The
+    pending entries' grants now stay up until they are armed again, so agents still running keep
+    their guards if the arm fails.
   - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
     it is undocumented, so a run now refuses a Claude host below 2.1.295, or one whose version
     cannot be read, before any probe launches it.

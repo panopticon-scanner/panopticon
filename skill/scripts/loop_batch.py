@@ -669,13 +669,32 @@ def misroute_refusal(misrouted, checkpoint, pending=()):
             % (misrouted[0], owed, checkpoint, allowed))
 
 
+def _previous(prev_req):
+    return [e for e in (prev_req or {}).get("entries") or [] if isinstance(e, dict)]
+
+
+def disarm_finished(guards, prev_req):
+    """Session mode, before this invocation runs the driver: drop the grants of the
+    PREVIOUS request's entries that are done on disk.
+
+    Before, because the driver rewrites that request, and it is the only record of
+    whose grants are up. Stopped or refused here, the request still names them and the
+    next invocation comes back to it. An entry not done is left alone: its agent may
+    be running, and an invocation that errors must leave it as it found it (I4)."""
+    entries = _previous(prev_req)
+    waiting = {id(e) for e in _pending(entries)}
+    finished = [e for e in entries if id(e) not in waiting]
+    if finished:
+        guards.disarm(finished)
+
+
 def disarm_previous(guards, prev_req, pending):
     """R-P6-6 (session mode): on re-entry, drop the grants of the PREVIOUS
-    request's entries that are not in `pending`, the set this iteration has just
-    armed from the FRESH request `_first_run` wrote: only a FINISHED entry falls
-    away -- no bookkeeping file needed to tell the two apart. Called AFTER that
-    arm, so an entry still running is never without its guards, whatever stops
-    the arm.
+    request's entries that are not in `pending`, the set this iteration is about
+    to arm from the FRESH request `_first_run` wrote. The done ones are already
+    gone (`disarm_finished`); what is left is an entry given up on. One still
+    pending is not touched, so it is never without its guards, whatever stops
+    the arm that follows.
 
     `prev_req` must be the dispatch request as it stood BEFORE this
     invocation's own `driver.run`/`run_setup_flow` call rewrote
@@ -685,14 +704,13 @@ def disarm_previous(guards, prev_req, pending):
 
     I4: CALLED only once this invocation has a live checkpoint of its own. An
     invocation that lands on complete/error instead never reaches here, so an
-    errored re-entry (flag drift, a bad target) leaves the previous fan-out's
+    errored re-entry (flag drift, a bad target) leaves the unfinished entries'
     grants exactly as it found them -- that fan-out is still running under
     them. Deferring the teardown past `_first_run`'s posture probe changes
     nothing that probe measures: probe_write_guard_armed proves the MECHANISM
     and the settings file, explicitly not live arming."""
     still = {e.get("id") for e in pending}
-    entries = [e for e in (prev_req or {}).get("entries") or []
-               if isinstance(e, dict) and e.get("id") not in still]
+    entries = [e for e in _previous(prev_req) if e.get("id") not in still]
     if entries:
         guards.disarm(entries)
 
