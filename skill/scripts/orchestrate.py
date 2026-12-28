@@ -71,6 +71,7 @@ class Guards:
         self.mode = mode
         self.assessed = tuple(assessed)  # #3532: roots first contact already checked
         self.armed_entries = []  # I4: session errors preserve older fan-outs.
+        self._arms: list[dict[str, Any]] = []    # what each arm not yet `settled` found
         if mode == "headless":
             self.settings_path = os.path.join(run_dir, runners_base.SETTINGS_FILE)
             self.allowlist_path = os.path.join(run_dir, runners_base.ALLOWLIST_FILE)
@@ -92,29 +93,45 @@ class Guards:
             # root is cwd. Anything planted there since the contact halts here. Skipped
             # when it is a root the contact checked under another spelling (#3538 B1).
             first_contact.mark_session_root(self.session_root, self.assessed)
-        # Counted as armed only once a grant of ours is on disk. An arm refused before that
-        # -- an unreadable settings file, no trusted interpreter, an interrupt -- armed
-        # nothing, and cleanup must not take down the guards it found there.
-        where = ({"settings_path": runners_base.own_settings(self.settings_path),
-                  "allowlist_path": self.allowlist_path} if self.mode == "headless"
-                 else {"session_root": self.session_root})
-        landed: list[str] = []      # told by the write itself, never inferred by reading the file back
-        try:
-            write_guard_hook.install(entries, landed=landed.append, **where)
-        finally:
-            if landed:
-                self._count_armed(entries)
         if self.mode == "headless":
-            added = read_guard_hook.install(entries, settings_path=self.settings_path,
-                                            scope_path=self.scope_path)
+            runners_base.own_settings(self.settings_path)
+        # Owned per GUARD, and only once that guard's own install has put something on
+        # disk. What each held before is kept until `settled`: an arm that is refused or
+        # cut off is undone back to it, so cleanup never takes down what it found there,
+        # an earlier arm of these very entries included.
+        record: dict[str, Any] = {"ids": {e.get("id") for e in entries if isinstance(e, dict)}}
+        for hook, where in self._guards():
+            record[hook.__name__] = {"before": hook.held_before(**where), "landed": []}
+        self._arms.append(record)
+        for hook, where in self._guards():
+            landed = record[hook.__name__]["landed"]    # told by the write itself
+            try:
+                added = hook.install(entries, landed=landed.append, **where)
+            finally:
+                if landed:
+                    self._count_armed(entries)
+        if self.mode == "headless":
             self.entry_scopes.write(added)
-        else:
-            read_guard_hook.install(entries, session_root=self.session_root)
+
+    def _guards(self):
+        """((guard module, where its files are), ...), in the order they are armed."""
+        if self.mode != "headless":
+            return tuple((hook, {"session_root": self.session_root})
+                         for hook in (write_guard_hook, read_guard_hook))
+        return ((write_guard_hook, {"settings_path": self.settings_path,
+                                    "allowlist_path": self.allowlist_path}),
+                (read_guard_hook, {"settings_path": self.settings_path,
+                                   "scope_path": self.scope_path}))
 
     def _count_armed(self, entries):
         armed = {e.get("id") for e in self.armed_entries}
         self.armed_entries += [e for e in entries
                                if isinstance(e, dict) and e.get("id") not in armed]
+
+    def settled(self):
+        """The arm is whole and its batch is about to run: from here its entries are this
+        object's to take down, whoever had armed them before."""
+        self._arms = []
 
     def release(self, entries):
         """Disarm those of `entries` this object armed, and touch nothing when it armed
@@ -127,24 +144,39 @@ class Guards:
     def disarm(self, entries=None):
         """Scoped to `entries` when given (another fan-out may still be live), else total.
 
-        Each guard is taken down whether or not the other could be, and a failure is
-        raised after both: the entries then stay counted as armed, still owed."""
-        headless = self.mode == "headless"
+        An arm not yet `settled` is undone, guard by guard, back to what it found. Each
+        guard is taken down whether or not the other could be, and a failure is raised
+        after both: the entries then stay counted as armed, still owed."""
         failures: list[Exception] = []
-        for hook, policy in ((write_guard_hook, {"allowlist_path": self.allowlist_path}),
-                             (read_guard_hook, {"scope_path": self.scope_path})):
-            where = (dict(policy, settings_path=self.settings_path) if headless
-                     else {"session_root": self.session_root})
+
+        def take_down(hook, where, **how):
             try:
-                hook.uninstall(plan=entries, **where)
+                hook.uninstall(**where, **how)
             except Exception as exc:     # noqa: BLE001 -- raised below, once both were tried
                 failures.append(exc)
-        if headless:
+        ids = None if entries is None else {e.get("id") for e in entries if isinstance(e, dict)}
+        undone: set = set()
+        for record in reversed(self._arms if ids is not None else []):
+            mine = [e for e in entries if isinstance(e, dict) and e.get("id") in record["ids"]]
+            undone |= {e.get("id") for e in mine}
+            for hook, where in self._guards():
+                held = record[hook.__name__]
+                if mine and held["landed"]:
+                    take_down(hook, where, plan=mine, before=held["before"])
+        rest = None if ids is None else [
+            e for e in entries if isinstance(e, dict) and e.get("id") not in undone]
+        if rest is None or rest:
+            for hook, where in self._guards():
+                take_down(hook, where, plan=rest)
+        if self.mode == "headless":
             self.entry_scopes.clear(entries)
         if len(failures) == 1:
             raise failures[0]
         if failures:
             raise RuntimeError("; ".join(str(exc) for exc in failures)) from failures[0]
+        for record in self._arms:
+            record["ids"] -= record["ids"] if ids is None else ids
+        self._arms = [record for record in self._arms if record["ids"]]
         # #3227: down is no longer armed, or `_finish`'s error exit takes it down again under another loop.
         gone = {e.get("id") for e in (self.armed_entries if entries is None else entries) if isinstance(e, dict)}
         self.armed_entries = [e for e in self.armed_entries if e.get("id") not in gone]
@@ -263,12 +295,6 @@ def _loop(args, pause, held):
         args.reset = False
         if status.get("status") != "checkpoint":
             return _finish(status, review_root, guards, ledger, namespace, mode, runner)
-        if mode == "session":
-            # I4: only now. This invocation has a live checkpoint of its own, so its pending set is
-            # the authority on what is still running. An entry now done falls away here; one still
-            # pending is re-armed below by this iteration's own `guards.arm(pending)`, computed from
-            # the FRESH request `_first_run` just wrote (Task 6 ruling 3).
-            loop_batch.disarm_previous(guards, prev_req)
         if _after_first_run(review_root):
             status = _run(args, namespace, resolved)      # re-derive after the seam
         iterations = 0
@@ -357,6 +383,11 @@ def _loop(args, pause, held):
                 # longer return: the session runner prints the batch, launches
                 # nothing, and the loop exits `dispatch` still armed (spec 4.3).
                 guards.arm(pending)
+                # I4: only now, with a live checkpoint of this invocation's own, whose pending
+                # set is the authority on what is still running. The finished ones fall away
+                # AFTER the arm: taken down before it, the pending ones went too, and an arm
+                # then refused or cut off left running agents with no guard and no grant.
+                loop_batch.disarm_previous(guards, prev_req, pending)
                 # #3740: what each entry's retry budget has left, and how often it has
                 # been emitted again unchanged. In the printed batch and in the status.
                 runner.dispatches = ({} if namespace == "setup" else persist.dispatch_budget(
@@ -388,6 +419,7 @@ def _loop(args, pause, held):
                 # #1732: the ONE shape proof, here not at posture time: the guards are armed NOW, so it is confined.
                 loop_batch.prove_output_schema_shape(run_dir, host, runner, pending, guards.env_for,
                                                      review_root, namespace)
+            guards.settled()
             batch = opened
             # #1721: the pool is FIFO, so an entry's index in `pending` is its
             # LAUNCH order -- which is what tells the tally a success that

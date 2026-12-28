@@ -61,6 +61,7 @@ _GUARD_RULES_USED = (
     "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load", "atomic_write_json", "_write_hook_entry", "_remove_hook_entry",
     "_armed", "resolve_policy_path", "record_denial", "stored", "stored_for_teardown", "remove_policy",
+    "held_before", "put_back", "undo_arm",
     "_parse_allowlist")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
@@ -886,8 +887,14 @@ def is_armed(settings_path=None, allowlist_path=None, *, session_root=None):
         return True, 0
 
 
+def held_before(settings_path=None, allowlist_path=None, *, session_root=None):
+    """What this guard holds before an arm, for `uninstall(before=...)` to go back to."""
+    settings_path, allowlist_path, _ = _resolve(settings_path, allowlist_path, session_root)
+    return guard_rules.held_before(settings_path, allowlist_path, __file__)
+
+
 def uninstall(settings_path=None, allowlist_path=None, *, plan=None,
-              session_root=None):
+              session_root=None, before=None):
     # #11: with `plan` given, remove ONLY that fan-out's paths (scoped teardown)
     # and keep the guard armed while any OTHER fan-out's paths remain -- so
     # tearing down one fan-out never revokes a concurrent one. With no `plan`
@@ -903,6 +910,13 @@ def uninstall(settings_path=None, allowlist_path=None, *, plan=None,
         remaining, ours = {}, False
         granted = guard_rules._parse_allowlist(
             guard_rules.stored_for_teardown(allowlist_path))[0] or {}
+        if before is not None:
+            # An arm being undone: its entries' grants go back to what `before` held.
+            was = guard_rules._parse_allowlist(before["doc"])[0] or {}
+            guard_rules.undo_arm(settings_path, allowlist_path, __file__, before,
+                                 guard_rules.put_back(granted, drop, was), was,
+                                 allowlist_document)
+            return
         for eid, paths in granted.items():
             kept = sorted(set(paths) - set(drop.get(eid, ())))
             ours = ours or len(kept) < len(set(paths))

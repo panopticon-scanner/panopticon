@@ -457,11 +457,17 @@ def scope_paths_ok(val):
         isinstance(p, str) and not (os.path.isabs(p) and os.path.normpath(p) == p) for p in val)
 
 
+def _not_json(name):
+    """`json`'s `parse_constant` for a policy file: NaN, Infinity and -Infinity are not
+    JSON, so a file holding one is not JSON, for the hooks and for the driver alike."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
 def _load_scope(scope_path):
     """(scopes, error): the armed {entry id: scope} map, or (None, why)."""
     try:
         with open(scope_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
+            loaded = json.load(fh, parse_constant=_not_json)
     except (OSError, ValueError) as exc:
         return None, "read guard scope is unavailable: %s" % exc
     if not isinstance(loaded, dict):
@@ -714,13 +720,57 @@ def stored(path):
     """The JSON at `path` for a writer about to replace it: None when the file is absent,
     and RuntimeError when it cannot be read, is not UTF-8 or is not JSON -- what it holds
     is then unknown, and a union that took it for empty would drop every grant in it."""
+    return _stored(path)[1]
+
+
+def _stored(path):
+    """(text, document) of the policy file at `path`, (None, None) when it is absent;
+    `stored`'s RuntimeError otherwise."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        return text, json.loads(text, parse_constant=_not_json)
     except FileNotFoundError:
-        return None
+        return None, None
     except (OSError, ValueError) as exc:
         raise RuntimeError("refusing to overwrite unreadable %s: %s" % (path, exc)) from exc
+
+
+def held_before(settings_path, policy_path, script):
+    """What one guard holds before an arm touches it: its policy file's `text` and `doc`,
+    and whether its hook is `registered`. Raises when either file cannot be read, so the
+    arm is refused before it has written anything."""
+    text, doc = _stored(policy_path)
+    return {"text": text, "doc": doc, "registered": _registered(_load(settings_path), script)}
+
+
+def put_back(rows, ids, before):
+    """`rows` with each of `ids` as `before` had it, or absent when it was not there,
+    in `before`'s order: another fan-out's change to its own rows is kept."""
+    out = {key: before[key] if key in ids else rows[key]
+           for key in before if key in ids or key in rows}
+    out.update((key, row) for key, row in rows.items() if key not in ids and key not in out)
+    return out
+
+
+def undo_arm(settings_path, policy_path, script, held, rows, before, document):
+    """Leave one guard as `held` found it, given its policy `rows` once this arm's are out
+    of them (`put_back`) and `before`, the rows `held` had. A file that says again what it
+    said gets its own bytes back. A hook goes only if this arm registered it, and only
+    when no grant has joined since."""
+    if rows == before:
+        if held["text"] is None:
+            remove_policy(policy_path)
+        else:
+            atomic_write_text(policy_path, held["text"])
+        if not held["registered"]:
+            _remove_hook_entry(settings_path, script)
+    elif rows:
+        atomic_write_json(policy_path, document(rows))
+    else:
+        remove_policy(policy_path)
+        if not held["registered"]:
+            _remove_hook_entry(settings_path, script)
 
 
 def stored_for_teardown(path):
@@ -752,7 +802,7 @@ def _load_allowlist(allowlist_path):
     """(mapping, error): the armed {entry id: [path]} map, or (None, why)."""
     try:
         with open(allowlist_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
+            loaded = json.load(fh, parse_constant=_not_json)
     except (OSError, ValueError) as exc:
         return None, "write guard allowlist is unavailable: %s" % exc
     return _parse_allowlist(loaded)
@@ -890,6 +940,11 @@ def _load(settings_path):
 
 
 def atomic_write_json(path, data, indent=None, landed=None):
+    """`data` as JSON, through `atomic_write_text`."""
+    atomic_write_text(path, json.dumps(data, indent=indent), landed)
+
+
+def atomic_write_text(path, text, landed=None):
     """Stage at `<path>.tmp`, then rename -- never writing THROUGH a symlink
     planted at that temp name (I7).
 
@@ -918,8 +973,8 @@ def atomic_write_json(path, data, indent=None, landed=None):
         os.unlink(tmp)                  # drop the LINK, never follow it
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                  | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=indent)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
         fh.flush()
         os.fsync(fh.fileno())
     try:
@@ -966,6 +1021,10 @@ def _armed(settings_path, script):
     # #1633: the same predicate uninstall removes by. A literal command comparison
     # read an entry written by ANY other version -- including every pre-quoting one
     # -- as disarmed, so a guard that was in fact armed reported clear.
+    return _registered(settings, script)
+
+
+def _registered(settings, script):
     hooks = (settings.get("hooks") or {}).get("PreToolUse") or []
     return any(_is_our_entry(entry, script) for entry in hooks)
 

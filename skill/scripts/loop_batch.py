@@ -669,13 +669,13 @@ def misroute_refusal(misrouted, checkpoint, pending=()):
             % (misrouted[0], owed, checkpoint, allowed))
 
 
-def disarm_previous(guards, prev_req):
-    """R-P6-6 (session mode): on re-entry, drop the PREVIOUS request's grants
-    before arming the current pending set. Uninstall is scoped by id/out_file
-    and install unions, so an entry still pending is re-armed a few lines
-    below (this iteration's own `guards.arm(pending)`, computed from the
-    FRESH request `_first_run` just wrote) and only a FINISHED entry actually
-    falls away -- no bookkeeping file needed to tell the two apart.
+def disarm_previous(guards, prev_req, pending):
+    """R-P6-6 (session mode): on re-entry, drop the grants of the PREVIOUS
+    request's entries that are not in `pending`, the set this iteration has just
+    armed from the FRESH request `_first_run` wrote: only a FINISHED entry falls
+    away -- no bookkeeping file needed to tell the two apart. Called AFTER that
+    arm, so an entry still running is never without its guards, whatever stops
+    the arm.
 
     `prev_req` must be the dispatch request as it stood BEFORE this
     invocation's own `driver.run`/`run_setup_flow` call rewrote
@@ -690,7 +690,9 @@ def disarm_previous(guards, prev_req):
     them. Deferring the teardown past `_first_run`'s posture probe changes
     nothing that probe measures: probe_write_guard_armed proves the MECHANISM
     and the settings file, explicitly not live arming."""
-    entries = [e for e in (prev_req or {}).get("entries") or [] if isinstance(e, dict)]
+    still = {e.get("id") for e in pending}
+    entries = [e for e in (prev_req or {}).get("entries") or []
+               if isinstance(e, dict) and e.get("id") not in still]
     if entries:
         guards.disarm(entries)
 

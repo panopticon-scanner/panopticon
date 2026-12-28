@@ -66,7 +66,7 @@ _GUARD_RULES_USED = (
     "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
     "resolve_policy_path", "record_denial", "scope_paths_ok", "stored", "stored_for_teardown",
-    "remove_policy")
+    "remove_policy", "held_before", "put_back", "undo_arm")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
@@ -376,7 +376,7 @@ def _resolve(settings_path, scope_path, session_root):
             scope_path or DEFAULT_SCOPE_PATH, not explicit)
 
 
-def install(plan, settings_path=None, scope_path=None, *, session_root=None):
+def install(plan, settings_path=None, scope_path=None, *, session_root=None, landed=None):
     """Arm the read guard for `plan`'s entries. UNIONS by entry id with any
     scope already on disk (#11: a concurrent fan-out's grants survive), ours
     winning on a shared id (R-P5-4: an id we dispatch is never left to a
@@ -389,7 +389,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
     `scope_from_plan(plan)` is itself empty -- no entry in `plan` carried a
     `scope` dict at all (e.g. a driver-plan checkpoint) -- since arming zero
     ids is a caller mistake, not a plan that legitimately confines some ids
-    to nothing."""
+    to nothing. `landed`: as `write_guard_hook.install`'s."""
     settings_path, scope_path, used_defaults = _resolve(settings_path, scope_path, session_root)
     if used_defaults and not os.path.exists(settings_path):
         raise ValueError(
@@ -417,7 +417,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
             continue
         merged[eid] = row
     merged.update(added)
-    guard_rules.atomic_write_json(scope_path, merged)
+    guard_rules.atomic_write_json(scope_path, merged, landed=landed)
     guard_rules._write_hook_entry(settings_path, __file__, _hook_entry(scope_path))
     return added
 
@@ -439,13 +439,26 @@ def is_armed(settings_path=None, scope_path=None, *, session_root=None):
     return True, len(_read_scope_file(scope_path))
 
 
-def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=None):
+def held_before(settings_path=None, scope_path=None, *, session_root=None):
+    """What this guard holds before an arm, for `uninstall(before=...)` to go back to."""
+    settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
+    return guard_rules.held_before(settings_path, scope_path, __file__)
+
+
+def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=None,
+              before=None):
     """With `plan`, drop only that fan-out's entry ids and keep the guard armed
     while any other fan-out's remain (#11); without it, tear the guard down."""
     settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
     if plan is not None:
         granted, drop = (_scope_rows(guard_rules.stored_for_teardown(scope_path)),
                          scope_from_plan(plan))
+        if before is not None:
+            # An arm being undone: its entries' scopes go back to what `before` held.
+            was = _scope_rows(before["doc"])
+            guard_rules.undo_arm(settings_path, scope_path, __file__, before,
+                                 guard_rules.put_back(granted, drop, was), was, dict)
+            return
         remaining = {eid: row for eid, row in granted.items() if eid not in drop}
         if len(remaining) == len(granted):
             return                      # nothing here is this plan's: neither is the hook entry
