@@ -14,6 +14,7 @@ from unittest import mock
 
 import scripts.driver as driver
 import scripts.first_contact as first_contact
+import scripts.guard_rules as guard_rules
 import scripts.host_disclosure as host_disclosure
 import scripts.orchestrate as orchestrate
 import scripts.phases.setup_readiness as setup_readiness
@@ -443,6 +444,62 @@ class TestSessionMode(LoopCase):
         self.assertTrue(read_guard_hook.is_armed(session_root=s)[0])
         self.assertIn("review-app-SEC", self._armed_read_ids(s))
         self.assertEqual(self._armed_write_paths(s), armed_writes)
+
+    def test_a_re_entry_cut_short_while_arming_leaves_the_pending_fan_out_guarded(self):
+        # Gate run 7 (G2-6): the checkpoint is still pending, so the first invocation's
+        # agents are still running. A second one interrupted between its two installs
+        # took both guards down from under them.
+        real_write = guard_rules.atomic_write_json
+
+        def full_disk(path, *args, **kwargs):
+            if os.path.basename(path) == "read-scope.json":
+                raise OSError(28, "No space left on device")
+            return real_write(path, *args, **kwargs)
+        faults = {
+            "interrupt": lambda: mock.patch.object(
+                read_guard_hook, "install", side_effect=KeyboardInterrupt),
+            "ENOSPC": lambda: mock.patch.object(guard_rules, "atomic_write_json", full_disk),
+            "none": contextlib.nullcontext}
+        for name, fault in faults.items():
+            with self.subTest(fault=name):
+                d, floor = self._repo(); s = self._session_root(d)
+                with mock.patch.object(orchestrate, "_after_first_run",
+                                       side_effect=lambda rr: self._seed_coverage(rr, floor)):
+                    s1, _ = self._loop(d, "--session-dir", s)
+                self.assertEqual(s1["status"], "dispatch", s1)
+                settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+                paths = (settings, allowlist, read_guard_hook._resolve(None, None, s)[1])
+
+                def held():
+                    out = []
+                    for path in paths:
+                        with open(path, "rb") as fh:
+                            out.append(fh.read())
+                    return out
+                before = held()
+                with fault(), contextlib.redirect_stderr(io.StringIO()):
+                    s2, _ = self._loop(d, "--session-dir", s)
+                self.assertEqual(s2["status"], "dispatch" if name == "none" else "error", s2)
+                self.assertEqual(before, held())
+                self.assertIn("review-app-SEC", self._armed_read_ids(s))
+
+    def test_a_re_entry_arms_a_pending_entry_whose_guards_were_taken_down(self):
+        # The previous request still names it, and dropping that request's entries now
+        # comes after the arm: a pending one must not fall away with the finished ones.
+        d, floor = self._repo(); s = self._session_root(d)
+        with mock.patch.object(orchestrate, "_after_first_run",
+                               side_effect=lambda rr: self._seed_coverage(rr, floor)):
+            s1, _ = self._loop(d, "--session-dir", s)
+        self.assertEqual(s1["status"], "dispatch", s1)
+        armed = self._armed_write_paths(s)
+        write_guard_hook.uninstall(session_root=s)
+        read_guard_hook.uninstall(session_root=s)
+        s2, _ = self._loop(d, "--session-dir", s)
+        self.assertEqual(s2["status"], "dispatch", s2)
+        self.assertIn("review-app-SEC", self._armed_read_ids(s))
+        self.assertEqual(armed, self._armed_write_paths(s))
+        self.assertTrue(write_guard_hook.is_armed(session_root=s)[0])
+        self.assertTrue(read_guard_hook.is_armed(session_root=s)[0])
 
     def test_an_errored_session_invocation_does_not_clobber_the_hosts_usage_file(self):
         # M9 (final review): in session mode the loop launches nothing, so its

@@ -329,6 +329,27 @@ class TestABrokenRuleSetDeniesAtLaunch(_HookLaunch):
                 else:
                     self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
 
+    def test_a_policy_holding_a_constant_that_is_not_json_denies_a_granted_call(self):
+        # Gate run 7 (G5-11), the hooks' side: the call the control above allows. The
+        # constant sits under a key no reader looks at, so only the parse can refuse it.
+        python = os.path.realpath(sys.executable)
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            for path in (self.scope, self.allowlist):
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                (doc["e1"] if path == self.scope else doc)["diagnostic"] = float(constant)
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh)
+            for hook, argv, payload in self._calls():
+                granted = json.loads(json.dumps(payload).replace(self.outside, self.inside))
+                with self.subTest(hook=hook, constant=constant):
+                    proc = self._launch(python, os.path.join(SCRIPTS, hook), argv, granted,
+                                        cwd=self.root)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    body = json.loads(proc.stdout)
+                    self.assertEqual("deny", body.get("decision") or body[
+                        "hookSpecificOutput"]["permissionDecision"])
+
 
 class TestADecoyNeverAnswersForOurRules(_HookLaunch):
     """A `guard_rules` or `scripts` planted where a careless loader would look.

@@ -795,6 +795,35 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         assert [os.path.exists(p) for p in policies] == [False, False]
         assert guards.armed_entries == []
 
+    def test_an_undone_arm_removes_the_hooks_it_registered(self, tmp_path):
+        root = os.path.realpath(str(tmp_path))
+        guards, run_dir = self._guards(root, "setup")
+        guards.arm([self._entry(run_dir)])
+        guards.release([self._entry(run_dir)])
+        with open(guards.settings_path, encoding="utf-8") as fh:
+            assert json.load(fh) == {}
+        assert not os.path.exists(guards.allowlist_path)
+        assert not os.path.exists(guards.scope_path)
+
+    def test_an_undone_arm_keeps_what_other_fan_outs_did_since(self, tmp_path):
+        run_dir = os.path.join(os.path.realpath(str(tmp_path)), ".panopticon", "runs", "t1")
+        os.makedirs(run_dir)
+
+        def entry(domain):
+            return dict(self._entry(run_dir), id="review-app-" + domain,
+                        out_file=os.path.join(run_dir, "findings-app-%s.json" % domain))
+        first, second, joined = (orchestrate.Guards("headless", run_dir=run_dir) for _ in range(3))
+        first.arm([entry("SEC")])
+        second.arm([entry("ACC")])
+        joined.arm([entry("OPS")])
+        first.disarm([entry("SEC")])      # finished since
+        second.release([entry("ACC")])
+        want = ["review-app-OPS"]
+        assert sorted(write_guard_hook._read_allowlist(second.allowlist_path)) == want
+        assert sorted(read_guard_hook._read_scope_file(second.scope_path)) == want
+        assert write_guard_hook.is_armed(second.settings_path, second.allowlist_path)[0]
+        assert read_guard_hook.is_armed(second.settings_path, second.scope_path)[0]
+
     def test_a_policy_file_that_cannot_be_unlinked_is_reported(self, tmp_path):
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")

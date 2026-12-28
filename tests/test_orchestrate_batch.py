@@ -778,10 +778,11 @@ class TestHeadlessLoop(_HeadlessLoopCase):
 
     # --- Round 6: an arm beside an earlier fan-out's guards, through the loop -----
 
-    def _beside_an_earlier_fan_out(self, mode, fault):
+    def _beside_an_earlier_fan_out(self, mode, fault, same_ids=False):
         """One loop whose arm meets another fan-out's guards and `fault(guards, arm, seen)`.
         Returns (status, stderr, launched, seen); `seen` holds the guards and whatever the
-        fault recorded."""
+        fault recorded. With `same_ids` the earlier fan-out had armed this loop's own
+        entries as well: a pending checkpoint, armed again."""
         d, floor = self._repo(floor=("SEC",))
         runner, real_arm, seen = FakeRunner(), orchestrate.Guards.arm, {}
 
@@ -792,7 +793,8 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                      "scope": {"files": [], "dirs": [], "reads": []}}
             real_arm(orchestrate.Guards(mode, run_dir=run_dir,
                                         session_root=getattr(guards, "session_root", None),
-                                        assessed=guards.assessed), [other])
+                                        assessed=guards.assessed),
+                     [other, *(entries if same_ids else [])])
             seen["guards"], seen["ours"] = guards, entries[0]["id"]
             fault(guards, lambda: real_arm(guards, entries), seen)
         err = io.StringIO()
@@ -815,7 +817,7 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                 out[path] = fh.read()
         return out
 
-    def _faulted(self, fault, mode="headless"):
+    def _faulted(self, fault, mode="headless", same_ids=False):
         """`_beside_an_earlier_fan_out`, where `open` fails the next `seen["eio"]` reads of
         `seen["path"]`, and `seen["before"]` is what the three files held before the arm."""
         holder, real_open = {}, open
@@ -832,13 +834,31 @@ class TestHeadlessLoop(_HeadlessLoopCase):
             holder["seen"], seen["before"] = seen, self._bytes(guards)
             fault(guards, arm, seen)
         with mock.patch("builtins.open", opener):
-            return self._beside_an_earlier_fan_out(mode, keep)
+            return self._beside_an_earlier_fan_out(mode, keep, same_ids)
+
+    @staticmethod
+    def _with_constant(body, constant):
+        """The policy document `body` carrying `constant`, which Python's parser takes for
+        a number and JSON has no spelling for: beside the allowlist's entries, or in a
+        read-scope path list."""
+        doc = json.loads(body)
+        if "entries" in doc:
+            doc["entries"]["diagnostic"] = float(constant)
+        else:
+            doc["review-other-SEC"]["reads"] = [float(constant)]
+        return json.dumps(doc).encode("utf-8")
+
+    CONSTANTS = ("NaN", "Infinity", "-Infinity")
 
     def test_a_policy_file_that_cannot_be_decoded_or_parsed_refuses_the_arm(self):
         # G4-20, G1-7, G2-7, G3-14: read as empty, it was written over, grants and all.
+        # Gate run 7 (G5-11): so was one holding a constant that is not JSON.
         bodies = {"an invalid byte": lambda b: b + b"\xff",
                   "UTF-16": lambda b: b.decode("utf-8").encode("utf-16"),
                   "not JSON": lambda b: b[:-1],
+                  "NaN": lambda b: self._with_constant(b, "NaN"),
+                  "Infinity": lambda b: self._with_constant(b, "Infinity"),
+                  "-Infinity": lambda b: self._with_constant(b, "-Infinity"),
                   "readable": lambda b: b}
         for mode, name, body in itertools.product(
                 ("headless", "session"), ("allowlist_path", "scope_path"), bodies):
@@ -861,8 +881,107 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                 self.assertEqual([], launched)
                 self.assertEqual(seen["before"], self._bytes(seen["guards"]))
 
+    def test_a_teardown_that_meets_a_constant_keeps_the_file_and_names_it(self):
+        # Gate run 7 (G2-8): cleanup rewrote such a file without a word. The constant
+        # appears once this arm's own grant is in the file, so cleanup is owed.
+        real_hook = guard_rules._write_hook_entry
+        for name, constant in itertools.product(
+                ("allowlist_path", "scope_path"), (*self.CONSTANTS, None)):
+            with self.subTest(file=name, constant=constant):
+                script = (write_guard_hook if name == "allowlist_path"
+                          else read_guard_hook).__file__
+
+                def fault(guards, arm, seen):
+                    path = getattr(guards, name)
+
+                    def cut(settings_path, running, entry):
+                        if running != script:
+                            return real_hook(settings_path, running, entry)
+                        with open(path, "rb") as fh:
+                            body = fh.read()
+                        if constant is not None:
+                            body = self._with_constant(body, constant)
+                            with open(path, "wb") as fh:
+                                fh.write(body)
+                        seen["left"] = (path, body)
+                        raise KeyboardInterrupt
+                    with mock.patch.object(guard_rules, "_write_hook_entry", cut):
+                        arm()
+                status, err, launched, seen = self._faulted(fault)
+                self.assertEqual(("error", []), (status["status"], launched), status)
+                after = self._bytes(seen["guards"])
+                if constant is None:                                # the control
+                    self.assertNotIn("not disarmed", status["message"] + err)
+                    self.assertEqual(seen["before"], after)
+                    continue
+                path, body = seen["left"]
+                self.assertIn("guards not disarmed", status["message"])
+                self.assertIn(path, status["message"])
+                self.assertEqual(body, after[path])
+                self.assertEqual({k: v for k, v in seen["before"].items() if k != path},
+                                 {k: v for k, v in after.items() if k != path})
+
+    def test_a_re_arm_cut_short_leaves_everything_as_it_was_before_the_arm(self):
+        # Gate run 7 (G2-6, G3-15): the entries this loop arms were armed already. The
+        # write grant's landing marked them as owned for BOTH guards, so cleanup took down
+        # the earlier rows, the read grant this arm never wrote included, and both hooks.
+        real_read, real_write = read_guard_hook.install, guard_rules.atomic_write_json
+
+        def interrupted(guards, arm, seen):
+            with mock.patch.object(read_guard_hook, "install", side_effect=KeyboardInterrupt):
+                arm()
+
+        def full_disk(guards, arm, seen):
+            def write(path, *args, **kwargs):
+                if path == guards.scope_path:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return real_write(path, *args, **kwargs)
+            with mock.patch.object(guard_rules, "atomic_write_json", write):
+                arm()
+
+        def after_both(guards, arm, seen):
+            def install(*args, **kwargs):
+                real_read(*args, **kwargs)
+                raise KeyboardInterrupt
+            with mock.patch.object(read_guard_hook, "install", install):
+                arm()
+
+        faults = {"interrupt before the read install": interrupted,
+                  "ENOSPC at the read install": full_disk,
+                  "interrupt after both": after_both,
+                  "none": lambda _guards, arm, _seen: arm()}
+        for mode, same_ids, name in itertools.product(
+                ("headless", "session"), (True, False), faults):
+            with self.subTest(mode=mode, same_ids=same_ids, fault=name):
+                status, err, launched, seen = self._faulted(faults[name], mode, same_ids)
+                if name == "none":                                  # the control
+                    self.assertEqual("complete" if mode == "headless" else "dispatch",
+                                     status["status"], status)
+                    continue
+                self.assertEqual(("error", []), (status["status"], launched), status)
+                self.assertNotIn("not disarmed", status["message"] + err)
+                self.assertEqual(seen["before"], self._bytes(seen["guards"]))
+
+    def test_a_batch_that_ran_takes_down_the_entries_it_took_over(self):
+        # The other half: once the arm is whole and the batch runs, its entries are this
+        # loop's, whoever armed them first. Only the other fan-out's grant is left.
+        seen, real_disarm = {}, orchestrate.Guards.disarm
+
+        def disarm(guards, entries=None):
+            real_disarm(guards, entries)
+            if entries is not None:
+                seen["left"] = (sorted(write_guard_hook._read_allowlist(guards.allowlist_path)),
+                                sorted(read_guard_hook._read_scope_file(guards.scope_path)))
+        with mock.patch.object(orchestrate.Guards, "disarm", disarm):
+            status, _err, launched, _seen = self._beside_an_earlier_fan_out(
+                "headless", lambda _guards, arm, _s: seen.get("left") or arm(), same_ids=True)
+        self.assertEqual("complete", status["status"], status)
+        self.assertIn("review-app-SEC", launched)
+        self.assertEqual((["review-other-SEC"], ["review-other-SEC"]), seen["left"])
+
     def test_a_scope_file_unreadable_after_the_write_grant_landed(self):
-        # G2-6: the write grant goes; the read guard, not provably ours, stays.
+        # G2-6: the write grant goes. The read guard never wrote anything in this arm, so
+        # it is not cleanup's to touch (round 7): the refusal names the file, nothing is owed.
         real_install = write_guard_hook.install
 
         def fault(guards, arm, seen):
@@ -876,11 +995,12 @@ class TestHeadlessLoop(_HeadlessLoopCase):
                 arm()
         for mode in ("headless", "session"):
             with self.subTest(mode=mode):
-                status, _err, launched, seen = self._faulted(fault, mode)
+                status, err, launched, seen = self._faulted(fault, mode)
                 self.assertIn(seen["ours"], seen["landed"])
                 self.assertEqual(("error", []), (status["status"], launched), status)
-                self.assertIn("guards not disarmed", status["message"])
                 self.assertIn(seen["path"], status["message"])
+                self.assertNotIn("not disarmed", status["message"] + err)
+                self.assertEqual(10 ** 6 - 1, seen["eio"])       # the install's read, alone
                 self.assertEqual(seen["before"], self._bytes(seen["guards"]))
 
     def test_an_allowlist_unreadable_after_an_interrupted_write(self):
@@ -905,7 +1025,8 @@ class TestHeadlessLoop(_HeadlessLoopCase):
         self.assertEqual(was["review-other-SEC"], now["review-other-SEC"])
 
     def test_a_full_disk_then_unreadable_then_undeletable_scope_file(self):
-        # G3-13: ENOSPC on the scope write, EIO on both teardown reads, EACCES on unlink.
+        # G3-13: ENOSPC on the scope write, then EIO on any read of it and EACCES on unlink.
+        # Nothing of this arm's reached that file, so cleanup neither reads nor removes it.
         real_write, real_remove = guard_rules.atomic_write_json, os.remove
 
         def fault(guards, arm, seen):
@@ -929,7 +1050,8 @@ class TestHeadlessLoop(_HeadlessLoopCase):
         status, err, launched, seen = self._faulted(fault)
         self.assertEqual(("error", []), (status["status"], launched), status)
         self.assertIn("No space left", status["message"])
-        self.assertIn(seen["path"], err)                 # the first teardown's own report
+        self.assertNotIn("not disarmed", status["message"] + err)
+        self.assertEqual(2, seen["eio"])                 # never read again
         self.assertEqual(seen["before"], self._bytes(seen["guards"]))
 
     def test_an_interrupt_between_the_rename_and_its_return(self):
