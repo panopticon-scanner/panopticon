@@ -513,10 +513,20 @@ class TestSessionMode(LoopCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, driver.main(["persist", entry["id"], "--file", reply, d]))
 
-    def _re_enter(self, d, s):
+    def _re_enter(self, d, s, *extra):
         with mock.patch("scripts.host_probes.run_probes", side_effect=_write_guard_not_proven), \
                 contextlib.redirect_stderr(io.StringIO()):
-            return self._loop(d, "--session-dir", s, "--allow-unenforced")[0]
+            return self._loop(d, "--session-dir", s, "--allow-unenforced", *extra)[0]
+
+    def _on_disk(self, d, s):
+        """The bytes of session `s`'s settings and both policy files, and of `d`'s request."""
+        settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+        out = {}
+        for path in (settings, allowlist, read_guard_hook._resolve(None, None, s)[1],
+                     runio._pano(d, "dispatch-request.json")):
+            with open(path, "rb") as fh:
+                out[path] = fh.read()
+        return out
 
     def _killed(self, d, s):
         """`_re_enter` in a real child process, which has to end by SIGKILL."""
@@ -586,6 +596,71 @@ class TestSessionMode(LoopCase):
                                  (status["status"], status["pending"]), status)
                 self._assert_guarded(s, {"review-app-ACC"})
         self.assertIs(real_uninstall, write_guard_hook.uninstall)
+
+    def test_a_refused_retry_from_another_session_root_touches_nothing_there(self):
+        # G1-9: two reviews in two sessions, both with a `review-app-SEC` out. The first
+        # is done, and is retried with the SECOND session's root and a flag that drifted.
+        # Matched on the entry id alone, the second session's read guard came down.
+        mine, own = self._dispatched(("SEC",))
+        theirs, other = self._dispatched(("SEC",))
+        self._persist_review(mine, "SEC")
+        before = self._on_disk(mine, own), self._on_disk(theirs, other)
+        status = self._re_enter(mine, other, "--fail-on", "critical")
+        self.assertEqual("error", status["status"], status)
+        self.assertIn("flag drift", status["message"])
+        self.assertEqual(before, (self._on_disk(mine, own), self._on_disk(theirs, other)))
+        self._assert_guarded(other, {"review-app-SEC"})
+
+    def test_an_accepted_retry_from_another_session_root_leaves_its_read_grant(self):
+        # No refusal this time, so ownership alone has to hold. (The write allowlist is
+        # per run folder: an arm carries no other review's rows, here or on main.)
+        mine, own = self._dispatched(("SEC",))
+        theirs, other = self._dispatched(("SEC",))
+        self._persist_review(mine, "SEC")
+        before = self._on_disk(mine, own)
+        scope_path = read_guard_hook._resolve(None, None, other)[1]
+        row = read_guard_hook._read_scope_file(scope_path)["review-app-SEC"]
+        status = self._re_enter(mine, other)
+        self.assertEqual(("dispatch", "verify"), (status["status"], status["checkpoint"]), status)
+        self.assertEqual(row, read_guard_hook._read_scope_file(scope_path).get("review-app-SEC"))
+        after = self._on_disk(mine, own)
+        request = runio._pano(mine, "dispatch-request.json")
+        self.assertEqual({k: v for k, v in before.items() if k != request},
+                         {k: v for k, v in after.items() if k != request})
+
+    def test_a_refused_re_entry_of_the_same_session_leaves_everything_as_found(self):
+        # The finished entry's grants included: they go once the re-entry is accepted.
+        for refusal in ("flag drift", "none"):
+            with self.subTest(refusal=refusal):
+                d, s = self._dispatched(("SEC", "ACC"))
+                self._persist_review(d, "SEC")
+                before = self._on_disk(d, s)
+                if refusal != "none":
+                    status = self._re_enter(d, s, "--fail-on", "critical")
+                    self.assertIn(refusal, status["message"])
+                    self.assertEqual(before, self._on_disk(d, s))
+                self.assertEqual("dispatch", self._re_enter(d, s)["status"])
+                self._assert_guarded(s, {"review-app-ACC"})
+
+    def test_a_read_guard_that_will_not_come_down_keeps_the_proof_for_the_retry(self):
+        # The allowlist row is what shows an entry to be this session's, so it goes last.
+        real_open = open
+        d, s = self._dispatched(("SEC", "ACC"))
+        self._persist_review(d, "SEC")
+        scope_path = read_guard_hook._resolve(None, None, s)[1]
+
+        def failing(path, *args, **kwargs):
+            if path == scope_path:
+                raise OSError(5, "Input/output error")
+            return real_open(path, *args, **kwargs)
+        before = self._on_disk(d, s)
+        with mock.patch("builtins.open", failing):
+            status = self._re_enter(d, s)
+        self.assertEqual("error", status["status"], status)
+        self.assertIn(scope_path, status["message"])
+        self.assertEqual(before, self._on_disk(d, s))
+        self.assertEqual("dispatch", self._re_enter(d, s)["status"])
+        self._assert_guarded(s, {"review-app-ACC"})
 
     def test_a_teardown_that_did_not_happen_is_still_owed_on_the_retry(self):
         # The finished entry's own teardown is what fails: killed at its start, or its

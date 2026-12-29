@@ -893,6 +893,17 @@ def held_before(settings_path=None, allowlist_path=None, *, session_root=None):
     return guard_rules.held_before(settings_path, allowlist_path, __file__)
 
 
+def owned(plan, settings_path=None, allowlist_path=None, *, session_root=None):
+    """The ids of `plan` whose own grant is on file here: the id AND the out_file, an
+    absolute path in one review's run folder. An id alone says nothing about whose it
+    is, since every review names its cells alike. Raises when the file cannot be read."""
+    _settings, allowlist_path, _ = _resolve(settings_path, allowlist_path, session_root)
+    rows = guard_rules._parse_allowlist(
+        guard_rules.stored_for_teardown(allowlist_path))[0] or {}
+    return {eid for eid, paths in allowlist_from_plan(plan).items()
+            if set(paths) & set(rows.get(eid, ()))}
+
+
 def uninstall(settings_path=None, allowlist_path=None, *, plan=None,
               session_root=None, before=None):
     # #11: with `plan` given, remove ONLY that fan-out's paths (scoped teardown)

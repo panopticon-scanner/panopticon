@@ -969,10 +969,12 @@ class TestInstallUninstall(unittest.TestCase):
     def test_scoped_uninstall_keeps_the_other_fan_out_armed(self):
         rg.install([_entry("e1", files=[self.a])], settings_path=self.settings, scope_path=self.scope_path)
         rg.install([_entry("e2", files=[self.b])], settings_path=self.settings, scope_path=self.scope_path)
-        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path, plan=[_entry("e1")])
+        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path,
+                     plan=[_entry("e1", files=[self.a])])
         self.assertEqual((True, 1), rg.is_armed(settings_path=self.settings, scope_path=self.scope_path))
         self.assertEqual({"e2"}, set(rg._read_scope_file(self.scope_path)))
-        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path, plan=[_entry("e2")])
+        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path,
+                     plan=[_entry("e2", files=[self.b])])
         self.assertEqual((False, 0), rg.is_armed(settings_path=self.settings, scope_path=self.scope_path))
 
     def test_install_still_refuses_a_plan_with_no_scope_dicts(self):

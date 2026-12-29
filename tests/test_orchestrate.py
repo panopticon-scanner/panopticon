@@ -824,6 +824,47 @@ class TestHeadlessGuardSettingsAreBuiltFresh:
         assert write_guard_hook.is_armed(second.settings_path, second.allowlist_path)[0]
         assert read_guard_hook.is_armed(second.settings_path, second.scope_path)[0]
 
+    def test_an_entry_that_may_read_nothing_still_comes_down_after_its_batch(self, tmp_path):
+        # Its scope row looks like any other empty one; the allowlist row, id and
+        # out_file, is what shows it to be this batch's.
+        guards, run_dir = self._guards(os.path.realpath(str(tmp_path)), "setup")
+        guards.arm([self._entry(run_dir)])
+        guards.settled()
+        guards.disarm([self._entry(run_dir)])
+        assert not os.path.exists(guards.scope_path)
+        assert not read_guard_hook.is_armed(guards.settings_path, guards.scope_path)[0]
+
+    def test_setup_says_it_is_accepted_only_once_its_posture_stands(self):
+        import scripts.phases.setup as setup
+        for refused in ("the posture moved", None):
+            said = []
+            with mock.patch.object(driver, "_establish_host_posture", return_value=refused), \
+                    mock.patch.object(setup, "run_setup_flow",
+                                      side_effect=lambda _args, posture: posture("root", {}, None)):
+                got = orchestrate._run(None, "setup", None, lambda: said.append("accepted"))
+            assert got == refused
+            assert said == ([] if refused else ["accepted"])
+
+    def test_an_entry_id_alone_does_not_take_a_scope_row_down(self, tmp_path):
+        # Gate run 10 (G1-9): another review's row under the same id is not this plan's.
+        settings, scope_path = str(tmp_path / "settings.json"), str(tmp_path / "read-scope.json")
+
+        def plan(*files):
+            return [{"id": "e1", "scope": {"files": list(files), "dirs": [], "reads": []}}]
+        for theirs, mine in ((plan("/a/x.py"), plan("/b/x.py")), (plan("/a/x.py"), plan()),
+                             (plan(), plan("/b/x.py")), (plan(), plan())):
+            read_guard_hook.install(theirs, settings, scope_path)
+            with open(scope_path, "rb") as fh:
+                before = fh.read()
+            read_guard_hook.uninstall(settings, scope_path, plan=mine)
+            with open(scope_path, "rb") as fh:
+                assert fh.read() == before, (theirs, mine)
+            assert read_guard_hook.is_armed(settings, scope_path)[0]
+            read_guard_hook.uninstall(settings, scope_path)
+        read_guard_hook.install(plan("/a/x.py"), settings, scope_path)       # the control
+        read_guard_hook.uninstall(settings, scope_path, plan=plan("/a/x.py"))
+        assert not os.path.exists(scope_path)
+
     def test_a_policy_file_that_cannot_be_unlinked_is_reported(self, tmp_path):
         root = os.path.realpath(str(tmp_path))
         guards, run_dir = self._guards(root, "setup")

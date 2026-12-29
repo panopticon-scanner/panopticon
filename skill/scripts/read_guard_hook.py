@@ -445,10 +445,22 @@ def held_before(settings_path=None, scope_path=None, *, session_root=None):
     return guard_rules.held_before(settings_path, scope_path, __file__)
 
 
+def _same_scope(row, planned):
+    """True when `row` grants exactly the paths `planned` does, and grants something:
+    two rows that grant nothing are alike whoever wrote them."""
+    paths = [(set(row.get(key) or ()), set(planned.get(key) or ()))
+             for key in guard_rules.SCOPE_KEYS]
+    return any(had for had, _want in paths) and all(had == want for had, want in paths)
+
+
 def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=None,
-              before=None):
-    """With `plan`, drop only that fan-out's entry ids and keep the guard armed
-    while any other fan-out's remain (#11); without it, tear the guard down."""
+              before=None, owned=()):
+    """With `plan`, drop only that fan-out's entries and keep the guard armed
+    while any other fan-out's remain (#11); without it, tear the guard down.
+
+    An entry's row is its own when its id is in `owned`, the ids the caller has shown to
+    be this plan's (`write_guard_hook.owned`), or when it grants the paths the plan
+    gives it. The id alone is not enough: another review's row can have the same one."""
     settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
     if plan is not None:
         granted, drop = (_scope_rows(guard_rules.stored_for_teardown(scope_path)),
@@ -459,7 +471,8 @@ def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=No
             guard_rules.undo_arm(settings_path, scope_path, __file__, before,
                                  guard_rules.put_back(granted, drop, was), was, dict)
             return
-        remaining = {eid: row for eid, row in granted.items() if eid not in drop}
+        remaining = {eid: row for eid, row in granted.items() if not (
+            eid in drop and (eid in owned or _same_scope(row, drop[eid])))}
         if len(remaining) == len(granted):
             return                      # nothing here is this plan's: neither is the hook entry
         if remaining:

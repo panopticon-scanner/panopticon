@@ -674,18 +674,20 @@ def _previous(prev_req):
 
 
 def disarm_finished(guards, prev_req):
-    """Session mode, before this invocation runs the driver: drop the grants of the
-    PREVIOUS request's entries that are done on disk.
+    """Session mode: drop the grants of the PREVIOUS request's entries that are done on
+    disk. Called by the driver once nothing refuses this invocation, so a refused one
+    (flag drift, a bad target, a posture that moved) leaves everything as it found it.
 
-    Before, because the driver rewrites that request, and it is the only record of
-    whose grants are up. Stopped or refused here, the request still names them and the
-    next invocation comes back to it. An entry not done is left alone: its agent may
-    be running, and an invocation that errors must leave it as it found it (I4)."""
+    Still before a phase runs, because the phases rewrite that request, and it is the
+    only record of whose grants are up. Stopped or failing here, the request still names
+    them and the next invocation comes back to it. An entry not done is left alone: its
+    agent may be running (I4). So is one whose grants in this session root cannot be
+    shown to be that request's (`Guards.retire`)."""
     entries = _previous(prev_req)
     waiting = {id(e) for e in _pending(entries)}
     finished = [e for e in entries if id(e) not in waiting]
     if finished:
-        guards.disarm(finished)
+        guards.retire(finished)
 
 
 def disarm_previous(guards, prev_req, pending):

@@ -141,6 +141,18 @@ class Guards:
         if ours:
             self.disarm(ours)
 
+    def retire(self, entries):
+        """Take down those of `entries` whose grants in THIS session root are shown to be
+        theirs, and touch nothing else: they come from a request on disk, which does not
+        say what session it was armed in. The allowlist row that shows it goes last, so a
+        teardown that is stopped or fails leaves the next one able to tell."""
+        write, read = self._guards()
+        owned = write_guard_hook.owned(entries, **write[1])
+        mine = [e for e in entries if e.get("id") in owned]
+        if mine:
+            read_guard_hook.uninstall(plan=mine, owned=owned, **read[1])
+            write_guard_hook.uninstall(plan=mine, **write[1])
+
     def disarm(self, entries=None):
         """Scoped to `entries` when given (another fan-out may still be live), else total.
 
@@ -166,8 +178,13 @@ class Guards:
         rest = None if ids is None else [
             e for e in entries if isinstance(e, dict) and e.get("id") not in undone]
         if rest is None or rest:
-            for hook, where in self._guards():
-                take_down(hook, where, plan=rest)
+            write, read = self._guards()
+            try:                         # read before the write guard's rows go
+                owned = write_guard_hook.owned(rest, **write[1]) if rest else set()
+            except RuntimeError:         # its own teardown, next, meets this and says so
+                owned = set()
+            take_down(*write, plan=rest)
+            take_down(*read, plan=rest, owned=owned)
         if self.mode == "headless":
             self.entry_scopes.clear(entries)
         if len(failures) == 1:
@@ -278,12 +295,13 @@ def _loop(args, pause, held):
     handled: list[dict[str, Any]] = []
     req = {}
     try:
-        if mode == "session":
-            # A finished entry's grants, taken down while the request on disk still names it:
-            # `_first_run` rewrites that request, and an invocation stopped after that had
-            # nothing left to tell the next one whose grants were still up.
-            loop_batch.disarm_finished(guards, prev_req)
-        status = _first_run(args, namespace, resolved)
+        # A finished entry's grants, taken down once nothing refuses this invocation and
+        # while the request on disk still names it: the phases rewrite that request, and an
+        # invocation stopped after that had nothing left to tell the next one whose grants
+        # were still up.
+        accepted = ({"accepted": lambda: loop_batch.disarm_finished(guards, prev_req)}
+                    if mode == "session" and prev_req else {})
+        status = _first_run(args, namespace, resolved, **accepted)
         # `--reset` is CONSUMED by that call. `driver.run` reads `args.reset` on every invocation
         # and the loop hands it the same `args` each iteration, so left set it cleared the run
         # folder and re-minted the manifest on every `_run` below: the run restarted at its first
@@ -571,17 +589,28 @@ def _loop(args, pause, held):
             status.get("message"), type(exc).__name__, exc))
 
 
-def _run(args, namespace, resolved=None):
+def _run(args, namespace, resolved=None, accepted=None):
+    """`accepted`, when given, is called once every check that can refuse this invocation
+    has passed, and before any phase can write a dispatch request."""
     if namespace == "setup":
         import scripts.phases.setup as setup
         # #1616 item 3: the posture step `driver.run` does on every invocation, handed in
         # because `phases/*` may not import an entry script (tests/test_layout.py rule 3).
-        return setup.run_setup_flow(args, posture=driver._establish_host_posture)
-    return driver.run(args, resolved=resolved)
+        def posture(*a, **k):            # the last check before setup's phases
+            refused = driver._establish_host_posture(*a, **k)
+            if not refused and accepted is not None:
+                accepted()
+            return refused
+        return setup.run_setup_flow(args, posture=posture)
+    if accepted is None:
+        return driver.run(args, resolved=resolved)
+    return driver.run(args, resolved=resolved, accepted=accepted)
 
 
-def _first_run(args, namespace, resolved=None):
-    return _run(args, namespace, resolved)
+def _first_run(args, namespace, resolved=None, accepted=None):
+    if accepted is None:
+        return _run(args, namespace, resolved)
+    return _run(args, namespace, resolved, accepted)
 
 
 REEMITTED = "%s re-emitted %d time%s, unchanged since handed out"
