@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Tools image: minimatch 11.0.31 in the eslint closure.**
+
 - **Gate requirements: pyyaml 6.0.5 and pip 26.3.1.** Nothing else in the gate's closure moved. The
   digests were written by `bump_pins.py`, wheels only, each recomputed from the downloaded wheel.
 
