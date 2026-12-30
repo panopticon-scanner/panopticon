@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **agy's API-key runs use Carbon, and no ladder names Argon (#3951).** The owner's `agy models`
+  capture of 2026-12-30 shows the key route listing Gemini 4 Carbon and Hydrogen, so every role binds
+  its own model there. The preflight turn moves from `gemini-4-argon-high` to `gemini-4-carbon-high`.
+  The Carbon roles' Argon fallback is removed: if the route stops listing Carbon, the run is refused
+  rather than moved to another model. The quick roles keep `gemini-3.8-flash-medium`, still listed.
+
 - **Tools image: minimatch 11.0.25 in the eslint closure.**
 
 - **Gate requirements: pyyaml 6.0.5 and pip 26.3.1.** Nothing else in the gate's closure moved. The
@@ -139,21 +145,20 @@
   such a cell launches with no `--output-schema`.
 - **A retired model name is recorded when launched, and a refusal says it is retired (#3895).**
   Google retires Gemini 4 Argon on 2026-12-15 and documents that Gemini 4 Carbon answers
-  requests for it. On agy's API-key route the Carbon roles fall back to `gemini-4-argon-high`.
-  A launch under a retired name now carries a `provider_alias` record on the ledger row, the run
+  requests for it. On agy's API-key route the Carbon roles fell back to `gemini-4-argon-high`
+  until #3951, above. A launch under a retired name now carries a `provider_alias` record on the ledger row, the run
   manifest and the report (a "Retired model names" line, the HTML report and both cross-run
   views). The record states what the provider documents, not which model replied: agy's envelope
   names none. If the route stops listing the name, the refusal says when it was retired and which
-  model answers it. Which of the two happens after the date has not been observed yet. A
-  follow-up picks the key-route rung from an owner capture.
+  model answers it. The owner's 2026-12-30 capture shows the route still listing the name.
 - **agy's scout and advisor run Gemini 4 Hydrogen (#3944).** agy's sign-in route no longer
   offers Gemini 3.8 Flash, so every agy run failed at its first scout launch (`model
   gemini-3.8-flash-medium is not recognized`). The quick roles now run `gemini-4-hydrogen` at
   effort `medium`, the lowest Gemini 4 tier, as Claude's quick roles run Haiku. The read-guard
   probe's canary launches the same model. `gemini-4-hydrogen` and `gemini-4-neon`, with their
   `-low`, `-medium`, `-high` and `-xhigh` slugs, join the runner's model catalogue. The domain
-  roles stay on Carbon at high. On the API-key route, where no capture lists Hydrogen yet, the
-  quick roles keep `gemini-3.8-flash-medium` as a recorded fallback rung.
+  roles stay on Carbon at high. On the API-key route, which lists Hydrogen as of the owner's
+  2026-12-30 capture, the quick roles keep `gemini-3.8-flash-medium` as a recorded fallback rung.
 - **The CI gate reads the dependency-audit receipt (#3791, owner's ruling 2026-12-14, option (b)).**
   `security_gate.py` now fails (exit 2) where the report is not certified: an applicable tree on
   which no dependency auditor produced output (#3269), and an ecosystem recorded `needs_online` or

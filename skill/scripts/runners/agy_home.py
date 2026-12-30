@@ -125,24 +125,24 @@ HOOK_TIMEOUT_SECONDS = 30
 # - "key": a Gemini API key, `GEMINI_API_KEY` in the child's environment, with
 #   `modelProvider: "gemini"` in the run's settings.json
 #   (https://antigravity.google/docs/cli/reference/). Never written to disk.
-# The sign-in is the default (owner rulings, 2026-11-12 and 2026-11-13): the
-# consumer plan carries Carbon, the key route does not, and a stray key in a shell
-# must not move a run to another model and per-token billing. The key route runs
-# only when AUTH_ENV names it; nothing ever switches routes on its own.
+# The sign-in is the default (owner rulings, 2026-11-12 and 2026-11-13): a stray key
+# in a shell must not move a run to per-token billing, or to whatever that route
+# lists. (It listed no Carbon then; the owner's 2026-12-30 capture does.) The key
+# route runs only when AUTH_ENV names it; nothing ever switches routes on its own.
 AUTH_ENV = "PANOPTICON_AGY_AUTH"
 AUTH_ROUTES = ("signin", "key")
 KEY_ENV = "GEMINI_API_KEY"
 
-# The key route's preflight model, pinned to the Carbon roles' first key rung. It lives
-# here so the message below names the same model the runner sends (#3895).
-KEY_ROUTE_DEFAULT = "gemini-4-argon-high"
+# The key route's preflight model: the name the Carbon roles bind there (#3951). It
+# lives here so the message below names the same model the runner sends (#3895).
+KEY_ROUTE_DEFAULT = "gemini-4-carbon-high"
 
 AUTH_UNREACHABLE = (
     "agy is not authenticated: its preflight turn could not sign in. agy keeps its "
     "sign-in in the macOS Keychain and reads it itself through your HOME; panopticon "
     "never reads it. Sign in with an interactive `agy` session, or set %s=key with "
-    "%s exported (API-key runs use %s in place of Carbon, which that "
-    "route does not offer), then re-run (#3613)." % (AUTH_ENV, KEY_ENV, KEY_ROUTE_DEFAULT))
+    "%s exported (that route is billed per token, and its preflight runs %s), "
+    "then re-run (#3613)." % (AUTH_ENV, KEY_ENV, KEY_ROUTE_DEFAULT))
 # R2 (#3613): a failed sign-in never moves a run to the key route by itself.
 KEY_NOT_CHOSEN = (" %s is set, but the key route runs only when you choose it: set "
                   "%s=key to use it." % (KEY_ENV, AUTH_ENV))

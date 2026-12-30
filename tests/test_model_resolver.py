@@ -126,34 +126,36 @@ class TestModelResolver(unittest.TestCase):
     def test_an_explicit_strict_argument_wins_over_the_env(self):
         # The run manifest's model_strict, passed by requests.bound_policy, is the truth.
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_STRICT": "0"}):
-            self.assertNotIn("fallbacks", mr.entry_policy("agy", "domain_panel", strict=True))
+            self.assertNotIn("fallbacks", mr.entry_policy("agy", "scout", strict=True))
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_STRICT": "1"}):
-            self.assertIn("fallbacks", mr.entry_policy("agy", "domain_panel", strict=False))
+            self.assertIn("fallbacks", mr.entry_policy("agy", "scout", strict=False))
         import scripts.phases.requests as requests
         with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_STRICT": "0"}):
             self.assertNotIn("fallbacks", requests.bound_policy(
-                "agy", "domain_panel", {"model_strict": True}))
-            self.assertIn("fallbacks", requests.bound_policy("agy", "domain_panel", None))
+                "agy", "scout", {"model_strict": True}))
+            self.assertIn("fallbacks", requests.bound_policy("agy", "scout", None))
             self.assertIn("fallbacks", requests.bound_policy(
-                "agy", "domain_panel", {"model_strict": "yes"}))      # unreadable: env
+                "agy", "scout", {"model_strict": "yes"}))      # unreadable: env
 
     def test_strict_runs_and_operator_named_models_carry_no_ladder(self):
+        # `scout`, because it has a ladder to lose: the Carbon roles carry none (#3951).
+        self.assertIn("fallbacks", mr.entry_policy("agy", "scout"))
         for env in ({"PANOPTICON_MODEL_STRICT": "1"},
                     {"PANOPTICON_MODEL_STRICT": "", "CI": "true"}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
-                self.assertEqual({"model": "gemini-4-carbon", "effort": "high"},
-                                 mr.entry_policy("agy", "domain_panel"))
-        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_DOMAIN_PANEL":
+                self.assertEqual({"model": "gemini-4-hydrogen", "effort": "medium"},
+                                 mr.entry_policy("agy", "scout"))
+        with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_SCOUT":
                                           '{"model": "gemini-4-carbon", "effort": "high", '
-                                          '"fallbacks": {"key": ["gemini-4-argon-high"]}}'}):
-            self.assertNotIn("fallbacks", mr.entry_policy("agy", "domain_panel"))
+                                          '"fallbacks": {"key": ["gemini-3.8-flash-medium"]}}'}):
+            self.assertNotIn("fallbacks", mr.entry_policy("agy", "scout"))
 
     def test_fallback_ladders_are_validated_and_never_ignored(self):
         self.assertEqual([], mr.profile_problems())
-        self.assertEqual({"key": ["gemini-4-argon-high"]},
-                         mr.registration_config("agy", "domain_panel")["fallbacks"])
-        self.assertEqual(mr._AGY_FALLBACK["domain_panel"]["fallbacks"],
-                         mr.registration_config("agy", "domain_panel")["fallbacks"])
+        self.assertEqual({"key": ["gemini-3.8-flash-medium"]},
+                         mr.registration_config("agy", "scout")["fallbacks"])
+        self.assertEqual(mr._AGY_FALLBACK["scout"]["fallbacks"],
+                         mr.registration_config("agy", "scout")["fallbacks"])
         for host, cfg, why in (
                 ("agy", {"fallbacks": {"signin": ["gemini-4-argon"]}},
                  "route signin has no measured model list"),
@@ -182,15 +184,27 @@ class TestModelResolver(unittest.TestCase):
                 mr.entry_policy("agy", "advisor")
             self.assertEqual(1, len(mr.profile_problems()))
 
+    def test_no_shipped_ladder_names_a_retired_model(self):
+        # #3951: Argon was the Carbon roles' rung until its provider retired it. Both the
+        # profile table and the built-in copy, for every host and role.
+        rungs = []
+        for table in (mr._PROFILES["hosts"]["agy"], mr._AGY_FALLBACK):
+            for role, policy in table.items():
+                for ladder in ((policy or {}).get("fallbacks") or {}).values():
+                    rungs += [(role, rung) for rung in ladder]
+        self.assertEqual({("scout", "gemini-3.8-flash-medium"),
+                          ("advisor", "gemini-3.8-flash-medium")}, set(rungs))
+        self.assertEqual([], [r for r in rungs if mr.provider_alias(r[1]) is not None])
+
     def test_agy_entry_policy_carries_effort_only_where_set(self):
         # #3564: the entry gets `effort` beside `model` on agy, as codex gets its effort.
         for role in ("domain_panel", "domain_advisor"):
-            # #3582: the suite runs with fallbacks on (conftest), so the ladder rides along.
-            self.assertEqual({"model": "gemini-4-carbon", "effort": "high",
-                              "fallbacks": {"key": ["gemini-4-argon-high"]}},
+            # #3951: the key route lists Carbon, so these roles carry no ladder.
+            self.assertEqual({"model": "gemini-4-carbon", "effort": "high"},
                              mr.entry_policy("agy", role))
         for role in ("scout", "advisor"):
-            # #3944: the key route keeps 3.8 Flash as a recorded rung.
+            # #3944: the key route keeps 3.8 Flash as a recorded rung. #3582: the suite runs
+            # with fallbacks on (conftest), so the ladder rides along.
             self.assertEqual({"model": "gemini-4-hydrogen", "effort": "medium",
                               "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
                              mr.entry_policy("agy", role))
