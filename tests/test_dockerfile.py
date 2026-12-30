@@ -322,20 +322,22 @@ class TestDockerfilePhase1(unittest.TestCase):
         up to 11.0.7).
 
         #3891: 11.0.10 is past the next one (GHSA-3924-r96c-gp9w, 11.0.6 to 11.0.9). The
-        second override, `flat-cache`, is about `glob`: see the test below."""
+        second override, `flat-cache`, is about `glob`: see the test below.
+
+        11.0.25 is past the one after that (GHSA-p9q2-3w37-w9wr, 11.0.0 to 11.0.24)."""
         node_root = os.path.join(ROOT, "tools-image", "node")
         with open(os.path.join(node_root, "package.json"), encoding="utf-8") as fh:
             declared = json.load(fh)
         with open(os.path.join(node_root, "package-lock.json"), encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
         self.assertEqual(declared.get("overrides"),
-                         {"flat-cache": "4.0.1", "minimatch": "11.0.10"})
+                         {"flat-cache": "4.0.1", "minimatch": "11.0.25"})
         minimatches = {path: item.get("version") for path, item in locked.items()
                        if path.endswith("/minimatch")}
         # One copy, at the top: every package that asks for any minimatch gets it.
-        self.assertEqual({"node_modules/minimatch": "11.0.10"}, minimatches)
+        self.assertEqual({"node_modules/minimatch": "11.0.25"}, minimatches)
         held = tuple(int(part) for part in declared["overrides"]["minimatch"].split("."))
-        self.assertFalse((11, 0, 6) <= held <= (11, 0, 9), held)
+        self.assertGreaterEqual(held, (11, 0, 25))
 
     def test_node_closure_locks_cross_spawn_past_the_batch_file_fix(self):
         """#3819: GHSA-ghv9-86vm-4v8m is fixed in 7.1.0. Both dependents' ranges admit
