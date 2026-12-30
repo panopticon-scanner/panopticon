@@ -11,6 +11,7 @@ import ast
 import contextlib
 import errno
 import inspect
+import itertools
 import json
 import os
 import shutil
@@ -292,6 +293,27 @@ class TestABrokenRuleSetDeniesAtLaunch(_HookLaunch):
                                         cwd=self.root)
                     self._assert_denied(proc, "the shared guard rules could not load")
 
+    def test_the_claude_guards_refuse_rules_without_the_entry_forms(self):
+        # Gate run 1 (G4-5): the read and write guards read `HOOK_FORMS` and
+        # `hook_handler` from the rules. The REAL module with only one of them
+        # taken out must fail the load and deny, not crash mid-call.
+        with open(os.path.join(SCRIPTS, "guard_rules.py"), encoding="utf-8") as fh:
+            real = fh.read()
+        python = os.path.realpath(sys.executable)
+        for name, (hook, argv, payload) in itertools.product(
+                ("HOOK_FORMS", "hook_handler"), self._calls()):
+            if hook not in ("read_guard_hook.py", "write_guard_hook.py"):
+                continue
+            without = "%s\ndel %s\n" % (real, name)
+            with self.subTest(hook=hook, missing=name):
+                where = tempfile.mkdtemp(dir=self.root)
+                shutil.copy(os.path.join(SCRIPTS, hook), where)
+                with open(os.path.join(where, "guard_rules.py"), "w", encoding="utf-8") as fh:
+                    fh.write(without)
+                proc = self._launch(python, os.path.join(where, hook), argv, payload,
+                                    cwd=self.root)
+                self._assert_denied(proc, "the shared guard rules could not load")
+
     def test_the_real_rule_set_loads_and_allows_a_granted_read(self):
         # The control: the same launch with the real module beside the hook
         # ALLOWS the granted path, so the denials above are the fault's.
@@ -306,6 +328,27 @@ class TestABrokenRuleSetDeniesAtLaunch(_HookLaunch):
                     self.assertEqual({"decision": "allow"}, json.loads(proc.stdout))
                 else:
                     self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+
+    def test_a_policy_holding_a_constant_that_is_not_json_denies_a_granted_call(self):
+        # Gate run 7 (G5-11), the hooks' side: the call the control above allows. The
+        # constant sits under a key no reader looks at, so only the parse can refuse it.
+        python = os.path.realpath(sys.executable)
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            for path in (self.scope, self.allowlist):
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                (doc["e1"] if path == self.scope else doc)["diagnostic"] = float(constant)
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh)
+            for hook, argv, payload in self._calls():
+                granted = json.loads(json.dumps(payload).replace(self.outside, self.inside))
+                with self.subTest(hook=hook, constant=constant):
+                    proc = self._launch(python, os.path.join(SCRIPTS, hook), argv, granted,
+                                        cwd=self.root)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    body = json.loads(proc.stdout)
+                    self.assertEqual("deny", body.get("decision") or body[
+                        "hookSpecificOutput"]["permissionDecision"])
 
 
 class TestADecoyNeverAnswersForOurRules(_HookLaunch):

@@ -33,6 +33,7 @@ import threading
 import time
 
 import scripts.executable as executable
+import scripts.guard_floor as guard_floor
 import scripts.procgroup as procgroup
 import scripts.tools.base as tools_base
 import scripts.tools.exec as tools_exec
@@ -116,6 +117,7 @@ class _Capture:
 
     def __init__(self, proc, data, stop_on=None):
         self.proc, self.chunks, self.capped = proc, [], False
+        self.read_error = None
         self.stop_on, self.stop, self.window = stop_on, threading.Event(), b""
         self.feeder = None
         if proc.stdin is not None:
@@ -149,8 +151,11 @@ class _Capture:
     def _read(self):
         try:
             self.capped = tools_base.read_capped(self.proc.stdout, STDOUT_CAP, self.chunks)
-        except (OSError, ValueError):       # the pipe was closed under us
-            pass
+        except BaseException as exc:        # noqa: BLE001 -- recorded, and raised by `launch`
+            # Of ANY kind: an exception that only ends this thread leaves `chunks` a prefix
+            # that reads as a finished capture. (Or the pipe was closed under us, on the
+            # way out of a launch that is already raising.)
+            self.read_error = exc
 
     def wait(self, timeout):
         """"done", "capped", "stopped" or "timeout"; on "done" the child has exited."""
@@ -267,7 +272,8 @@ class ChildProcesses:
         #3246: the wait is `_Capture`, `communicate` bounded. stdout past
         `STDOUT_CAP` ends the group and raises `HostOutputExceeded`, which every
         family's `except Exception` turns into a failed entry; stderr keeps its
-        last `STDERR_CAP` bytes.
+        last `STDERR_CAP` bytes. A stdout read that FAILS, of anything at all,
+        raises OSError: a partial reply is never returned as a whole one.
 
         `capture_output` exists for signature parity and must be true: both
         streams are always piped, because the parsers downstream read both and
@@ -289,7 +295,10 @@ class ChildProcesses:
         resolved = executable.resolve(requested_argv[0], review_root,
                                       child_env.get("PATH", ""))
         child_env["PATH"] = resolved.path_env
-        launch_argv = [resolved.path] + requested_argv[1:]
+        # `claude` launches the path whose version passed the guard floor, or does not
+        # launch: `held_to_pin` raises if PATH now resolves it to another one.
+        launch_argv = [guard_floor.held_to_pin(requested_argv[0], resolved.path)] + \
+            requested_argv[1:]
         encoding = locale.getpreferredencoding(False)
         data = input.encode(encoding) if text and isinstance(input, str) else input
         proc = subprocess.Popen(                       # noqa: S603 - argv, never a shell
@@ -319,7 +328,7 @@ class ChildProcesses:
                         raise HostStopped(requested_argv, out, err)
                     raise subprocess.TimeoutExpired(requested_argv, timeout, output=out, stderr=err)
                 out, err = capture.streams(PARTIAL_OUTPUT_GRACE)
-                if text:
+                if text and capture.read_error is None:
                     out, err = _text(out, encoding), _text(err, encoding)
             except (subprocess.TimeoutExpired, HostOutputExceeded, HostStopped):
                 raise
@@ -355,6 +364,11 @@ class ChildProcesses:
                         pipe.close()
                     except OSError:         # already closed by a reader
                         pass
+        if capture.read_error is not None:
+            # The child exited, and its stdout was cut short: what was read is a prefix of
+            # what it said, so it is never returned as its answer.
+            raise OSError("stdout of %s could not be read to its end: %s" % (
+                requested_argv[0], type(capture.read_error).__name__)) from capture.read_error
         return subprocess.CompletedProcess(requested_argv, proc.returncode, out, err)
 
     def register_child(self, proc):

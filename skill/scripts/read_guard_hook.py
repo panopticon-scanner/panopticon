@@ -62,10 +62,11 @@ _GUARD_RULES_USED = (
     "_resolve_path", "_readable", "_in_dir_grant", "_glob_pattern_climbs", "_names_git_store",
     "_glob_refusal", "grant_escapes", "ESCAPES_KEY", "grant_walk", "KEYCHAINS_KEY", "UNWALKED_KEY",
     "_keychain_refusal",
-    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv",
+    "_load_scope", "bind", "hook_command", "_trusted_hook_argv", "_earlier_hook_argv", "hook_handler", "HOOK_FORMS",
     "_is_our_entry", "_load",
     "atomic_write_json", "_write_hook_entry", "_remove_hook_entry", "_armed",
-    "resolve_policy_path", "record_denial", "scope_paths_ok")
+    "resolve_policy_path", "record_denial", "scope_paths_ok", "stored", "stored_for_teardown",
+    "remove_policy", "held_before", "put_back", "undo_arm")
 
 # --- GUARD RULES LOADER (#3273 cut 11) ---
 # Byte-identical in the three guard hooks (tests/test_guard_rules.py). Run as a
@@ -231,7 +232,7 @@ def adjudicate(payload, scope_path, env=None):
     if guard_rules is None:
         return False, "read guard: %s" % _GUARD_RULES_FAULT
     if not isinstance(payload, dict):
-        return True, ""
+        return False, "read guard: malformed payload (not a JSON object)"
     tool_name = payload.get("tool_name", "")
     if tool_name not in _READ_TOOLS:
         return True, ""
@@ -315,26 +316,25 @@ def __getattr__(name):
     if name == "_HOOK_CMD":
         return guard_rules.hook_command(*_trusted_hook_argv())
     if name == "_HOOK_ENTRY":
-        return {"matcher": _MATCHER,
-                "hooks": [{"type": "command",
-                           "command": guard_rules.hook_command(*_trusted_hook_argv())}]}
+        return _hook_entry()
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 DEFAULT_SETTINGS_PATH = ".claude/settings.local.json"
 DEFAULT_SCOPE_PATH = ".panopticon/read-scope.json"
 
 
-def _hook_entry(scope_path=None, *, earlier=False):
+def _hook_entry(scope_path=None, *, form="current"):
     """The PreToolUse entry to register; `scope_path` bakes the absolute scope
-    file into the command, so the hook never infers it from CWD. `earlier`: the
-    entry as an install before #3848 registered it (`guard_rules._earlier_hook_argv`)."""
-    argv = list(_trusted_hook_argv())
-    if earlier:
-        argv = list(guard_rules._earlier_hook_argv(argv))
-    if scope_path:
-        argv.append(os.path.abspath(scope_path))
-    cmd = guard_rules.hook_command(*argv)
-    return {"matcher": _MATCHER, "hooks": [{"type": "command", "command": cmd}]}
+    file into the command, so the hook never infers it from CWD. `form`: one of
+    `guard_rules.HOOK_FORMS`, an earlier install's entry when not "current"."""
+    baked = [os.path.abspath(scope_path)] if scope_path else []
+    handler = guard_rules.hook_handler(list(_trusted_hook_argv()), baked, form)
+    return {"matcher": _MATCHER, "hooks": [handler]}
+
+
+def _hook_entries(scope_path=None):
+    """Every form of this guard's entry an install has armed (`guard_rules.HOOK_FORMS`)."""
+    return tuple(_hook_entry(scope_path, form=f) for f in guard_rules.HOOK_FORMS)
 
 
 def _is_our_entry(entry):
@@ -349,10 +349,12 @@ def _read_scope_file(scope_path):
     (Enforcement fails closed on a malformed file in `_load_scope`; this only
     feeds the union arithmetic.)"""
     try:
-        with open(scope_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
-    except (OSError, ValueError):
+        return _scope_rows(guard_rules.stored(scope_path))
+    except RuntimeError:
         return {}
+
+
+def _scope_rows(loaded):
     if not isinstance(loaded, dict):
         return {}
     return {k: v for k, v in loaded.items() if isinstance(k, str) and isinstance(v, dict)}
@@ -374,7 +376,7 @@ def _resolve(settings_path, scope_path, session_root):
             scope_path or DEFAULT_SCOPE_PATH, not explicit)
 
 
-def install(plan, settings_path=None, scope_path=None, *, session_root=None):
+def install(plan, settings_path=None, scope_path=None, *, session_root=None, landed=None):
     """Arm the read guard for `plan`'s entries. UNIONS by entry id with any
     scope already on disk (#11: a concurrent fan-out's grants survive), ours
     winning on a shared id (R-P5-4: an id we dispatch is never left to a
@@ -387,7 +389,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
     `scope_from_plan(plan)` is itself empty -- no entry in `plan` carried a
     `scope` dict at all (e.g. a driver-plan checkpoint) -- since arming zero
     ids is a caller mistake, not a plan that legitimately confines some ids
-    to nothing."""
+    to nothing. `landed`: as `write_guard_hook.install`'s."""
     settings_path, scope_path, used_defaults = _resolve(settings_path, scope_path, session_root)
     if used_defaults and not os.path.exists(settings_path):
         raise ValueError(
@@ -406,7 +408,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
     # #3533: first contact halts on a planted scope file (#3532). R-P5-4 holds: ours wins on a
     # shared id.
     merged = {}
-    for eid, row in sorted(_read_scope_file(scope_path).items()):
+    for eid, row in sorted(_scope_rows(guard_rules.stored(scope_path)).items()):
         if eid in added:
             continue
         if not all(guard_rules.scope_paths_ok(row.get(k)) for k in guard_rules.SCOPE_KEYS):
@@ -415,7 +417,7 @@ def install(plan, settings_path=None, scope_path=None, *, session_root=None):
             continue
         merged[eid] = row
     merged.update(added)
-    guard_rules.atomic_write_json(scope_path, merged)
+    guard_rules.atomic_write_json(scope_path, merged, landed=landed)
     guard_rules._write_hook_entry(settings_path, __file__, _hook_entry(scope_path))
     return added
 
@@ -437,22 +439,47 @@ def is_armed(settings_path=None, scope_path=None, *, session_root=None):
     return True, len(_read_scope_file(scope_path))
 
 
-def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=None):
-    """With `plan`, drop only that fan-out's entry ids and keep the guard armed
-    while any other fan-out's remain (#11); without it, tear the guard down."""
+def held_before(settings_path=None, scope_path=None, *, session_root=None):
+    """What this guard holds before an arm, for `uninstall(before=...)` to go back to."""
+    settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
+    return guard_rules.held_before(settings_path, scope_path, __file__)
+
+
+def _same_scope(row, planned):
+    """True when `row` grants exactly the paths `planned` does, and grants something:
+    two rows that grant nothing are alike whoever wrote them."""
+    paths = [(set(row.get(key) or ()), set(planned.get(key) or ()))
+             for key in guard_rules.SCOPE_KEYS]
+    return any(had for had, _want in paths) and all(had == want for had, want in paths)
+
+
+def uninstall(settings_path=None, scope_path=None, *, plan=None, session_root=None,
+              before=None, owned=()):
+    """With `plan`, drop only that fan-out's entries and keep the guard armed
+    while any other fan-out's remain (#11); without it, tear the guard down.
+
+    An entry's row is its own when its id is in `owned`, the ids the caller has shown to
+    be this plan's (`write_guard_hook.owned`), or when it grants the paths the plan
+    gives it. The id alone is not enough: another review's row can have the same one."""
     settings_path, scope_path, _ = _resolve(settings_path, scope_path, session_root)
     if plan is not None:
-        remaining = _read_scope_file(scope_path)
-        for eid in scope_from_plan(plan):
-            remaining.pop(eid, None)
+        granted, drop = (_scope_rows(guard_rules.stored_for_teardown(scope_path)),
+                         scope_from_plan(plan))
+        if before is not None:
+            # An arm being undone: its entries' scopes go back to what `before` held.
+            was = _scope_rows(before["doc"])
+            guard_rules.undo_arm(settings_path, scope_path, __file__, before,
+                                 guard_rules.put_back(granted, drop, was), was, dict)
+            return
+        remaining = {eid: row for eid, row in granted.items() if not (
+            eid in drop and (eid in owned or _same_scope(row, drop[eid])))}
+        if len(remaining) == len(granted):
+            return                      # nothing here is this plan's: neither is the hook entry
         if remaining:
             guard_rules.atomic_write_json(scope_path, remaining)
             return
     guard_rules._remove_hook_entry(settings_path, __file__)
-    try:
-        os.remove(scope_path)
-    except OSError:
-        pass
+    guard_rules.remove_policy(scope_path)
 
 
 def _resolve_scope_path(argv_path=None):
@@ -462,17 +489,45 @@ def _resolve_scope_path(argv_path=None):
     return guard_rules.resolve_policy_path("PANOPTICON_READ_SCOPE", argv_path, "read-scope.json")
 
 
+
+def _no_constant(name):
+    """`json.loads`'s `parse_constant`: NaN, Infinity and -Infinity are not JSON, so a
+    payload carrying one is malformed and refused, never adjudicated."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
+def _read_payload():
+    """The hook payload on stdin, from its BYTES decoded strictly as UTF-8.
+
+    The text layer over stdin can be lenient: it smuggles an undecodable byte through as
+    a surrogate, and the guard would then adjudicate a call the host did not send. Bytes
+    that are not UTF-8 raise UnicodeDecodeError, a ValueError: malformed, so refused."""
+    if sys.stdin is None:                # the host started the hook with stdin closed
+        raise OSError("stdin is closed")
+    raw = getattr(sys.stdin, "buffer", None)      # a text-only stdin has no byte layer
+    text = sys.stdin.read() if raw is None else raw.read().decode("utf-8")
+    return json.loads(text, parse_constant=_no_constant)
+
+
 def main(argv=None):
     """`argv`: the argument list AFTER the program name; [] = a bare invocation, no baked-in scope."""
     args = sys.argv[1:] if argv is None else argv
     try:
-        payload = json.load(sys.stdin)
+        payload = _read_payload()
+    except OSError:
+        # The read itself failed: no payload, so no call this guard can answer for.
+        print(_deny_response("read guard: stdin could not be read"))
+        return 0
     except ValueError:
-        return 0  # tolerant: a malformed hook payload never blocks legitimate work
+        # A payload the guard cannot read is a call it cannot answer for: it refuses, as every
+        # other guard does. Allowing it let any unreadable input through unadjudicated.
+        print(_deny_response("read guard: malformed JSON on stdin"))
+        return 0
     except (RecursionError, MemoryError) as exc:     # #3186: a crash here would fail OPEN
         print(_deny_response("read guard: payload too deep to adjudicate (%s)" % type(exc).__name__))
         return 0
     if not isinstance(payload, dict):
+        print(_deny_response("read guard: payload is not a JSON object"))
         return 0
     try:
         # #2006: the interpreter check, INSIDE the envelope -- it used to run at import, where its
@@ -489,7 +544,7 @@ def main(argv=None):
             allow, reason = adjudicate(payload, policy)
     except Exception as exc:  # noqa: BLE001 -- fail CLOSED, never crash the hook
         # A non-2 exit is NON-blocking in Claude Code (the tool proceeds), so an uncaught
-        # exception here would fail OPEN despite every tolerant early return above.
+        # exception here would fail OPEN despite every refusal above.
         print(_deny_response("read guard crashed: %s" % exc))
         return 0
     if allow:
