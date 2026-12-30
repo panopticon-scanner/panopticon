@@ -3,10 +3,22 @@ name: CI
 on:
   # #3618: release/** is the stable line (release/5.5 first); it gets the same
   # gate as main, on push and on the backport PRs that target it.
+  # Seat branches (claudia/**, claudette/**) run the same jobs on push, so a dev
+  # seat can check its work before any PR exists; the coordinator opens the PR
+  # after the gates. House rule: a seat pushes once per batch of commits, not per
+  # commit, and `concurrency` below cancels a seat run its next push supersedes.
   push:
-    branches: [main, 'release/**']
+    branches: [main, 'release/**', 'claudia/**', 'claudette/**']
   pull_request:
     branches: [main, 'release/**']
+
+# One run per seat branch: a newer push cancels the older run. Every other run
+# (main, release/**, PRs) gets a group of its own (its run id), so it is never
+# cancelled or queued: a shared group holds one pending run and a third arrival
+# cancels it, which would leave a main SHA with no CI record.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/claudia/') || startsWith(github.ref, 'refs/heads/claudette/'))) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/claudia/') || startsWith(github.ref, 'refs/heads/claudette/')) }}
 
 # #1784 (ARC-3955973987): stated here, not inherited. This file's package
 # installs are safe because its token is read-only, and until this block that
@@ -22,6 +34,8 @@ permissions:
 
 jobs:
   lint:
+    # A seat push reports `seat-lint`, never the required `lint` (see tests-passed).
+    name: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/claudia/') || startsWith(github.ref, 'refs/heads/claudette/'))) && 'seat-lint' || 'lint' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -285,6 +299,10 @@ jobs:
         run: python devtools/ci_shards.py check shards --expect 3.11=3 --expect 3.12=4 --expect 3.13=3 --expect 3.14=3
 
   tests-passed:
+    # Required checks match by name on the head SHA. A seat push tests the head
+    # alone, so it reports `seat-tests-passed`: its green can never stand in for the
+    # PR run's `tests-passed`, which tests the merge with the base (cf. #1900).
+    name: ${{ (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/claudia/') || startsWith(github.ref, 'refs/heads/claudette/'))) && 'seat-tests-passed' || 'tests-passed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [test-cov, test, test-serial, coverage, shard-check]

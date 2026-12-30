@@ -63,13 +63,37 @@ def _digest(path):
 
 
 def _version(path, runner, launch_kwargs):
-    """The first line `<path> --version` prints, or None."""
-    proc = runner([path, "--version"], capture_output=True, text=True,
+    """The version fields of the record, from the FIRST line `<path> --version` prints:
+    `{}` when that line is blank or not printable, else `version`, bounded to MAX_VERSION.
+
+    Captured as bytes and cut at the first `\\n` alone, with one `\\r` before it allowed
+    (CRLF). A text-mode capture turns a bare `\\r` into a line break, and
+    `str.splitlines` breaks on 0x1C and others: either hides the rest of the line behind
+    a clean-looking version. Nothing after the first line is decoded or judged. A read
+    that failed raises out of the launcher, and a first line that is not UTF-8 raises
+    here; `trace` records both as a version it could not read.
+
+    A line longer than the bound is CLIPPED, and a clipped string may not be judged as a
+    version: what the cut took could be the suffix that makes it another release. So a
+    clipped record also carries `version_token`, the first blank-delimited token of the
+    COMPLETE line, or None when that token alone is over the bound. `guard_floor` reads
+    the token then, never the clipped line."""
+    proc = runner([path, "--version"], capture_output=True, text=False,
                   timeout=VERSION_TIMEOUT, **launch_kwargs)
-    out = proc.stdout or ""
-    lines = (out.decode("utf-8", "replace") if isinstance(out, bytes) else out).strip().splitlines()
-    first = lines[0].strip()[:MAX_VERSION] if lines else ""
-    return first if proc.returncode == 0 and _VERSION.match(first) else None
+    out = proc.stdout or b""
+    if isinstance(out, str):             # a runner that captures text whatever it is asked
+        out = out.encode("utf-8")
+    first, newline, _rest = out.partition(b"\n")
+    if newline and first.endswith(b"\r"):
+        first = first[:-1]
+    line = first.decode("utf-8").strip(" \t")
+    if proc.returncode != 0 or not _PRINTABLE.match(line):
+        return {}
+    if len(line) <= MAX_VERSION:
+        return {"version": line}
+    token = line.split(" ", 1)[0]
+    return {"version": line[:MAX_VERSION],
+            "version_token": token if len(token) <= MAX_VERSION else None}
 
 
 def trace(name, path, runner=None, **launch_kwargs):
@@ -84,7 +108,9 @@ def trace(name, path, runner=None, **launch_kwargs):
     except OSError as exc:
         reasons.append("unreadable: %s" % (exc.strerror or type(exc).__name__))
     try:
-        record["version"] = _version(path, runner, launch_kwargs)
+        # The real path, not the PATH entry that led to it: the version, the sha256 and
+        # the guard floor's pin then all name one file (`guard_floor`).
+        record.update(_version(real, runner, launch_kwargs))
         if record["version"] is None:
             reasons.append("`--version` printed no version")
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:

@@ -9,11 +9,13 @@ import io
 import json
 import os
 import shutil
+import signal
 import tempfile
 from unittest import mock
 
 import scripts.driver as driver
 import scripts.first_contact as first_contact
+import scripts.guard_rules as guard_rules
 import scripts.host_disclosure as host_disclosure
 import scripts.orchestrate as orchestrate
 import scripts.phases.setup_readiness as setup_readiness
@@ -443,6 +445,304 @@ class TestSessionMode(LoopCase):
         self.assertTrue(read_guard_hook.is_armed(session_root=s)[0])
         self.assertIn("review-app-SEC", self._armed_read_ids(s))
         self.assertEqual(self._armed_write_paths(s), armed_writes)
+
+    def test_a_re_entry_cut_short_while_arming_leaves_the_pending_fan_out_guarded(self):
+        # Gate run 7 (G2-6): the checkpoint is still pending, so the first invocation's
+        # agents are still running. A second one interrupted between its two installs
+        # took both guards down from under them.
+        real_write = guard_rules.atomic_write_json
+
+        def full_disk(path, *args, **kwargs):
+            if os.path.basename(path) == "read-scope.json":
+                raise OSError(28, "No space left on device")
+            return real_write(path, *args, **kwargs)
+        faults = {
+            "interrupt": lambda: mock.patch.object(
+                read_guard_hook, "install", side_effect=KeyboardInterrupt),
+            "ENOSPC": lambda: mock.patch.object(guard_rules, "atomic_write_json", full_disk),
+            "none": contextlib.nullcontext}
+        for name, fault in faults.items():
+            with self.subTest(fault=name):
+                d, floor = self._repo(); s = self._session_root(d)
+                with mock.patch.object(orchestrate, "_after_first_run",
+                                       side_effect=lambda rr: self._seed_coverage(rr, floor)):
+                    s1, _ = self._loop(d, "--session-dir", s)
+                self.assertEqual(s1["status"], "dispatch", s1)
+                settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+                paths = (settings, allowlist, read_guard_hook._resolve(None, None, s)[1])
+
+                def held():
+                    out = []
+                    for path in paths:
+                        with open(path, "rb") as fh:
+                            out.append(fh.read())
+                    return out
+                before = held()
+                with fault(), contextlib.redirect_stderr(io.StringIO()):
+                    s2, _ = self._loop(d, "--session-dir", s)
+                self.assertEqual(s2["status"], "dispatch" if name == "none" else "error", s2)
+                self.assertEqual(before, held())
+                self.assertIn("review-app-SEC", self._armed_read_ids(s))
+
+    # --- Round 8: a finished entry's grants come down before anything is armed -----
+
+    def _dispatched(self, floor):
+        """(target, session root) of a run whose first invocation dispatched `floor`'s
+        review cells, each to come back through `driver persist`."""
+        d, _ = self._repo(); s = self._session_root(d)
+        with mock.patch("scripts.host_probes.run_probes", side_effect=_write_guard_not_proven), \
+                mock.patch.object(orchestrate, "_after_first_run",
+                                  side_effect=lambda rr: self._seed_coverage(rr, list(floor))):
+            status, _ = self._loop(d, "--session-dir", s, "--allow-unenforced")
+        self.assertEqual("dispatch", status["status"], status)
+        self.assertEqual({"review-app-" + x for x in floor}, self._granted(s))
+        return d, s
+
+    def _persist_review(self, d, domain):
+        req = orchestrate.requests.load_dispatch_request(d)
+        entry = next(e for e in req["entries"] if e["id"] == "review-app-" + domain)
+        body = {"findings": [{"title": "issue", "severity": "HIGH", "domain": domain,
+                              "code": domain + "-A1A", "category": "authz", "description": "d",
+                              "source_role": "domain_panel",
+                              "location": {"file": "src/app.py", "line_start": 1}}],
+                "_panopticon": {"run_id": entry["run_id"], "role": "domain_panel",
+                                "domain": domain, "group": "app"}}
+        reply = os.path.join(d, "reply.txt")
+        with open(reply, "w", encoding="utf-8") as fh:
+            fh.write("```json\n" + json.dumps(body) + "\n```")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, driver.main(["persist", entry["id"], "--file", reply, d]))
+
+    def _re_enter(self, d, s, *extra):
+        with mock.patch("scripts.host_probes.run_probes", side_effect=_write_guard_not_proven), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return self._loop(d, "--session-dir", s, "--allow-unenforced", *extra)[0]
+
+    def _on_disk(self, d, s):
+        """The bytes of session `s`'s settings and both policy files, and of `d`'s request."""
+        settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+        out = {}
+        for path in (settings, allowlist, read_guard_hook._resolve(None, None, s)[1],
+                     runio._pano(d, "dispatch-request.json")):
+            with open(path, "rb") as fh:
+                out[path] = fh.read()
+        return out
+
+    def _killed(self, d, s):
+        """`_re_enter` in a real child process, which has to end by SIGKILL."""
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - the parent asserts what the child left on disk
+            try:
+                self._re_enter(d, s)
+            finally:
+                os._exit(0)
+        _pid, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status), status)
+        self.assertEqual(signal.SIGKILL, os.WTERMSIG(status))
+
+    def _granted(self, s):
+        """The ids holding a grant under either guard."""
+        _settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+        return set(write_guard_hook._read_allowlist(allowlist)) | self._armed_read_ids(s)
+
+    def _assert_guarded(self, s, ids):
+        """Exactly `ids`, each under both guards, with both hooks registered."""
+        _settings, allowlist, _ = write_guard_hook._resolve(None, None, s)
+        self.assertEqual(ids, set(write_guard_hook._read_allowlist(allowlist)))
+        self.assertEqual(ids, self._armed_read_ids(s))
+        self.assertTrue(write_guard_hook.is_armed(session_root=s)[0])
+        self.assertTrue(read_guard_hook.is_armed(session_root=s)[0])
+
+    @staticmethod
+    def _sigkill(*_args, **_kwargs):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    def test_a_finished_entry_holds_no_grant_after_a_re_entry_cut_short(self):
+        # G2-9: SEC is done and ACC still running when the next invocation is stopped
+        # at each point where it used to lose track of SEC. ACC keeps its grants.
+        real_first, real_uninstall = orchestrate._first_run, write_guard_hook.uninstall
+
+        def then(stop):
+            def first_run(*args, **kwargs):
+                real_first(*args, **kwargs)              # the request names only ACC now
+                stop()
+            return first_run
+
+        def interrupt(*_args, **_kwargs):
+            raise KeyboardInterrupt
+        read_install = lambda stop: mock.patch.object(  # noqa: E731
+            read_guard_hook, "install", side_effect=stop)
+        after_request = lambda stop: mock.patch.object(  # noqa: E731
+            orchestrate, "_first_run", then(stop))
+        cases = {"Ctrl-C at the read install": (read_install, False),
+                 "SIGKILL at the read install": (read_install, True),
+                 "Ctrl-C once the request is rewritten": (after_request, False),
+                 "SIGKILL once the request is rewritten": (after_request, True),
+                 "none": (None, False)}
+        for name, (where, kill) in cases.items():
+            with self.subTest(stopped=name):
+                d, s = self._dispatched(("SEC", "ACC"))
+                self._persist_review(d, "SEC")
+                if where is not None:
+                    with where(self._sigkill if kill else interrupt):
+                        if kill:
+                            self._killed(d, s)
+                        else:
+                            self.assertEqual("error", self._re_enter(d, s)["status"])
+                    self.assertNotIn("review-app-SEC", self._granted(s))
+                    self._assert_guarded(s, {"review-app-ACC"})
+                status = self._re_enter(d, s)            # the retry, or the control
+                self.assertEqual(("dispatch", ["review-app-ACC"]),
+                                 (status["status"], status["pending"]), status)
+                self._assert_guarded(s, {"review-app-ACC"})
+        self.assertIs(real_uninstall, write_guard_hook.uninstall)
+
+    def test_a_refused_retry_from_another_session_root_touches_nothing_there(self):
+        # G1-9: two reviews in two sessions, both with a `review-app-SEC` out. The first
+        # is done, and is retried with the SECOND session's root and a flag that drifted.
+        # Matched on the entry id alone, the second session's read guard came down.
+        mine, own = self._dispatched(("SEC",))
+        theirs, other = self._dispatched(("SEC",))
+        self._persist_review(mine, "SEC")
+        before = self._on_disk(mine, own), self._on_disk(theirs, other)
+        status = self._re_enter(mine, other, "--fail-on", "critical")
+        self.assertEqual("error", status["status"], status)
+        self.assertIn("flag drift", status["message"])
+        self.assertEqual(before, (self._on_disk(mine, own), self._on_disk(theirs, other)))
+        self._assert_guarded(other, {"review-app-SEC"})
+
+    def test_an_accepted_retry_from_another_session_root_leaves_its_read_grant(self):
+        # No refusal this time, so ownership alone has to hold. (The write allowlist is
+        # per run folder: an arm carries no other review's rows, here or on main.)
+        mine, own = self._dispatched(("SEC",))
+        theirs, other = self._dispatched(("SEC",))
+        self._persist_review(mine, "SEC")
+        before = self._on_disk(mine, own)
+        scope_path = read_guard_hook._resolve(None, None, other)[1]
+        row = read_guard_hook._read_scope_file(scope_path)["review-app-SEC"]
+        status = self._re_enter(mine, other)
+        self.assertEqual(("dispatch", "verify"), (status["status"], status["checkpoint"]), status)
+        self.assertEqual(row, read_guard_hook._read_scope_file(scope_path).get("review-app-SEC"))
+        after = self._on_disk(mine, own)
+        request = runio._pano(mine, "dispatch-request.json")
+        self.assertEqual({k: v for k, v in before.items() if k != request},
+                         {k: v for k, v in after.items() if k != request})
+
+    def test_a_refused_re_entry_of_the_same_session_leaves_everything_as_found(self):
+        # The finished entry's grants included: they go once the re-entry is accepted.
+        for refusal in ("flag drift", "none"):
+            with self.subTest(refusal=refusal):
+                d, s = self._dispatched(("SEC", "ACC"))
+                self._persist_review(d, "SEC")
+                before = self._on_disk(d, s)
+                if refusal != "none":
+                    status = self._re_enter(d, s, "--fail-on", "critical")
+                    self.assertIn(refusal, status["message"])
+                    self.assertEqual(before, self._on_disk(d, s))
+                self.assertEqual("dispatch", self._re_enter(d, s)["status"])
+                self._assert_guarded(s, {"review-app-ACC"})
+
+    def test_a_read_guard_that_will_not_come_down_keeps_the_proof_for_the_retry(self):
+        # The allowlist row is what shows an entry to be this session's, so it goes last.
+        real_open = open
+        d, s = self._dispatched(("SEC", "ACC"))
+        self._persist_review(d, "SEC")
+        scope_path = read_guard_hook._resolve(None, None, s)[1]
+
+        def failing(path, *args, **kwargs):
+            if path == scope_path:
+                raise OSError(5, "Input/output error")
+            return real_open(path, *args, **kwargs)
+        before = self._on_disk(d, s)
+        with mock.patch("builtins.open", failing):
+            status = self._re_enter(d, s)
+        self.assertEqual("error", status["status"], status)
+        self.assertIn(scope_path, status["message"])
+        self.assertEqual(before, self._on_disk(d, s))
+        self.assertEqual("dispatch", self._re_enter(d, s)["status"])
+        self._assert_guarded(s, {"review-app-ACC"})
+
+    def test_a_teardown_that_did_not_happen_is_still_owed_on_the_retry(self):
+        # The finished entry's own teardown is what fails: killed at its start, or its
+        # policy file unreadable. The request that names it has not been rewritten.
+        real_open = open
+        for name in ("SIGKILL", "EIO"):
+            with self.subTest(fault=name):
+                d, s = self._dispatched(("SEC", "ACC"))
+                self._persist_review(d, "SEC")
+                allowlist = write_guard_hook._resolve(None, None, s)[1]
+
+                def failing(path, *args, **kwargs):
+                    if path == allowlist:
+                        raise OSError(5, "Input/output error")
+                    return real_open(path, *args, **kwargs)
+                if name == "SIGKILL":
+                    with mock.patch.object(write_guard_hook, "uninstall", self._sigkill):
+                        self._killed(d, s)
+                else:
+                    with mock.patch("builtins.open", failing):
+                        status = self._re_enter(d, s)
+                    self.assertEqual("error", status["status"], status)
+                    self.assertIn(allowlist, status["message"])
+                self.assertIn("review-app-ACC", self._granted(s))
+                self.assertEqual("dispatch", self._re_enter(d, s)["status"])
+                self._assert_guarded(s, {"review-app-ACC"})
+
+    def test_a_finished_review_holds_no_grant_when_verification_fails_to_arm(self):
+        # G3-16: the run moves on to verification and the read guard's install meets a
+        # full disk.
+        real_write = guard_rules.atomic_write_json
+
+        def full_disk(path, data, *args, **kwargs):
+            if os.path.basename(path) == "read-scope.json" and any(
+                    eid.startswith("verify-") for eid in data):
+                raise OSError(28, "No space left on device")
+            return real_write(path, data, *args, **kwargs)
+        for fault in (True, False):
+            with self.subTest(fault=fault):
+                d, s = self._dispatched(("SEC",))
+                self._persist_review(d, "SEC")
+                if fault:
+                    with mock.patch.object(guard_rules, "atomic_write_json", full_disk):
+                        status = self._re_enter(d, s)
+                    self.assertEqual("error", status["status"], status)
+                    self.assertIn("No space left", status["message"])
+                    self.assertEqual(set(), self._granted(s))
+                status = self._re_enter(d, s)
+                self.assertEqual(("dispatch", "verify"), (status["status"], status["checkpoint"]))
+                self._assert_guarded(s, {"verify-app-SEC-primary"})
+
+    def test_an_entry_given_up_on_loses_its_grants_before_the_arm(self):
+        # Neither done nor pending: its retries were ended, so no agent of it is left.
+        for fault in (True, False):
+            with self.subTest(fault=fault):
+                d, s = self._dispatched(("SEC", "ACC"))
+                entry = self._review_entry(d)
+                self.assertIsNone(orchestrate.persist.end_retries(
+                    d, "review", [entry], {entry["id"]: "given up"}))
+                stop = mock.patch.object(read_guard_hook, "install", side_effect=KeyboardInterrupt)
+                with stop if fault else contextlib.nullcontext():
+                    status = self._re_enter(d, s)
+                self.assertEqual("error" if fault else "dispatch", status["status"], status)
+                self._assert_guarded(s, {"review-app-ACC"})
+
+    def test_a_re_entry_arms_a_pending_entry_whose_guards_were_taken_down(self):
+        # The previous request still names it, and dropping that request's entries now
+        # comes after the arm: a pending one must not fall away with the finished ones.
+        d, floor = self._repo(); s = self._session_root(d)
+        with mock.patch.object(orchestrate, "_after_first_run",
+                               side_effect=lambda rr: self._seed_coverage(rr, floor)):
+            s1, _ = self._loop(d, "--session-dir", s)
+        self.assertEqual(s1["status"], "dispatch", s1)
+        armed = self._armed_write_paths(s)
+        write_guard_hook.uninstall(session_root=s)
+        read_guard_hook.uninstall(session_root=s)
+        s2, _ = self._loop(d, "--session-dir", s)
+        self.assertEqual(s2["status"], "dispatch", s2)
+        self.assertIn("review-app-SEC", self._armed_read_ids(s))
+        self.assertEqual(armed, self._armed_write_paths(s))
+        self.assertTrue(write_guard_hook.is_armed(session_root=s)[0])
+        self.assertTrue(read_guard_hook.is_armed(session_root=s)[0])
 
     def test_an_errored_session_invocation_does_not_clobber_the_hosts_usage_file(self):
         # M9 (final review): in session mode the loop launches nothing, so its
