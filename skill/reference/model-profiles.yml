@@ -74,8 +74,8 @@ hosts:
   agy:
     # #3944: the sign-in route retired Gemini 3.8 Flash (list of 2026-12-13). The quick
     # roles take the lowest Gemini 4 tier (Hydrogen, then Neon, then Carbon), as Claude's
-    # take Haiku. That list is the sign-in route's; no key-route capture shows Hydrogen,
-    # so the key route keeps its 3.8 Flash binding as a recorded fallback until one does.
+    # take Haiku. The key route lists Hydrogen too (owner capture, 2026-12-30), and still
+    # lists 3.8 Flash, which stays there as a recorded fallback.
     scout:
       model: gemini-4-hydrogen
       effort: medium
@@ -91,21 +91,18 @@ hosts:
     # #3564: Carbon is a base ID with its effort passed as `--effort`, never a `-high` slug.
     # #3582: `fallbacks` is an ordered ladder per route, tried only when the route's live
     # model list lacks the requested model, and recorded wherever the run is reported.
-    # The key route lists no Carbon (owner capture 2026-11-12); the owner chose Argon (High)
-    # in its place (#3576). Rungs use the route's own spelling (the key route folds effort
-    # into the name). PANOPTICON_MODEL_STRICT=1, and CI, turn every ladder off.
+    # Rungs use the route's own spelling (the key route folds effort into the name).
+    # PANOPTICON_MODEL_STRICT=1, and CI, turn every ladder off.
+    # #3951: the key route lists Carbon (owner capture, 2026-12-30), so these two roles
+    # carry no ladder. Their Argon rung (#3576) went when its provider retired Argon.
     domain_panel:
       model: gemini-4-carbon
       effort: high
       tier: pro
-      fallbacks:
-        key: [gemini-4-argon-high]
     domain_advisor:
       model: gemini-4-carbon
       effort: high
       tier: pro
-      fallbacks:
-        key: [gemini-4-argon-high]
     setup_scan:
       model: null
   # `gemini-4-carbon` is the flagship reasoning model (`domain_panel`,

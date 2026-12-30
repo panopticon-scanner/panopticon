@@ -323,7 +323,7 @@ undocumented flag took effect, and a change in either refuses with `AgyPreflight
 minimal real turn (`-p "Reply with the single word OK."`, no effort and no agent shell, so agy runs
 its default agent and any tool call meets the guard hook) must return a success envelope. On the
 sign-in route the turn names no model, so agy uses its default. On the API-key route it names
-`--model gemini-4-argon-high` (`agy_home.KEY_ROUTE_DEFAULT`), and the run is refused with
+`--model gemini-4-carbon-high` (`agy_home.KEY_ROUTE_DEFAULT`), and the run is refused with
 `AgyPreflightRefused` when `agy models` does not list that name, even when every role is overridden
 to another listed model. An interactive-auth line, a stopped child, or `You are not logged into
 Antigravity` on the turn's own output raises `AgyAuthUnreachable`, and so does an `agy models` that
@@ -351,14 +351,15 @@ turn fails with a key set, the refusal says how to choose the key route and does
 token file runs once linked (`antigravity-oauth-token`) no longer exists after the
 self-update and is not read.
 
-**API-key runs use Argon (High), not Carbon.** The key route offers no Carbon at any effort. It takes
-no `--effort`: the level is part of the model name, as in `gemini-4-argon-high`. A run on that route
+**API-key runs use the same models as sign-in runs.** The key route lists Carbon and Hydrogen (the
+owner's capture of 2026-12-30; before it, the route offered no Carbon and these runs used Argon). It takes
+no `--effort`: the level is part of the model name, as in `gemini-4-carbon-high`. A run on that route
 lists its models once with `agy models` and refuses to start if that fails or lists nothing. Each
 entry is launched as `--model <model>-<effort>` (or `<model>` with no effort), and only when that
 name is listed. A profile default the route does not list is bound through the role's fallback
-ladder (below); today that is the Carbon domain roles, which become `gemini-4-argon-high`. The
-ledger row records `requested_model`, `requested_effort`, `bound_model` and `model_substitution`, so
-it says Argon when Argon is what ran. A model the operator named with `PANOPTICON_MODEL_<ROLE>` is
+ladder (below), or refused when the role has none, as the Carbon domain roles do not. The ledger
+row records `requested_model`, `requested_effort`, `bound_model` and `model_substitution`, so it
+says which model was sent. A model the operator named with `PANOPTICON_MODEL_<ROLE>` is
 never substituted: if the route does not list it, the entry is refused as a host failure. On the key
 route `agy-model-bound` binds the same names and skips the `/effort` read-back. It is **unverified
 on the API-key route** until a live run proves it. ADC/Vertex auth
@@ -419,7 +420,7 @@ refused, as it is with no ladder.
 
 | agy model | Free/Plus | Pro | Ultra | Enterprise | API-key route (`agy models`) |
 |---|---|---|---|---|---|
-| Gemini 4 Carbon | no | no | yes | yes | not listed |
+| Gemini 4 Carbon | no | no | yes | yes | listed (`-low`/`-medium`/`-high`) |
 | Gemini 4 Argon | no | yes (paid or eligible trial) | yes | yes | listed (`-low`/`-medium`/`-high`) |
 | Gemini 3.8 Flash | yes | yes | yes | yes | listed |
 | Gemini 3.7 / 3.6 Flash, 3.1 Pro | no | no | no | yes | listed |
@@ -427,7 +428,8 @@ refused, as it is with no ladder.
 Sources:
 - Plan columns: the Antigravity models page, https://antigravity.google/docs/models/, checked
   2026-11-12.
-- API-key column: the owner's `agy models` capture on that route, 2026-11-12. Google documents no
+- API-key column: the owner's `agy models` capture on that route, 2026-12-30. It also lists Gemini 4
+  Hydrogen and Neon (Low, Medium, High, XHigh), and still lists the retired Argon. Google documents no
   per-plan list for this route.
 - A listed name can still be refused: an entry's model must also be in the runner's own catalogue
   (`runners/agy.py` `KNOWN_MODELS`). `gemini-4-argon-medium` is listed by the route and is not in
@@ -436,13 +438,14 @@ Sources:
   it, because the catalogue is asked about the model and the route about the full name.
 
 agy never switches models on its own: its documented quota behaviour is "AI Credit Overages" (wait
-for the refresh, or spend credits). The shipped ladders are key-route rungs: the Carbon domain
-roles' `[gemini-4-argon-high]`, the owner's choice (#3576), and the scout and advisor's
-`[gemini-3.8-flash-medium]` (#3944). The sign-in route's list of 2026-12-13 offers Gemini 4
-Hydrogen and Neon (Low, Medium, High, XHigh), Carbon (Low, Medium, High), Claude Opus 5.5 and
-Sonnet 5.5, and no Gemini 3.8 Flash, so the scout and advisor run Hydrogen at medium. No key-route
-capture shows Hydrogen yet, so that route keeps its 3.8 Flash binding, recorded as a fallback,
-until one does. A sign-in-route ladder waits on a captured `agy models` list for that route.
+for the refresh, or spend credits). The one shipped ladder is a key-route rung: the scout and
+advisor's `[gemini-3.8-flash-medium]` (#3944), which the 2026-12-30 capture still lists. That
+capture lists Hydrogen and Carbon as well, so on it every role binds its own model and the rung is
+not used. The Carbon domain roles carry no ladder (#3951): if the route stops listing Carbon, the
+preflight refuses the run. The sign-in route's list of 2026-12-13 offers Gemini 4 Hydrogen and Neon
+(Low, Medium, High, XHigh), Carbon (Low, Medium, High), Claude Opus 5.5 and Sonnet 5.5, and no
+Gemini 3.8 Flash, so the scout and advisor run Hydrogen at medium on both routes. A sign-in-route
+ladder waits on a captured `agy models` list for that route.
 
 Every agy
 child that loads the run's configuration, entry or probe, is ended as soon as its stderr shows the

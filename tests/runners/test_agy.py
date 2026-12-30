@@ -38,15 +38,21 @@ def tearDownModule():
     _ENV_PATCH.stop()
 
 
-# The owner's `agy models` on the API-key route (2026-11-12), names then display names.
+# The owner's `agy models` on the API-key route (2026-12-30), as printed: names, then
+# display names in a padded column, and no header line.
 KEY_ROUTE_MODELS = "\n".join(
-    ["Available models:"]
-    + ["%s\t%s" % (slug, slug.replace("-", " ").title()) for slug in (
-        "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
-        "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
-        "gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low",
-        "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
-        "gemini-3.1-pro-high", "gemini-3.1-pro-low")]) + "\n"
+    "%-26s%s" % ("%s-%s" % (model, level), "%s (%s)" % (shown, "XHigh" if level == "xhigh"
+                                                        else level.title()))
+    for model, shown, levels in (
+        ("gemini-4-neon", "Gemini 4 Neon", ("high", "xhigh", "medium", "low")),
+        ("gemini-4-carbon", "Gemini 4 Carbon", ("high", "medium", "low")),
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen", ("high", "xhigh", "medium", "low")),
+        ("gemini-4-argon", "Gemini 4 Argon", ("high", "medium", "low")),
+        ("gemini-3.8-flash", "Gemini 3.8 Flash", ("high", "medium", "low")),
+        ("gemini-3.7-flash", "Gemini 3.7 Flash", ("high", "medium", "low")),
+        ("gemini-3.6-flash", "Gemini 3.6 Flash", ("high", "medium", "low")),
+        ("gemini-3.1-pro", "Gemini 3.1 Pro", ("high", "low")))
+    for level in levels) + "\n"
 FAKE_KEY = "AIza" + "K" * 35  # a real key's shape, built like the test_redact sentinels
 
 # #3550: agy's DOCUMENTED `--output-format json` envelope (field table at
@@ -887,7 +893,7 @@ class TestTheKeyRoute(unittest.TestCase):
 
     def test_the_message_names_both_routes_and_never_the_keychain_item(self):
         for part in ("Sign in with an interactive `agy` session", "PANOPTICON_AGY_AUTH=key",
-                     "GEMINI_API_KEY", "gemini-4-argon-high in place of Carbon",
+                     "GEMINI_API_KEY", "its preflight runs gemini-4-carbon-high",
                      "panopticon never reads it", "#3613"):
             self.assertIn(part, agy_home.AUTH_UNREACHABLE)
         self.assertNotIn("antigravity-oauth-token", agy_home.AUTH_UNREACHABLE)
@@ -934,16 +940,24 @@ class TestTheKeyRoute(unittest.TestCase):
 
     def test_the_listed_models_parse_from_the_owner_capture(self):
         names = agy_runner.listed_models(KEY_ROUTE_MODELS)
-        self.assertEqual(14, len(names))
-        self.assertIn("gemini-4-argon-high", names)
-        self.assertNotIn("Available", names)
-        self.assertFalse(any(n.startswith("gemini-4-carbon") for n in names))
+        self.assertEqual(25, len(names))
+        for name in ("gemini-4-carbon-high", "gemini-4-hydrogen-medium", "gemini-4-argon-high",
+                     "gemini-3.8-flash-medium"):
+            self.assertIn(name, names)
+        # The layout of the 2026-11-12 capture still parses: a header, then tabs.
+        self.assertEqual(frozenset({"gemini-3.8-flash-low"}), agy_runner.listed_models(
+            "Available models:\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"))
         self.assertEqual(frozenset({"gemini-4-argon-high"}), agy_runner.listed_models(
             "gemini-4-argon-high Gemini 4 Argon (High)\n\n  \n"))
 
     def test_the_key_route_binding(self):
-        listed = agy_runner.listed_models(KEY_ROUTE_MODELS)
+        capture = agy_runner.listed_models(KEY_ROUTE_MODELS)
+        # What follows the first loop is about a route that does not list the model asked
+        # for, as this one did not list Carbon until the 2026-12-30 capture.
+        listed = frozenset(n for n in capture if not n.startswith("gemini-4-carbon"))
         ladder = ("gemini-4-argon-high",)
+        self.assertEqual(("gemini-4-carbon-high", None), agy_runner.key_route_model(
+            "gemini-4-carbon", "high", capture, ladder=ladder))
         for model, effort, explicit, bound in (
                 ("gemini-3.8-flash-medium", None, False, "gemini-3.8-flash-medium"),
                 ("gemini-4-argon", "high", False, "gemini-4-argon-high"),
@@ -977,14 +991,29 @@ class TestTheKeyRoute(unittest.TestCase):
             agy_runner.key_route_model("gemini-4-carbon", "high",
                                        frozenset({"gemini-3.8-flash-medium"}), ladder=ladder)
 
-    def test_the_preflight_default_is_the_carbon_roles_first_key_rung(self):
-        # #3582: #3576's hard-coded choice is now the profile ladder; the preflight's
-        # key-route default must stay the rung the Carbon roles would bind.
+    def test_the_preflight_default_is_the_name_the_carbon_roles_bind(self):
+        # #3951: the route lists Carbon now, so the preflight runs what the roles run.
         for role in ("domain_panel", "domain_advisor"):
             with self.subTest(role=role):
+                policy = model_resolver.registration_config("agy", role)
                 self.assertEqual(agy_home.KEY_ROUTE_DEFAULT,
-                                 model_resolver.registration_config("agy", role)
-                                 ["fallbacks"]["key"][0])
+                                 "%s-%s" % (policy["model"], policy["effort"]))
+        self.assertIn(agy_home.KEY_ROUTE_DEFAULT, agy_runner.listed_models(KEY_ROUTE_MODELS))
+        self.assertIsNone(model_resolver.provider_alias(agy_home.KEY_ROUTE_DEFAULT))
+
+    def test_every_shipped_role_binds_its_own_model_on_the_captured_route(self):
+        listed = agy_runner.listed_models(KEY_ROUTE_MODELS)
+        for role, want in (("domain_panel", "gemini-4-carbon-high"),
+                           ("domain_advisor", "gemini-4-carbon-high"),
+                           ("scout", "gemini-4-hydrogen-medium"),
+                           ("advisor", "gemini-4-hydrogen-medium")):
+            with self.subTest(role=role):
+                policy = model_resolver.registration_config("agy", role)
+                ladder = (policy.get("fallbacks") or {}).get("key") or ()
+                self.assertEqual((want, None), agy_runner.key_route_model(
+                    policy["model"], policy["effort"], listed, ladder=ladder))
+                for rung in ladder:                      # #3944: 3.8 Flash is still offered
+                    self.assertIn(rung, listed)
 
     def _key_runner(self, d, seen, models_rc=0, models_out=KEY_ROUTE_MODELS, turns=None):
         def fake(cmd, **kw):
@@ -1007,9 +1036,28 @@ class TestTheKeyRoute(unittest.TestCase):
         r.prepare(d, os.path.join(d, "run"), registration_dir=agents_dir)
         return r
 
+    @staticmethod
+    def _without_carbon(r):
+        """`r`, prepared, on a route that has stopped listing Carbon."""
+        r.key_models = frozenset(n for n in r.key_models if not n.startswith("gemini-4-carbon"))
+        return r
+
     def _env(self):
         return {base.ENV_ENTRY_ID: "review-app-SEC",
                 base.ENV_WRITE_ALLOWLIST: "/w.json", base.ENV_READ_SCOPE: "/s.json"}
+
+    def test_a_carbon_entry_runs_carbon_with_no_effort_flag_and_no_substitution(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as d:
+            r = self._key_runner(d, seen)
+            res = r.run_entry(_entry(True, **model_resolver.entry_policy("agy", "domain_panel")),
+                              self._env())
+        self.assertTrue(res.ok)
+        cmd = seen[-1][0]
+        self.assertEqual("gemini-4-carbon-high", cmd[cmd.index("--model") + 1])
+        self.assertNotIn("--effort", cmd)
+        self.assertEqual(("gemini-4-carbon-high", None, None),
+                         (res.bound_model, res.model_substitution, res.provider_alias))
 
     def test_prepare_lists_the_models_once(self):
         seen = []
@@ -1031,10 +1079,10 @@ class TestTheKeyRoute(unittest.TestCase):
 
     LADDER = {"key": ["gemini-4-argon-high"]}
 
-    def test_a_carbon_entry_runs_argon_high_with_no_effort_flag(self):
+    def test_an_unlisted_model_runs_its_first_listed_rung_with_no_effort_flag(self):
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 res = r.run_entry(_entry(True, model="gemini-4-carbon", effort="high",
                                          fallbacks=self.LADDER), self._env())
@@ -1054,7 +1102,7 @@ class TestTheKeyRoute(unittest.TestCase):
         # A strict run's entries carry no ladder: refuse-on-unlisted, as before #3582.
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             res = r.run_entry(_entry(True, model="gemini-4-carbon", effort="high"), self._env())
         self.assertFalse(res.ok)
         self.assertIn("no fallback ladder applies", res.error)
@@ -1064,7 +1112,7 @@ class TestTheKeyRoute(unittest.TestCase):
         # #3627 review 1: belt and braces at the runner.
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             with mock.patch.dict(os.environ, {"PANOPTICON_MODEL_STRICT": "1"}):
                 res = r.run_entry(_entry(True, model="gemini-4-carbon", effort="high",
                                          fallbacks=self.LADDER), self._env())
@@ -1077,7 +1125,7 @@ class TestTheKeyRoute(unittest.TestCase):
         seen = []
         quota = json.dumps({"status": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"})
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             r.runner = _answers_preflight(lambda cmd, **kw: (
                 seen.append((list(cmd), kw)),
                 subprocess.CompletedProcess(cmd, 1, stdout=quota, stderr=""))[1])
@@ -1103,7 +1151,7 @@ class TestTheKeyRoute(unittest.TestCase):
     def test_an_explicit_unlisted_model_is_refused_before_launch(self):
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             entry = dict(_entry(True, model="gemini-4-carbon", effort="high"),
                          model_override=True)
             res = r.run_entry(entry, self._env())
@@ -1127,7 +1175,7 @@ class TestTheKeyRoute(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             before = set(agy_home._LIVE_HOMES)
             with self.assertRaisesRegex(agy_runner.AgyPreflightRefused,
-                                        "does not list gemini-4-argon-high"):
+                                        "does not list gemini-4-carbon-high"):
                 self._key_runner(d, [], models_out=listed)
             self.assertEqual(before, agy_home._LIVE_HOMES)
 
@@ -1154,7 +1202,7 @@ class TestTheKeyRoute(unittest.TestCase):
         import scripts.ledger as ledger
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             entry = _entry(False, model="gemini-4-carbon", effort="high",
                            fallbacks=self.LADDER)
             res = r.run_entry(entry, self._env())
@@ -1182,11 +1230,12 @@ class TestARetiredModelName(unittest.TestCase):
     _homes = TestTheKeyRoute._homes
     _key_runner = TestTheKeyRoute._key_runner
     _env = TestTheKeyRoute._env
+    _without_carbon = staticmethod(TestTheKeyRoute._without_carbon)
 
     def _run(self, entry, on_key=True):
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 res = r.run_entry(entry, self._env())
         return res, seen, err.getvalue()
@@ -1239,7 +1288,7 @@ class TestARetiredModelName(unittest.TestCase):
         import scripts.ledger as ledger
         seen = []
         with tempfile.TemporaryDirectory() as d:
-            r = self._key_runner(d, seen)
+            r = self._without_carbon(self._key_runner(d, seen))
             entry = _entry(False, model="gemini-4-carbon", effort="high", fallbacks=self.LADDER)
             flash = _entry(False, model="gemini-3.8-flash", effort="medium")
             with mock.patch("sys.stderr", new_callable=io.StringIO):
@@ -1279,20 +1328,25 @@ class TestARetiredModelName(unittest.TestCase):
         self.assertTrue(str(caught.exception).endswith("(#3576, #3582)."))
 
     def test_the_preflight_refusal_says_the_default_is_retired_and_names_its_step(self):
+        # The shipped default is a current model, so its refusal says nothing of retirement;
+        # one that is retired later is named so, as Argon was.
         listed = "Available models:\ngemini-3.8-flash-medium\tFlash\n"
-        with tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(agy_runner.AgyPreflightRefused) as caught:
-                self._key_runner(d, [], models_out=listed)
-        message = str(caught.exception)
-        self.assertEqual("gemini-4-argon-high", agy_home.KEY_ROUTE_DEFAULT)
-        self.assertIn(self.RETIRED + " [preflight step: turn: key-route default]", message)
+        for default, said in ((agy_home.KEY_ROUTE_DEFAULT, "(#3576, #3613)."),
+                              ("gemini-4-argon-high", self.RETIRED)):
+            with self.subTest(default=default), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(agy_home, "KEY_ROUTE_DEFAULT", default):
+                with self.assertRaises(agy_runner.AgyPreflightRefused) as caught:
+                    self._key_runner(d, [], models_out=listed)
+                self.assertIn(said + " [preflight step: turn: key-route default]",
+                              str(caught.exception))
+                self.assertEqual("argon" in default, "retired" in str(caught.exception))
 
     def test_the_default_is_named_once_and_the_message_and_guide_follow_it(self):
         self.assertFalse(hasattr(agy_runner, "KEY_ROUTE_DEFAULT"))
         with open(agy_home.__file__, encoding="utf-8") as fh:
             text = fh.read()
         self.assertEqual(1, text.count('"%s"' % agy_home.KEY_ROUTE_DEFAULT), "named once")
-        self.assertIn("API-key runs use %s in place of Carbon" % agy_home.KEY_ROUTE_DEFAULT,
+        self.assertIn("its preflight runs %s" % agy_home.KEY_ROUTE_DEFAULT,
                       agy_home.AUTH_UNREACHABLE)
         guide = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__)))), "skill", "docs", "guide", "host-capabilities.md")

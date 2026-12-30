@@ -102,16 +102,15 @@ _CODEX_FALLBACK = {
 }
 _AGY_FALLBACK: dict[str, dict[str, Any]] = {
     # #3944: the lowest Gemini 4 tier, as Claude's quick roles use Haiku. The key route
-    # keeps 3.8 Flash as a recorded rung until a capture lists Hydrogen there.
+    # lists it (owner capture, 2026-12-30); 3.8 Flash stays there as a recorded rung.
     "scout": {"model": "gemini-4-hydrogen", "effort": "medium", "tier": "flash",
               "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
     "advisor": {"model": "gemini-4-hydrogen", "effort": "medium", "tier": "flash",
                 "fallbacks": {"key": ["gemini-3.8-flash-medium"]}},
-    # #3564: Carbon takes its effort as `--effort`, never as a `-high` slug.
-    "domain_panel": {"model": "gemini-4-carbon", "effort": "high", "tier": "pro",
-                     "fallbacks": {"key": ["gemini-4-argon-high"]}},
-    "domain_advisor": {"model": "gemini-4-carbon", "effort": "high", "tier": "pro",
-                       "fallbacks": {"key": ["gemini-4-argon-high"]}},
+    # #3564: Carbon takes its effort as `--effort`, never as a `-high` slug. #3951: no
+    # rung, since the key route lists Carbon and the Argon one was retired.
+    "domain_panel": {"model": "gemini-4-carbon", "effort": "high", "tier": "pro"},
+    "domain_advisor": {"model": "gemini-4-carbon", "effort": "high", "tier": "pro"},
     "setup_scan": {"model": None},
 }
 # Google Gemini lineup: `gemini-4-carbon` is the flagship reasoning model and

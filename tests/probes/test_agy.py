@@ -250,8 +250,14 @@ class TestTheModelProbeOnTheKeyRoute(unittest.TestCase):
     """#3576 step 2: on the API-key route the probe binds what the runner binds."""
 
     FAKE_KEY = "AIza" + "K" * 35
-    LISTED = "\n".join(["Available models:", "gemini-4-argon-high\tGemini 4 Argon (High)",
-                        "gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)"]) + "\n"
+    # From the owner's 2026-12-30 capture: what the roles ask for, and what was a rung.
+    LISTED = ("gemini-4-carbon-high       Gemini 4 Carbon (High)\n"
+              "gemini-4-hydrogen-medium   Gemini 4 Hydrogen (Medium)\n"
+              "gemini-4-argon-high        Gemini 4 Argon (High)\n"
+              "gemini-3.8-flash-medium    Gemini 3.8 Flash (Medium)\n")
+
+    def _listed_without(self, model):
+        return "".join(line for line in self.LISTED.splitlines(True) if not line.startswith(model))
 
     def _run(self, models_rc=0, extra_env=None, listed=None):
         seen = []
@@ -273,48 +279,49 @@ class TestTheModelProbeOnTheKeyRoute(unittest.TestCase):
                 result = agy_probes.probe_agy_model_bound("agy", registration_dir=d, runner=fake)
         return result, seen
 
-    def test_carbon_roles_are_proven_bound_to_argon_high(self):
+    def test_every_role_is_proven_bound_to_its_own_model(self):
+        # #3951: the route lists Carbon and Hydrogen, so nothing falls back.
         (state, _by, detail), seen = self._run()
         self.assertEqual(hosts.PROVEN, state, detail)
-        self.assertIn("on the API-key route", detail)
-        self.assertIn("(gemini-3.8-flash-medium, gemini-4-argon-high) on the API-key route", detail)
-        # #3582: the proof names each fallback, then proves the bound model, never Carbon.
-        for role in ("domain_advisor", "domain_panel"):
-            self.assertIn("%s: requested gemini-4-carbon-high -> bound gemini-4-argon-high "
-                          "(fallback rung 1: not listed on route key)" % role, detail)
-        # #3944: the 11-12 key-route list has no Hydrogen, so the quick roles keep 3.8 Flash,
-        # and say so.
-        for role in ("advisor", "scout"):
-            self.assertIn("%s: requested gemini-4-hydrogen-medium -> bound gemini-3.8-flash-medium "
-                          "(fallback rung 1: not listed on route key)" % role, detail)
-        self.assertFalse(any(c[c.index("--model") + 1].startswith(("gemini-4-carbon",
-                                                                  "gemini-4-hydrogen"))
-                             for c in seen if "--model" in c))
+        self.assertIn("(gemini-4-carbon-high, gemini-4-hydrogen-medium) on the API-key route",
+                      detail)
+        self.assertNotIn("fallback", detail)
+        self.assertEqual({"gemini-4-carbon-high", "gemini-4-hydrogen-medium"},
+                         {c[c.index("--model") + 1] for c in seen if "--model" in c})
         self.assertEqual(["models"], seen[0][3:])
         self.assertEqual("--gemini_dir", seen[0][1])
         self.assertFalse(any("--effort" in c for c in seen))
         self.assertFalse(any(c[-1] == "/effort" for c in seen))
 
-    def test_hydrogen_listed_on_the_key_route_is_bound_with_no_substitution(self):
-        # #3944: the rung is a no-op once a key-route list names Hydrogen at medium.
-        listed = self.LISTED + "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
-        (state, _by, detail), seen = self._run(listed=listed)
+    def test_the_quick_roles_fall_back_to_flash_where_hydrogen_is_not_listed(self):
+        # #3944: the rung is still offered, and the proof says when it is what ran.
+        (state, _by, detail), seen = self._run(listed=self._listed_without("gemini-4-hydrogen"))
         self.assertEqual(hosts.PROVEN, state, detail)
-        self.assertIn("(gemini-4-argon-high, gemini-4-hydrogen-medium) on the API-key route",
-                      detail)
-        self.assertNotIn("requested gemini-4-hydrogen-medium", detail)
-        bound = {c[c.index("--model") + 1] for c in seen if "--model" in c}
-        self.assertEqual({"gemini-4-argon-high", "gemini-4-hydrogen-medium"}, bound)
+        for role in ("advisor", "scout"):
+            self.assertIn("%s: requested gemini-4-hydrogen-medium -> bound gemini-3.8-flash-medium "
+                          "(fallback rung 1: not listed on route key)" % role, detail)
+        self.assertEqual({"gemini-4-carbon-high", "gemini-3.8-flash-medium"},
+                         {c[c.index("--model") + 1] for c in seen if "--model" in c})
 
-    def test_a_strict_run_refutes_carbon_on_the_key_route(self):
-        (state, _by, detail), _seen = self._run(extra_env={"PANOPTICON_MODEL_STRICT": "1"})
+    def test_a_route_without_carbon_refutes_with_no_fallback_to_argon(self):
+        (state, _by, detail), seen = self._run(listed=self._listed_without("gemini-4-carbon"))
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("domain_panel: agy key route lists no model 'gemini-4-carbon-high'", detail)
         self.assertIn("no fallback ladder applies", detail)
+        self.assertFalse([c for c in seen if "gemini-4-argon-high" in c])
+
+    def test_a_strict_run_takes_no_rung_on_the_key_route(self):
+        (state, _by, detail), _seen = self._run(
+            listed=self._listed_without("gemini-4-hydrogen"),
+            extra_env={"PANOPTICON_MODEL_STRICT": "1"})
+        self.assertEqual(hosts.REFUTED, state)
+        self.assertIn("agy key route lists no model 'gemini-4-hydrogen-medium'", detail)
+        self.assertIn("no fallback ladder applies", detail)
 
     def test_an_explicit_unlisted_override_refutes(self):
-        (state, _by, detail), _seen = self._run(extra_env={
-            "PANOPTICON_MODEL_DOMAIN_PANEL": '{"model": "gemini-4-carbon", "effort": "high"}'})
+        (state, _by, detail), _seen = self._run(
+            listed=self._listed_without("gemini-4-carbon"), extra_env={
+                "PANOPTICON_MODEL_DOMAIN_PANEL": '{"model": "gemini-4-carbon", "effort": "high"}'})
         self.assertEqual(hosts.REFUTED, state)
         self.assertIn("never substituted", detail)
 

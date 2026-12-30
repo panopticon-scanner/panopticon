@@ -102,9 +102,9 @@ INTERACTIVE_AUTH = re.compile(
 
 # #3582: a key-route launch tries the entry's own model, then its profile ladder
 # (`fallbacks: {key: [...]}`, bound into the entry by model_resolver.entry_policy),
-# against the route's live `agy models` list. #3576's Carbon -> Argon (High) choice is
-# that ladder's first rung. Every substitution is recorded; an explicit
-# PANOPTICON_MODEL_* override and a strict run carry no ladder.
+# against the route's live `agy models` list. The Carbon roles carry no ladder: the
+# route lists Carbon (#3951). Every substitution is recorded; an explicit
+# PANOPTICON_MODEL_* override and a strict run carry no ladder either.
 FALLBACK_REASON = "not listed on route %s"
 _MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.\-]*")
 MODELS_TIMEOUT = 60
