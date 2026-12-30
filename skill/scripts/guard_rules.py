@@ -457,11 +457,17 @@ def scope_paths_ok(val):
         isinstance(p, str) and not (os.path.isabs(p) and os.path.normpath(p) == p) for p in val)
 
 
+def _not_json(name):
+    """`json`'s `parse_constant` for a policy file: NaN, Infinity and -Infinity are not
+    JSON, so a file holding one is not JSON, for the hooks and for the driver alike."""
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
 def _load_scope(scope_path):
     """(scopes, error): the armed {entry id: scope} map, or (None, why)."""
     try:
         with open(scope_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
+            loaded = json.load(fh, parse_constant=_not_json)
     except (OSError, ValueError) as exc:
         return None, "read guard scope is unavailable: %s" % exc
     if not isinstance(loaded, dict):
@@ -710,11 +716,93 @@ def _parse_allowlist(loaded):
     return out, ""
 
 
+def stored(path):
+    """The JSON at `path` for a writer about to replace it: None when the file is absent,
+    and RuntimeError when it cannot be read, is not UTF-8 or is not JSON -- what it holds
+    is then unknown, and a union that took it for empty would drop every grant in it."""
+    return _stored(path)[1]
+
+
+def _stored(path):
+    """(text, document) of the policy file at `path`, (None, None) when it is absent;
+    `stored`'s RuntimeError otherwise."""
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        return text, json.loads(text, parse_constant=_not_json)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("refusing to overwrite unreadable %s: %s" % (path, exc)) from exc
+
+
+def held_before(settings_path, policy_path, script):
+    """What one guard holds before an arm touches it: its policy file's `text` and `doc`,
+    and whether its hook is `registered`. Raises when either file cannot be read, so the
+    arm is refused before it has written anything."""
+    text, doc = _stored(policy_path)
+    return {"text": text, "doc": doc, "registered": _registered(_load(settings_path), script)}
+
+
+def put_back(rows, ids, before):
+    """`rows` with each of `ids` as `before` had it, or absent when it was not there,
+    in `before`'s order: another fan-out's change to its own rows is kept."""
+    out = {key: before[key] if key in ids else rows[key]
+           for key in before if key in ids or key in rows}
+    out.update((key, row) for key, row in rows.items() if key not in ids and key not in out)
+    return out
+
+
+def undo_arm(settings_path, policy_path, script, held, rows, before, document):
+    """Leave one guard as `held` found it, given its policy `rows` once this arm's are out
+    of them (`put_back`) and `before`, the rows `held` had. A file that says again what it
+    said gets its own bytes back. A hook goes only if this arm registered it, and only
+    when no grant has joined since."""
+    if rows == before:
+        if held["text"] is None:
+            remove_policy(policy_path)
+        else:
+            atomic_write_text(policy_path, held["text"])
+        if not held["registered"]:
+            _remove_hook_entry(settings_path, script)
+    elif rows:
+        atomic_write_json(policy_path, document(rows))
+    else:
+        remove_policy(policy_path)
+        if not held["registered"]:
+            _remove_hook_entry(settings_path, script)
+
+
+def stored_for_teardown(path):
+    """`stored`, for a scoped teardown: read once more when the first read fails. Still
+    unreadable, it raises: no grant in it can be shown to be the caller's own, so the
+    file and its hook stay as they are. The guard denies while it cannot read its policy,
+    where unregistering it would leave another fan-out unguarded."""
+    try:
+        return stored(path)
+    except RuntimeError:
+        try:
+            return stored(path)
+        except RuntimeError as exc:
+            raise RuntimeError("left %s and its guard in place, since its grants cannot be "
+                               "told apart: %s" % (path, exc.__cause__ or exc)) from exc
+
+
+def remove_policy(path):
+    """Unlink a guard's policy file; one that is there and will not go is an error."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise RuntimeError("could not remove %s: %s" % (path, exc)) from exc
+
+
 def _load_allowlist(allowlist_path):
     """(mapping, error): the armed {entry id: [path]} map, or (None, why)."""
     try:
         with open(allowlist_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
+            loaded = json.load(fh, parse_constant=_not_json)
     except (OSError, ValueError) as exc:
         return None, "write guard allowlist is unavailable: %s" % exc
     return _parse_allowlist(loaded)
@@ -761,6 +849,37 @@ def _trusted_hook_argv(script, label):
     if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
         raise RuntimeError("%s interpreter is unavailable: %s" % (label, executable))
     return executable, "-I", "-B", os.path.abspath(script)
+
+
+# What Claude Code does with a hook that cannot answer: without this key, a hook
+# that fails to start, times out or exits with an unexpected code lets the tool
+# call go ahead (a fail-OPEN). "block" makes that failure do what exit 2 does:
+# refuse the call. Claude Code 2.1.295 or later.
+ON_FAILURE = "block"
+# The oldest Claude Code that honours it is `guard_floor.MIN_CLAUDE`; a Claude host
+# below it is refused before launch.
+
+# Every form of a guard's own entry that an install has armed, newest first. Only
+# the first is ever written; the rest are read as ours (`first_contact`, a headless
+# run's own settings) so an entry an earlier install left armed is recognised and
+# replaced at the next arm, never orphaned or halted on.
+#   current            -- `-I -B`, `onFailure: block`
+#   before-on-failure  -- `-I -B`, no `onFailure` (#3848 until this change)
+#   before-3848        -- `-I`,    no `onFailure`
+HOOK_FORMS = ("current", "before-on-failure", "before-3848")
+
+
+def hook_handler(argv, baked=(), form="current"):
+    """The `{"type": "command", ...}` handler running a guard's trusted `argv` with
+    the `baked` policy path(s) after it, in `form`."""
+    if form not in HOOK_FORMS:
+        raise ValueError("unknown hook form %r" % (form,))
+    if form == "before-3848":
+        argv = _earlier_hook_argv(argv)
+    handler = {"type": "command", "command": hook_command(*argv, *baked)}
+    if form == "current":
+        handler["onFailure"] = ON_FAILURE
+    return handler
 
 
 def _earlier_hook_argv(argv):
@@ -820,7 +939,12 @@ def _load(settings_path):
             "refusing to overwrite unreadable %s: %s" % (settings_path, exc)) from exc
 
 
-def atomic_write_json(path, data, indent=None):
+def atomic_write_json(path, data, indent=None, landed=None):
+    """`data` as JSON, through `atomic_write_text`."""
+    atomic_write_text(path, json.dumps(data, indent=indent), landed)
+
+
+def atomic_write_text(path, text, landed=None):
     """Stage at `<path>.tmp`, then rename -- never writing THROUGH a symlink
     planted at that temp name (I7).
 
@@ -837,6 +961,10 @@ def atomic_write_json(path, data, indent=None):
     O_EXCL|O_NOFOLLOW refuses both a symlink and a stale regular leftover, so
     the leftover is removed first and the open then creates a fresh file or
     fails loudly -- it never silently writes somewhere else.
+
+    `landed`, when given, is called with `path` once this write has REPLACED it, even
+    when an interrupt arrives right after the rename: the staged file is then gone. A
+    write that failed before the rename calls nothing.
     """
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
@@ -845,17 +973,24 @@ def atomic_write_json(path, data, indent=None):
         os.unlink(tmp)                  # drop the LINK, never follow it
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                  | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=indent)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    finally:
+        if landed is not None and not os.path.lexists(tmp):
+            landed(path)
 
 
 def _write_hook_entry(settings_path, script, entry):
-    """Register `entry` in place of every PreToolUse entry that runs `script`."""
+    """Register `entry` in place of every PreToolUse entry that runs `script`. A file that
+    already registers exactly `entry` is left as it is, byte for byte."""
     settings = _load(settings_path)
     hooks = settings.setdefault("hooks", {})
+    if [h for h in hooks.get("PreToolUse", []) if _is_our_entry(h, script)] == [entry]:
+        return
     pre = [h for h in hooks.get("PreToolUse", []) if not _is_our_entry(h, script)]
     pre.append(entry)
     hooks["PreToolUse"] = pre
@@ -886,6 +1021,10 @@ def _armed(settings_path, script):
     # #1633: the same predicate uninstall removes by. A literal command comparison
     # read an entry written by ANY other version -- including every pre-quoting one
     # -- as disarmed, so a guard that was in fact armed reported clear.
+    return _registered(settings, script)
+
+
+def _registered(settings, script):
     hooks = (settings.get("hooks") or {}).get("PreToolUse") or []
     return any(_is_our_entry(entry, script) for entry in hooks)
 

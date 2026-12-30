@@ -4,6 +4,7 @@ import sys
 
 from scripts import hosts
 from scripts.runners import outage
+import scripts.guard_floor as guard_floor
 import scripts.host_disclosure as host_disclosure
 import scripts.host_probes as host_probes
 import scripts.probes.common as probes_common
@@ -230,11 +231,15 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     # on its own never does, and neither does the first invocation of a loop
     # (posture is established before `prepare`), so a probe that measures this
     # run's children legitimately falls back until a child has run.
-    fresh = host_probes.run_probes(host, review_root, session_root=session_root,
-                                   registration_dir=registration_dir,
-                                   shadow=shadow, surface=surface,
-                                   settings_path=settings_path,
-                                   run_home=getattr(args, "run_home", None))
+    try:
+        fresh = host_probes.run_probes(host, review_root, session_root=session_root,
+                                       registration_dir=registration_dir,
+                                       shadow=shadow, surface=surface,
+                                       settings_path=settings_path,
+                                       run_home=getattr(args, "run_home", None))
+    except guard_floor.FloorRefused as exc:
+        # Below the floor, or no readable version: refused before any probe launched.
+        return str(exc)
     # 5.1 surface 1. Emitted here -- after `fresh` is computed, before the artifact is written or
     # compared, and before the shadow refusal below -- rather than at the dispatch sites, because
     # 5.2 already puts this step before `coverage` dispatches the scout (so it runs before anything
@@ -270,6 +275,9 @@ def _establish_host_posture(review_root, manifest, args, *, registration_dir=Non
     if refusal:
         return refusal
     refusal = _unpinned_series_refusal(host, fresh, manifest)
+    if refusal:
+        return refusal
+    refusal = _guard_floor_refusal(host, fresh)
     if refusal:
         return refusal
     # A namespace that is not a run is RECORDED, never compared (fix round 1,
@@ -522,6 +530,23 @@ _REFUSAL_REASON = {
 _REFUSAL_FALLBACK = "The reviewed tree supplies part of the reviewer."
 _REFUSAL_REMEDY = ("Remove the file(s), or re-run with --allow-unenforced to "
                    "proceed with enforcement explicitly refuted.")
+
+
+GUARD_FLOOR_REFUSAL = guard_floor.REFUSAL
+_claude_version = guard_floor.claude_version
+
+
+def _guard_floor_refusal(host, fresh):
+    """The posture step's own check of the guard floor, on the recorded artifact.
+
+    `host_probes.run_probes` already refuses before any probe launches
+    (`guard_floor.check`); this is the backstop on whatever artifact the posture
+    step was handed. Same rule (`guard_floor.refusal`): a Claude host below
+    `guard_floor.MIN_CLAUDE`, or whose version cannot be read, is refused. Not
+    bypassed by `--allow-unenforced`: that flag accepts an unproven tool policy,
+    not a guard that may not be there."""
+    apps = fresh.get("apps") if isinstance(fresh, dict) else None
+    return guard_floor.refusal(host, apps)
 
 
 # #3962 (owner-approved): the refusal for an agy series with no pinned tool vocabulary.

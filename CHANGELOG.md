@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- **Gate requirements: pyyaml 6.0.5 and pip 26.3.1.** Nothing else in the gate's closure moved. The
+  digests were written by `bump_pins.py`, wheels only, each recomputed from the downloaded wheel.
+
+- **The guards refuse when they cannot answer.**
+  - **Claude guard entries:** both now carry `"onFailure": "block"`. A guard that cannot start,
+    times out or exits unexpectedly now refuses the tool call, where Claude Code let it through
+    before.
+  - **Older entries:** an entry an earlier install left armed, without the key (and, before
+    #3848, without `-B`), is still read as panopticon's own and is rewritten at the next arm. A
+    headless run folder's rebuild carries it as today's entry in the same write, so an
+    interrupted re-arm never leaves the settings without a guard. If that file cannot be read or is
+    not UTF-8, or the guards' command cannot be built, the arm is refused and the file is left as it
+    is. So is an arm whose allowlist or read-scope file cannot be read, is not UTF-8 or is not JSON
+    (NaN and Infinity are not), where the grants in it used to be dropped. The hooks deny under such
+    a file too. Cleanup after a refused or interrupted arm puts the shared guard settings and
+    policy files back to what that arm found. If it cannot read a file it has to take a grant out
+    of, it leaves the file and its guard in place, and the run ends in an error that names it. A
+    session re-entry drops the finished entries' grants before it arms anything, once the flag,
+    first-contact and posture checks have accepted the re-entry. An entry id alone no longer takes
+    down a read scope, which another review can share. Some interrupted and retried cases still
+    leave a grant behind or remove one too many (#3985, #3986). The
+    pending entries' grants now stay up until they are armed again, so agents still running keep
+    their guards if the arm fails.
+  - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
+    it is undocumented, so a run now refuses a Claude host below 2.1.295, or one whose version
+    cannot be read, before any probe launches it.
+    - Only a whole release token counts. A prerelease such as `2.1.295-rc.1` is refused as
+      unreadable.
+    - `--allow-unenforced` does not lift this.
+    - The version is read on the path PATH resolves `claude` to, and the complete first line is
+      judged, from its bytes. A blank first line, or output that cannot be read to its end, is
+      refused. That path is pinned: a later launch, or a `--help` probe, is refused if PATH then
+      resolves `claude` to a different file path. A file replaced in place, at the same path, is
+      not detected.
+    - In session mode the version is that of the `claude` on PATH, not of the running session.
+    - Readiness tells a machine with no `claude` to install Claude Code 2.1.295 or later rather
+      than to fall back to session mode, which the floor refuses too.
+  - **Unreadable payloads:** all five guards (Claude read and write, Kimi, agy, Gemini) now deny
+    a hook payload they cannot read, each in its own host's deny shape: not JSON, JSON but not
+    an object, NaN or Infinity, or a stdin that is closed or whose read fails. The Claude and
+    Kimi guards also refuse bytes that are not UTF-8. They used to let an unreadable call through
+    with no decision.
+  - **Host launches:** on every host, a launch whose stdout cannot be read to its end, for any
+    reason, now fails. The part that was read used to be returned as the whole reply.
+
+- **The output-shape probe no longer reports PROVEN when the CLI refuses the schema (#3972).**
+  agy 1.6.1 refuses a `--json-schema` it cannot validate at once, on stderr, with no JSON
+  envelope. Its runner copies that stderr into the launch's error, and the probe read any such
+  error as the CLI having accepted the argv, so the run summary said "replies are
+  schema-constrained" while quoting agy's refusal. A stderr copy no longer counts as a reply or
+  an error event on any host. A CLI's own `invalid --json-schema` refusal refutes the shape,
+  whatever its duration, when it is a line of the CLI's own stderr beginning with the refusal and
+  the launch printed no envelope. A reply, a parsed failure envelope, or a quotation of an earlier
+  diagnostic does not refute, and the host-class, timeout and launch-refusal answers come first.
+  A refuted shape takes `--json-schema` off the entries it was measured for, as before.
+
 - **An agy series with no pinned tool vocabulary stops the run (#3962).** On host agy,
   `tool_policy_enforced` is proven only for a series `TOOL_VOCABULARY` pins, from that series'
   floor: "1.5" from 1.5.27, where a hook's deny is honoured headless, and "1.6" from 1.6.1. On an

@@ -13,6 +13,7 @@ memory lesson these tests exist for is that a fake proved nothing about the
 headless environment: the defect is a grandchild that outlives its parent's
 death, which no `Mock` can exhibit.
 """
+import itertools
 import os
 import re
 import signal
@@ -766,6 +767,43 @@ class TestTerminateChildrenEndsTheWholeGroup(GrandchildCase):
         runner.register_child(proc)
         runner.terminate_children(grace=0)
         runner.unregister_child(proc)                # already emptied
+
+
+class TestAReaderThatFailsFailsTheLaunch(unittest.TestCase):
+    """Gate run 5 (G3-11, G4-16, G5-9): an OSError out of the stdout reader failed the
+    launch and anything else ended the thread in silence, so the prefix it had read came
+    back as the whole reply. Every kind fails now, in both modes, whatever was read."""
+
+    def _launch(self, exc, read, text, stop_on=None):
+        def dies(_stream, _cap, chunks):
+            chunks.extend(read)
+            raise exc
+        with mock.patch.object(tools_base, "read_capped", dies):
+            return base.HostRunner("claude").launch(
+                [sys.executable, "-c", "print('a whole reply')"], text=text, timeout=30,
+                stop_on=stop_on)
+
+    def test_every_kind_of_failure_in_both_modes(self):
+        for exc in (OSError(5, "Input/output error"), ValueError("closed"), MemoryError(),
+                    RuntimeError("bug"), RecursionError(), SystemExit(0), KeyboardInterrupt()):
+            for text in (True, False):
+                # The last cannot be decoded: the read error is still what is reported.
+                for read, stop_on in itertools.product(
+                        ([], [b"a whole"], [b"a whole reply\n"], [b"\xff"]),
+                        (None, re.compile(rb"never printed"))):
+                    with self.subTest(exc=type(exc).__name__, text=text, read=read,
+                                      watched=stop_on is not None):
+                        with self.assertRaises(OSError) as caught:
+                            self._launch(exc, read, text, stop_on)
+                        self.assertIs(caught.exception.__cause__, exc)
+                        self.assertIn(type(exc).__name__, str(caught.exception))
+
+    def test_a_reader_that_ends_normally_returns_the_reply(self):
+        for text, want in ((True, "a whole reply\n"), (False, b"a whole reply\n")):
+            with self.subTest(text=text):
+                got = base.HostRunner("claude").launch(
+                    [sys.executable, "-c", "print('a whole reply')"], text=text, timeout=30)
+                self.assertEqual(got.stdout, want)
 
 
 if __name__ == "__main__":

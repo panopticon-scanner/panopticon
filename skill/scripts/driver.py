@@ -545,7 +545,7 @@ def _complete_message(result, review_root, manifest):
     return result
 
 
-def run(args, runner=subprocess.run, phases=PHASES, resolved=None):
+def run(args, runner=subprocess.run, phases=PHASES, resolved=None, accepted=None):
     try:
         model_resolver.validate_env_overrides(getattr(args, "host", None))
     except ValueError as exc:
@@ -567,13 +567,16 @@ def run(args, runner=subprocess.run, phases=PHASES, resolved=None):
     # touches nothing.
     try:
         with run_lock.hold(review_root, "run"), runio.paths_scope(review_root):
-            return _run_held(args, runner, phases, review_root)
+            return _run_held(args, runner, phases, review_root, accepted)
     except run_lock.Refused as exc:
         return runio._error_status(str(exc))
 
 
-def _run_held(args, runner, phases, review_root):
-    """`run`, from the resolved review root on, with that root held (#3779)."""
+def _run_held(args, runner, phases, review_root, accepted=None):
+    """`run`, from the resolved review root on, with that root held (#3779).
+
+    `accepted` is called once every check that can refuse this invocation has passed --
+    first contact, flag drift, posture -- and before a phase runs."""
     # #3779: the manifest is settled from the disk, as before, with nothing captured from
     # an earlier `run` of the same loop. Its paths are captured once it is settled.
     runio.capture_paths(review_root, None)
@@ -643,6 +646,8 @@ def _run_held(args, runner, phases, review_root):
         return dict(runio._error_status(str(posture_error)), status="paused")
     if posture_error:
         return runio._error_status(posture_error)
+    if accepted is not None:
+        accepted()
     try:
         result = engine.run_engine(review_root, manifest, phases)
     except (runio.DriverError, ValueError) as exc:   # R1-1: confinement refusal

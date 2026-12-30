@@ -15,7 +15,7 @@ import json
 import os
 import tempfile
 
-from scripts import (collect_usage, dispatch, executable, hosts, model_resolver,
+from scripts import (collect_usage, dispatch, executable, guard_floor, hosts, model_resolver,
                     read_guard_hook, write_guard_hook)
 
 from . import common, claude_read_guard, claude_write_canary
@@ -498,7 +498,9 @@ def _headless_usage_source(host, settings_path, review_root):
                 "cannot launch, so no envelope will ever carry usage and the ledger at "
                 "%s stays empty"
                 % (cli, runner.review_root, ledger))
-    found = resolved.path
+    # The same check as a launch, on the name PATH was asked for: `resolved.path` is the
+    # real file, whose own name (a versioned install) the launcher would not recognise.
+    found = guard_floor.held_to_pin(cli, resolved.path)
     launch_env["PATH"] = resolved.path_env
     # Use the runner's OWN env and cwd (#1626 I2). It did not run `prepare`,
     # so run_probes supplies its actual review root before resolution/launch.

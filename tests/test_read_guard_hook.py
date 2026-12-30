@@ -483,8 +483,9 @@ class TestAdjudicate(unittest.TestCase):
     def test_non_read_tools_pass_through(self):
         self.assertEqual((True, ""), rg.adjudicate(self._payload("Write", "cell-agent", file_path=self.outside), self.scope_path))
 
-    def test_non_dict_payload_passes_through(self):
-        self.assertEqual((True, ""), rg.adjudicate(["x"], self.scope_path))
+    def test_non_dict_payload_denies(self):
+        self.assertEqual((False, "read guard: malformed payload (not a JSON object)"),
+                         rg.adjudicate(["x"], self.scope_path))
 
 
 class TestEnvBinding(unittest.TestCase):
@@ -715,10 +716,15 @@ class TestMain(unittest.TestCase):
             payload["tool_name"] = "Bash"
             self.assertEqual((0, ""), self._run(payload, [scope_path]))
 
-    def test_malformed_and_non_dict_stdin_are_tolerated(self):
-        for raw in ("{not json", "[1, 2]"):
+    def test_malformed_and_non_dict_stdin_deny(self):
+        # It used to exit 0 with no decision, and the host then let the Read through.
+        for raw, reason in (("{not json", "read guard: malformed JSON on stdin"),
+                            ("[1, 2]", "read guard: payload is not a JSON object")):
             with self.subTest(raw=raw):
-                self.assertEqual((0, ""), self._run(raw, ["/nonexistent/scope.json"]))
+                rc, out = self._run(raw, ["/nonexistent/scope.json"])
+                body = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual((rc, body["permissionDecision"], body["permissionDecisionReason"]),
+                                 (0, "deny", reason))
 
     def test_a_payload_too_deep_to_parse_denies_instead_of_crashing_open(self):
         """#3186: the parse sat OUTSIDE the fail-closed envelope and caught ValueError only, so a deep
@@ -743,7 +749,7 @@ class TestMain(unittest.TestCase):
                 self.assertTrue("too deep" not in out or denied(rc, out, "RecursionError"))
         # The parse failing, whatever the depth that makes it fail here: a deny naming the error.
         for error in (RecursionError, MemoryError):
-            with self.subTest(error=error.__name__), mock.patch.object(rg.json, "load", side_effect=error):
+            with self.subTest(error=error.__name__), mock.patch.object(rg, "_read_payload", side_effect=error):
                 self.assertTrue(denied(*self._run(deep(1), ["/nonexistent/scope.json"]), error.__name__))
 
     def test_env_override_wins_then_baked_path_then_cwd_walk(self):
@@ -963,10 +969,12 @@ class TestInstallUninstall(unittest.TestCase):
     def test_scoped_uninstall_keeps_the_other_fan_out_armed(self):
         rg.install([_entry("e1", files=[self.a])], settings_path=self.settings, scope_path=self.scope_path)
         rg.install([_entry("e2", files=[self.b])], settings_path=self.settings, scope_path=self.scope_path)
-        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path, plan=[_entry("e1")])
+        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path,
+                     plan=[_entry("e1", files=[self.a])])
         self.assertEqual((True, 1), rg.is_armed(settings_path=self.settings, scope_path=self.scope_path))
         self.assertEqual({"e2"}, set(rg._read_scope_file(self.scope_path)))
-        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path, plan=[_entry("e2")])
+        rg.uninstall(settings_path=self.settings, scope_path=self.scope_path,
+                     plan=[_entry("e2", files=[self.b])])
         self.assertEqual((False, 0), rg.is_armed(settings_path=self.settings, scope_path=self.scope_path))
 
     def test_install_still_refuses_a_plan_with_no_scope_dicts(self):
