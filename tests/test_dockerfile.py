@@ -324,18 +324,18 @@ class TestDockerfilePhase1(unittest.TestCase):
         #3891: 11.0.10 is past the next one (GHSA-3924-r96c-gp9w, 11.0.6 to 11.0.9). The
         second override, `flat-cache`, is about `glob`: see the test below.
 
-        11.0.31 is past the one after that (GHSA-p9q2-3w37-w9wr, 11.0.0 to 11.0.24)."""
+        11.0.25 is past the one after that (GHSA-p9q2-3w37-w9wr, 11.0.0 to 11.0.24)."""
         node_root = os.path.join(ROOT, "tools-image", "node")
         with open(os.path.join(node_root, "package.json"), encoding="utf-8") as fh:
             declared = json.load(fh)
         with open(os.path.join(node_root, "package-lock.json"), encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
         self.assertEqual(declared.get("overrides"),
-                         {"flat-cache": "4.0.1", "minimatch": "11.0.31"})
+                         {"flat-cache": "4.0.1", "minimatch": "11.0.25"})
         minimatches = {path: item.get("version") for path, item in locked.items()
                        if path.endswith("/minimatch")}
         # One copy, at the top: every package that asks for any minimatch gets it.
-        self.assertEqual({"node_modules/minimatch": "11.0.31"}, minimatches)
+        self.assertEqual({"node_modules/minimatch": "11.0.25"}, minimatches)
         held = tuple(int(part) for part in declared["overrides"]["minimatch"].split("."))
         self.assertGreaterEqual(held, (11, 0, 25))
 
