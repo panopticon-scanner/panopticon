@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The guide records agy's key-route model binding as observed (#3895).** A live run on 2026-12-30
+  (agy 1.6.6, on one account) bound Carbon at high and Hydrogen at medium with no substitution.
+
 - **agy's API-key runs use Carbon, and no ladder names Argon (#3951).** The owner's `agy models`
   capture of 2026-12-30 shows the key route listing Gemini 4 Carbon and Hydrogen, so every role binds
   its own model there. The preflight turn moves from `gemini-4-argon-high` to `gemini-4-carbon-high`.

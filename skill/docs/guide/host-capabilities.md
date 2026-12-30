@@ -361,8 +361,9 @@ ladder (below), or refused when the role has none, as the Carbon domain roles do
 row records `requested_model`, `requested_effort`, `bound_model` and `model_substitution`, so it
 says which model was sent. A model the operator named with `PANOPTICON_MODEL_<ROLE>` is
 never substituted: if the route does not list it, the entry is refused as a host failure. On the key
-route `agy-model-bound` binds the same names and skips the `/effort` read-back. It is **unverified
-on the API-key route** until a live run proves it. ADC/Vertex auth
+route `agy-model-bound` binds the same names and skips the `/effort` read-back. That binding was
+observed in a live run on 2026-12-30 (agy 1.6.6, on one account): Carbon (high) and Hydrogen
+(medium) were bound as requested, with no substitution. ADC/Vertex auth
 (https://antigravity.google/docs/enterprise/) is out of scope and unverified.
 
 ### Access and fallbacks (#3582)
