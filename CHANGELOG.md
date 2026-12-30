@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Gate requirements: pyyaml 6.0.5 and pip 26.3.1.** Nothing else in the gate's closure moved. The
+  digests were written by `bump_pins.py`, wheels only, each recomputed from the downloaded wheel.
+
 - **The guards refuse when they cannot answer.**
   - **Claude guard entries:** both now carry `"onFailure": "block"`. A guard that cannot start,
     times out or exits unexpectedly now refuses the tool call, where Claude Code let it through
