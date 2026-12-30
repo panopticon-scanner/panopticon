@@ -13,13 +13,13 @@
     not UTF-8, or the guards' command cannot be built, the arm is refused and the file is left as it
     is. So is an arm whose allowlist or read-scope file cannot be read, is not UTF-8 or is not JSON
     (NaN and Infinity are not), where the grants in it used to be dropped. The hooks deny under such
-    a file too. Cleanup after a refused or interrupted arm puts each guard back to what that arm
-    found, even when the arm repeats an earlier one's entries. If it cannot read a file it has to
-    take a grant out of, it leaves the file and its guard in place, and the run ends in an error
-    that names it. A session re-entry drops the finished entries' grants before it arms anything,
-    and before it rewrites the request that names them, so a retry still finds any left up. It does
-    so only once nothing refuses the re-entry, and only for grants shown to be that request's: an
-    entry id alone no longer takes down a read scope, which another review can share. The
+    a file too. Cleanup after a refused or interrupted arm puts the shared guard settings and
+    policy files back to what that arm found. If it cannot read a file it has to take a grant out
+    of, it leaves the file and its guard in place, and the run ends in an error that names it. A
+    session re-entry drops the finished entries' grants before it arms anything, once the flag,
+    first-contact and posture checks have accepted the re-entry. An entry id alone no longer takes
+    down a read scope, which another review can share. Some interrupted and retried cases still
+    leave a grant behind or remove one too many (#3985, #3986). The
     pending entries' grants now stay up until they are armed again, so agents still running keep
     their guards if the arm fails.
   - **Claude Code floor:** the key needs Claude Code 2.1.295 or later. What older builds do with
