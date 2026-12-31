@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Setup's readiness no longer asks for an NVD API key (#3997).** The `nvd-api-key` row said a
+  missing key would skip or slow dependency-check. No scan reads one: the tools image ships the
+  database, and the scan does not update it.
+
 - **The guide records agy's key-route model binding as observed (#3895).** A live run on 2026-12-30
   (agy 1.6.6, on one account) bound Carbon at high and Hydrogen at medium with no substitution.
 

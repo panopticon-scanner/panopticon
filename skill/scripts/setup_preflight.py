@@ -85,25 +85,6 @@ def _check_git_root(repo):
             "cwd is not a git repo root -- run the pipeline from the "
             "TARGET repo root (#483)")
 
-def _check_nvd_key(repo, env):
-    nvd_in_file = False
-    env_path = os.path.join(repo, ".env")
-    if os.path.isfile(env_path):
-        try:
-            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if line.startswith("NVD_API_KEY=") and len(line.split("=", 1)[1].strip()) > 0:
-                        nvd_in_file = True
-                        break
-        except OSError:
-            pass
-    nvd = bool(env.get("NVD_API_KEY")) or nvd_in_file
-    return ("nvd-api-key", None,
-            "present" if nvd else
-            "absent -- dependency-check will be skipped/slow; export "
-            "NVD_API_KEY or add it to .env (never commit it)")
-
 
 def _check_host_shells(host, runner, repo_root, envelope):
     """Report what this host's registration actually looks like, and -- for a
@@ -268,7 +249,7 @@ def _check_groups_manifest(repo):
             "group(s) with no match patterns: %s" % ", ".join(map(str, empty)))
 
 
-def setup_readiness(repo, host=None, runner=None, environ=None, *, envelope):
+def setup_readiness(repo, host=None, runner=None, *, envelope):
     """#485(3): the preflight. Returns a list of (name, ok, detail) checks.
 
     ok is True/False/None -- None means informational (not gating READY).
@@ -283,11 +264,9 @@ def setup_readiness(repo, host=None, runner=None, environ=None, *, envelope):
     a different probe context (#3535).
     """
     runner = DEFAULT_RUNNER if runner is None else runner
-    env = environ if environ is not None else os.environ
     checks = []
     checks.extend(_check_docker(runner))
     checks.append(_check_git_root(repo))
-    checks.append(_check_nvd_key(repo, env))
     checks.extend(_check_host_shells(host, runner, repo, envelope))
     checks.append(_check_groups_manifest(repo))
     return checks

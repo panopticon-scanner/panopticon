@@ -27,8 +27,8 @@ REPO = Path(__file__).resolve().parent.parent
 OWNED = {
     "setup_preflight": (
         "DEFAULT_RUNNER", "_PROBE_TIMEOUT", "_check_docker", "_check_git_root",
-        "_check_groups_manifest", "_check_host_shells", "_check_nvd_key", "_driver_roles",
-        "_probe", "readiness", "setup_readiness",
+        "_check_groups_manifest", "_check_host_shells", "_driver_roles", "_probe",
+        "readiness", "setup_readiness",
     ),
     "setup_config": (
         "_ALWAYS_IGNORE_ENTRIES", "_BLANKET_PROBE_PATH", "_CHECK_IGNORE_LINE", "_CONFIG_INT_KEYS",

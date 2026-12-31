@@ -67,7 +67,6 @@ def test_check_groups_manifest_never_raises_on_a_legacy_tree(tmp_path):
 
     checks = setup_preflight.setup_readiness(str(tmp_path), host="claude",
                                         runner=ok_runner,
-                                        environ={"NVD_API_KEY": "k"},
                                         envelope={})
     row = {c[0]: c for c in checks}["groups-manifest"]
     assert row[1] is False
