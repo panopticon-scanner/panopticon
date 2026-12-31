@@ -1125,7 +1125,7 @@ class TestSetupOnRails(LoopCase):
                                       model=None, session_id=None, denials=[], error=None)
         checks = [("docker", False, "docker unavailable -- install/start Docker "
                                     "or run with --no-tools"),
-                  ("nvd-api-key", None, "absent -- dependency-check will be skipped")]
+                  ("groups-manifest", None, "no committable config yet -- --setup seeds one")]
         args = driver.build_parser().parse_args(["loop", d, "--setup"])
         with mock.patch("scripts.runners.base.runner_for", return_value=SetupRunner()), \
              mock.patch("scripts.setup_preflight.readiness", return_value=checks), \
@@ -1137,7 +1137,8 @@ class TestSetupOnRails(LoopCase):
         # ...and the disclosure rides with it, gap and limitation alike.
         self.assertIn("readiness gaps: docker (fix before running a review)",
                       status["message"])
-        self.assertIn("nvd-api-key", status["message"])
+        self.assertIn("groups-manifest", status["message"])
+        self.assertIn("no committable config yet", status["message"])
         # #3280 S3: the same line on a no-op resume over a REPLACED report --
         # a forged clean verdict -- says it is unverified, never "readiness OK".
         path = runio._pano(d, "setup-report.json")
