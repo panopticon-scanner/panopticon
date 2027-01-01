@@ -350,6 +350,17 @@ class TestDockerfilePhase1(unittest.TestCase):
         self.assertTrue(versions)
         self.assertEqual({}, {path: v for path, v in versions.items() if v < (7, 1, 0)})
 
+    def test_node_closure_locks_js_yaml_past_the_alias_fan_out_fix(self):
+        """GHSA-2xrw-5p2q-h55j is fixed in 4.3.3 on the 4 line. Its dependents' ranges admit
+        it, so the lock carries the fix with no override."""
+        lock_path = os.path.join(ROOT, "tools-image", "node", "package-lock.json")
+        with open(lock_path, encoding="utf-8") as fh:
+            locked = json.load(fh)["packages"]
+        versions = {path: tuple(int(part) for part in item["version"].split("."))
+                    for path, item in locked.items() if path.endswith("/js-yaml")}
+        self.assertTrue(versions)
+        self.assertEqual({}, {path: v for path, v in versions.items() if v < (4, 3, 3)})
+
     def test_the_minimatch_11_glob_7_limit_is_gone_with_glob_7(self):
         """#3419: glob 7 magic patterns are incompatible with minimatch 11. That limit was
         accepted because one path could reach it: the SARIF formatter's nested ESLint 8, through
