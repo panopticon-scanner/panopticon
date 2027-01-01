@@ -15,7 +15,7 @@
   The Carbon roles' Argon fallback is removed: if the route stops listing Carbon, the run is refused
   rather than moved to another model. The quick roles keep `gemini-3.8-flash-medium`, still listed.
 
-- **Tools image: minimatch 11.0.25 in the eslint closure.**
+- **Tools image: minimatch 11.0.31 and js-yaml 4.3.3 in the eslint closure.**
 
 - **Gate requirements: pyyaml 6.0.5 and pip 26.3.1.** Nothing else in the gate's closure moved. The
   digests were written by `bump_pins.py`, wheels only, each recomputed from the downloaded wheel.
