@@ -331,11 +331,11 @@ class TestDockerfilePhase1(unittest.TestCase):
         with open(os.path.join(node_root, "package-lock.json"), encoding="utf-8") as fh:
             locked = json.load(fh)["packages"]
         self.assertEqual(declared.get("overrides"),
-                         {"flat-cache": "4.0.1", "minimatch": "11.0.25"})
+                         {"flat-cache": "4.0.1", "minimatch": "11.0.31"})
         minimatches = {path: item.get("version") for path, item in locked.items()
                        if path.endswith("/minimatch")}
         # One copy, at the top: every package that asks for any minimatch gets it.
-        self.assertEqual({"node_modules/minimatch": "11.0.25"}, minimatches)
+        self.assertEqual({"node_modules/minimatch": "11.0.31"}, minimatches)
         held = tuple(int(part) for part in declared["overrides"]["minimatch"].split("."))
         self.assertGreaterEqual(held, (11, 0, 25))
 
